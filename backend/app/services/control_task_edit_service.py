@@ -1458,9 +1458,74 @@ def build_recoverable_tasks(db: Session, advertiser_id: str) -> dict:
     }
 
 
-def get_recoverable_tasks(db: Session, user: User, advertiser_id: str) -> dict:
+def refresh_recoverable_pool(db: Session, advertiser_id: str) -> dict:
+    """刷新可恢复池：全量回源平台，把平台已不存在（GONE）的任务移出池。
+
+    千川 control_task/list 只支持按计划全量查询（无单任务查询接口），
+    单任务按钮的实时校验本就要拉全量再筛选；「刷新」复用同一份全量结果，
+    一次性清理所有已删除任务，避免逐个点击才逐个移除。
+    """
+    advertiser_id = str(advertiser_id)
+    rows = (
+        db.query(ControlTaskMaterialSnapshot)
+        .filter(
+            ControlTaskMaterialSnapshot.advertiser_id == advertiser_id,
+            ControlTaskMaterialSnapshot.pool_state == "paused",
+        )
+        .all()
+    )
+    if not rows:
+        return {"removed": 0, "removedTaskIds": []}
+    source = get_metrics_source(db)
+    # 按计划分组回源（正常每账户一条直播主计划，分组仅为稳健）
+    by_plan: dict[str, list[ControlTaskMaterialSnapshot]] = {}
+    for row in rows:
+        by_plan.setdefault(str(row.plan_id or ""), []).append(row)
+    removed: list[str] = []
+    skipped_reasons: list[str] = []
+    for plan_id, plan_rows in by_plan.items():
+        if not plan_id:
+            skipped_reasons.append("部分任务缺少计划ID")
+            continue
+        fetched = source.fetch_control_tasks(
+            advertiser_id, plan_id, MARKETING_GOAL, include_inactive=True,
+            max_wait=EDIT_OPTIONS_WAIT_BUDGET_SECONDS,
+        )
+        if fetched.get("status") not in (SourceStatus.OK, SourceStatus.EMPTY):
+            skipped_reasons.append(fetched.get("message") or "平台无响应")
+            continue
+        data = fetched.get("data") or {}
+        if data.get("partial"):
+            skipped_reasons.append("未取到完整任务列表")
+            continue
+        platform_task_ids = {str(item.get("taskId")) for item in (data.get("items") or [])}
+        for row in plan_rows:
+            if str(row.task_id) not in platform_task_ids:
+                row.pool_state = "restored_gone"
+                removed.append(str(row.task_id))
+    if removed:
+        db.commit()
+    return {
+        "removed": len(removed),
+        "removedTaskIds": removed,
+        "skippedReason": "；".join(skipped_reasons),
+    }
+
+
+def get_recoverable_tasks(
+    db: Session, user: User, advertiser_id: str, refresh: bool = False
+) -> dict:
     _ensure_visible(db, user, advertiser_id)
-    return build_recoverable_tasks(db, advertiser_id)
+    if not refresh:
+        return build_recoverable_tasks(db, advertiser_id)
+    # refresh=true：先回源平台清理已删除任务，再返回更新后的池
+    refresh_result = refresh_recoverable_pool(db, advertiser_id)
+    result = build_recoverable_tasks(db, advertiser_id)
+    result["refreshRemoved"] = refresh_result.get("removed", 0)
+    result["refreshRemovedTaskIds"] = refresh_result.get("removedTaskIds", [])
+    if refresh_result.get("skippedReason"):
+        result["refreshSkippedReason"] = refresh_result["skippedReason"]
+    return result
 
 
 def delete_recoverable_task(
@@ -1530,7 +1595,8 @@ def restore_recoverable_task(
     ad_id = str(ad_id or row.plan_id or "")
     source = get_metrics_source(db)
     fetched = source.fetch_control_tasks(
-        advertiser_id, ad_id, MARKETING_GOAL, include_inactive=True
+        advertiser_id, ad_id, MARKETING_GOAL, include_inactive=True,
+        max_wait=EDIT_OPTIONS_WAIT_BUDGET_SECONDS,
     )
     if fetched.get("status") not in (SourceStatus.OK, SourceStatus.EMPTY):
         raise ControlTaskEditError(
@@ -1634,6 +1700,71 @@ def restore_recoverable_task(
         "platformTouched": True,
         "task": after,
         "message": "已恢复调控并移出可恢复池",
+    }
+
+
+def get_recoverable_task_platform_status(
+    db: Session, user: User, advertiser_id: str, task_id: str, ad_id: str = ""
+) -> dict:
+    """查询可恢复池内任务在平台的实时状态，供前端点击按钮前校验。
+
+    返回 platformStatus：
+    - GONE        平台已不存在该任务（已结束/已删除/超出近 7 天）
+    - DISABLE     平台仍为手动暂停（可继续编辑/删除/恢复）
+    - PROCESSING  平台已是调控中
+    - OTHER       其它不可操作状态（FROZEN / DELETED / OFFLINE_* 等）
+    """
+    _ensure_visible(db, user, advertiser_id)
+    row = (
+        db.query(ControlTaskMaterialSnapshot)
+        .filter(
+            ControlTaskMaterialSnapshot.advertiser_id == str(advertiser_id),
+            ControlTaskMaterialSnapshot.task_id == str(task_id),
+            ControlTaskMaterialSnapshot.pool_state == "paused",
+        )
+        .first()
+    )
+    if row is None:
+        raise ControlTaskEditError("该任务不在可恢复池中", 404)
+    ad_id = str(ad_id or row.plan_id or "")
+    source = get_metrics_source(db)
+    fetched = source.fetch_control_tasks(
+        advertiser_id, ad_id, MARKETING_GOAL, include_inactive=True,
+        max_wait=EDIT_OPTIONS_WAIT_BUDGET_SECONDS,
+    )
+    if fetched.get("status") not in (SourceStatus.OK, SourceStatus.EMPTY):
+        raise ControlTaskEditError(
+            f"查询平台状态失败：{fetched.get('message') or '平台无响应'}，请稍后重试"
+        )
+    data = fetched.get("data") or {}
+    if data.get("partial"):
+        raise ControlTaskEditError("未取到完整任务列表，请稍后重试")
+    tasks = {str(item.get("taskId")): item for item in (data.get("items") or [])}
+    task = tasks.get(str(task_id))
+    if task is None:
+        return {
+            "taskId": str(task_id),
+            "platformStatus": "GONE",
+            "message": "该任务在平台已不存在（已结束、已删除或超出近 7 天范围）",
+        }
+    status = task.get("status") or ""
+    if status == "DISABLE":
+        return {
+            "taskId": str(task_id),
+            "platformStatus": "DISABLE",
+            "message": "任务仍处于手动暂停状态",
+        }
+    if status == "PROCESSING":
+        return {
+            "taskId": str(task_id),
+            "platformStatus": "PROCESSING",
+            "message": "任务已是调控中",
+        }
+    return {
+        "taskId": str(task_id),
+        "platformStatus": "OTHER",
+        "label": STATUS_LABELS.get(status, status or "未知"),
+        "message": f"任务当前为「{STATUS_LABELS.get(status, status or '未知')}」",
     }
 
 

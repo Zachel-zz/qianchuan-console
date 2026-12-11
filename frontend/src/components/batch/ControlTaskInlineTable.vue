@@ -764,6 +764,7 @@ import {
   deleteRecoverableTask,
   fetchLiveBoardTaskEditOptions,
   fetchLiveBoardTasks,
+  fetchRecoverableTaskPlatformStatus,
   fetchRecoverableTasks,
   restoreRecoverableTask,
   updateLiveBoardTask,
@@ -1275,8 +1276,8 @@ const load = async (force = false, quiet = false) => {
     // 两个入口共用同一组件与同一套字段：只切换接口，不做任何本地二次计算
     const fetcher = isRecoverable.value ? fetchRecoverableTasks : fetchLiveBoardTasks
     const params = { advertiser_id: props.advertiserId }
-    // 「刷新」按钮强制回源，绕过后端 5 分钟快照缓存；可恢复任务是本地审计查询，无该缓存
-    if (!isRecoverable.value && force) params.refresh = true
+    // 「刷新」按钮强制回源：调控中任务绕过 5 分钟快照缓存；可恢复任务回源平台清理已删除任务
+    if (force) params.refresh = true
     const result = await fetcher(params, { silent: true })
     if (result?.available === false) {
       rows.value = []
@@ -1298,6 +1299,12 @@ const load = async (force = false, quiet = false) => {
     summary.activeCount = result.activeCount || 0
     summary.materialCount = result.materialCount || 0
     summary.planId = result.planId || ''
+    // 刷新回源清理了平台已删除任务时，明确提示清理数量（仅可恢复池的主动刷新）
+    if (isRecoverable.value && force && Number(result.refreshRemoved) > 0) {
+      ElMessage.success(`已清理 ${result.refreshRemoved} 个平台已删除的任务`)
+    } else if (isRecoverable.value && force && result.refreshSkippedReason) {
+      ElMessage.warning(`部分任务未能校验平台状态：${result.refreshSkippedReason}`)
+    }
     emit('loaded', {
       items: rows.value.map((row) => ({
         ...row,
@@ -1400,6 +1407,39 @@ const applyLocalStatus = (row) => {
   })
 }
 
+// 点击可恢复池任务按钮前实时查询平台状态：
+// GONE → 直接移出池；PROCESSING → 移出池并通知父级刷新「调控中」；OTHER → 提示不可操作；DISABLE → 可继续
+const checkPlatformStatus = async (row) => {
+  try {
+    const result = await fetchRecoverableTaskPlatformStatus(
+      String(row.taskId),
+      { advertiser_id: props.advertiserId, ad_id: row.adId || summary.planId || '' },
+      { silent: true },
+    )
+    const status = result?.platformStatus
+    if (status === 'GONE') {
+      ElMessage.warning(result?.message || '该任务在平台已不存在，已移出可恢复池')
+      applyLocalStatus(row)
+      return false
+    }
+    if (status === 'PROCESSING') {
+      ElMessage.info(result?.message || '任务已是调控中，已移出可恢复池')
+      applyLocalStatus(row)
+      emit('restored', { taskId: String(row.taskId), action: 'ENABLE' })
+      return false
+    }
+    if (status === 'OTHER') {
+      ElMessage.warning(result?.message || `任务当前为「${result?.label || '不可操作'}」`)
+      return false
+    }
+    // DISABLE：仍为手动暂停，可继续操作
+    return true
+  } catch (err) {
+    showActionError(err)
+    return false
+  }
+}
+
 const openEdit = async (row) => {
   clearMaterialSelection()
   clearPendingTags()
@@ -1489,7 +1529,9 @@ const openEdit = async (row) => {
 }
 
 // 可恢复任务：点「编辑」与三角展开是同一套行内编辑，只是入口按钮更直观
-const openRowEdit = (row) => {
+const openRowEdit = async (row) => {
+  // 点击「编辑」前先实时校验平台状态：已删除/已恢复/不可操作时直接处理并终止
+  if (!(await checkPlatformStatus(row))) return
   // 画面追投没有素材可选：直接打开预算行内编辑，不展开素材下拉面板
   if (row.isRoomMaterial) {
     toggleCellEdit(true, row, 'budget')
@@ -1499,7 +1541,7 @@ const openRowEdit = (row) => {
   openEdit(row)
 }
 
-const onExpandChange = (row, expandedRows) => {
+const onExpandChange = async (row, expandedRows) => {
   // 画面追投行即使被程序化展开，也立即收起并改为预算行内编辑
   if (row.isRoomMaterial) {
     expandKeys.value = []
@@ -1508,6 +1550,8 @@ const onExpandChange = (row, expandedRows) => {
   }
   const opened = expandedRows.some((item) => String(item.taskId) === String(row.taskId))
   if (opened) {
+    // 展开前先实时校验平台状态：已删除/已恢复时直接移出池并终止，不再展开报「未找到」
+    if (!(await checkPlatformStatus(row))) return
     expandKeys.value = [row.taskId]
     openEdit(row)
   } else if (isEditing(row)) {
@@ -1831,6 +1875,8 @@ const restorePool = async (row) => {
 }
 
 const deletePool = async (row) => {
+  // 点击「删除」前先实时校验平台状态：平台已删除/已恢复时直接移出池并终止
+  if (!(await checkPlatformStatus(row))) return
   const name = row.name || '未命名任务'
   const confirmed = await confirmAction(
     `将从可恢复池移除「${name}」（ID ${row.taskId}）。\n只删除本地记录，不会暂停、结束或删除平台任务。\n确认继续？`,

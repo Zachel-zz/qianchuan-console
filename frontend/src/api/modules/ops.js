@@ -24,6 +24,12 @@ export const restoreRecoverableTask = (payload, config = {}) =>
 // 只删本地池记录，不操作平台任务
 export const deleteRecoverableTask = (taskId, params, config = {}) =>
   request.delete(`/dashboard/live-board/tasks/recoverable/${taskId}`, { params, ...config })
+// 点击可恢复池任务按钮前，实时查询平台该任务状态（GONE/DISABLE/PROCESSING/OTHER）
+export const fetchRecoverableTaskPlatformStatus = (taskId, params, config = {}) =>
+  request.get(`/dashboard/live-board/tasks/recoverable/${taskId}/platform-status`, {
+    params,
+    ...config,
+  })
 // 任务可改字段与状态按钮由接口决定，前端不自行判断任务类型
 export const fetchLiveBoardTaskEditOptions = (params, config = {}) =>
   request.get('/dashboard/live-board/tasks/edit-options', { params, ...config })

@@ -6,7 +6,6 @@
       :src="src"
       :alt="name || '直播间头像'"
       referrerpolicy="no-referrer"
-      loading="lazy"
       @error="failed = true"
     />
     <span v-else class="room-avatar__fallback">

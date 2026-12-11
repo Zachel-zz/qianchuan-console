@@ -117,12 +117,15 @@ def get_live_board_tasks(
 @router.get("/dashboard/live-board/tasks/recoverable")
 def get_recoverable_tasks(
     advertiser_id: str = Query(..., description="账户 ID"),
+    refresh: bool = Query(False, description="true 时回源平台清理已删除任务"),
     user: User = Depends(require_permission(Perm.LIVE_TASK_EDIT)),
     db: Session = Depends(get_db),
 ):
-    """本系统手动暂停的任务池：纯读本地，不逐条回源。"""
+    """本系统手动暂停的任务池：默认纯读本地；refresh=true 时回源平台清理已删除任务。"""
     try:
-        return control_task_edit_service.get_recoverable_tasks(db, user, advertiser_id)
+        return control_task_edit_service.get_recoverable_tasks(
+            db, user, advertiser_id, refresh
+        )
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)
 
@@ -161,6 +164,23 @@ def delete_recoverable_task(
     try:
         return control_task_edit_service.delete_recoverable_task(
             db, user, advertiser_id, task_id, _client_ip(request)
+        )
+    except control_task_edit_service.ControlTaskEditError as exc:
+        _raise_edit_error(exc)
+
+
+@router.get("/dashboard/live-board/tasks/recoverable/{task_id}/platform-status")
+def get_recoverable_task_platform_status(
+    task_id: str,
+    advertiser_id: str = Query(..., description="账户 ID"),
+    ad_id: str = Query("", description="计划 ID（缺省时用池内记录的 plan_id）"),
+    user: User = Depends(require_permission(Perm.LIVE_TASK_EDIT)),
+    db: Session = Depends(get_db),
+):
+    """查询可恢复池内任务在平台的实时状态（点击按钮前校验）。"""
+    try:
+        return control_task_edit_service.get_recoverable_task_platform_status(
+            db, user, advertiser_id, task_id, ad_id
         )
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)
