@@ -585,6 +585,20 @@ def _upsert_dim_product(
                 setattr(existing, field, int(value))
             except (TypeError, ValueError):
                 pass
+    # 商品标签/推荐理由：跑量优选、搜索趋势品、猜喜入池、店铺新品等，
+    # 千川返回字段为 recommend_reasons（列表），兼容 tags/labels 字符串
+    reasons = (
+        product.get("recommend_reasons")
+        or product.get("tags")
+        or product.get("labels")
+    )
+    tag_text = ""
+    if isinstance(reasons, (list, tuple)):
+        tag_text = ",".join(str(r) for r in reasons if r)
+    elif reasons:
+        tag_text = str(reasons)
+    if tag_text:
+        existing.tags = tag_text[:256]
     existing.sources = _merge_sources(existing.sources, source)[:96]
     existing.last_seen_at = now
     return existing

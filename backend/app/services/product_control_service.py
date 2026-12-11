@@ -207,6 +207,9 @@ def build_plan_view(
     start_date: date,
     end_date: date,
     refresh: bool = False,
+    keyword: str = "",
+    having_cost: str = "",
+    status: str = "",
 ) -> dict:
     facts = _fact_rows(db, advertiser_id, start_date, end_date)
     material_counts = _material_counts(db, advertiser_id)
@@ -316,6 +319,27 @@ def build_plan_view(
                 },
             }
         )
+
+    # 计划视图筛选：关键词（计划名称/ID）、有无消耗、计划状态
+    if keyword:
+        kw = keyword.strip().lower()
+        plans = [
+            p for p in plans
+            if kw in str(p.get("planId") or "").lower()
+            or kw in str(p.get("name") or "").lower()
+        ]
+    if having_cost == "YES":
+        plans = [
+            p for p in plans
+            if float((p.get("metrics") or {}).get("cost") or 0) > 0
+        ]
+    elif having_cost == "NO":
+        plans = [
+            p for p in plans
+            if not float((p.get("metrics") or {}).get("cost") or 0) > 0
+        ]
+    if status and status != "ALL":
+        plans = [p for p in plans if str(p.get("status") or "") == status]
 
     plans.sort(key=lambda item: (not item["inDelivery"], item["planId"]))
     return {

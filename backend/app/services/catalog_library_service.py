@@ -1100,6 +1100,10 @@ def build_product_library(
     keyword: str = "",
     sort_by: str = "cost",
     only_with_data: bool = False,
+    plan_type: str = "all",
+    has_cost: str = "all",
+    available_only: bool = False,
+    run_good_only: bool = False,
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
@@ -1348,6 +1352,7 @@ def build_product_library(
                 "stockNum": product.stock_num,
                 "sellNum": product.sell_num,
                 "sources": product.sources or "",
+                "tags": product.tags or "",
                 "firstSeenAt": product.first_seen_at.isoformat() if product.first_seen_at else None,
                 "lastSeenAt": product.last_seen_at.isoformat() if product.last_seen_at else None,
                 **_metric_bundle(key),
@@ -1381,6 +1386,7 @@ def build_product_library(
                 "stockNum": None,
                 "sellNum": None,
                 "sources": "",
+                "tags": "",
                 "firstSeenAt": None,
                 "lastSeenAt": None,
                 **_metric_bundle(key),
@@ -1390,6 +1396,18 @@ def build_product_library(
     rows = [row for row in rows if _contains_product(row, keyword)]
     if only_with_data:
         rows = [row for row in rows if row["metrics"]["cost"] > 0 or row["metrics"]["gmv"] > 0]
+    if plan_type in ("self", "full"):
+        rows = [row for row in rows if _match_plan_type(row, plan_type)]
+    if has_cost == "has_cost":
+        rows = [row for row in rows if (row["metrics"]["cost"] or 0) > 0]
+    elif has_cost == "no_cost":
+        rows = [row for row in rows if not (row["metrics"]["cost"] or 0) > 0]
+    # 可投商品 = 出现在 product/available/get 可售列表内（sources 含 available）；
+    # 跑量优选 = 千川 recommend_reasons 命中「跑量优选」标签
+    if available_only:
+        rows = [row for row in rows if "available" in (row.get("sources") or "")]
+    if run_good_only:
+        rows = [row for row in rows if "跑量优选" in (row.get("tags") or "")]
 
     sort_key = {
         "cost": lambda row: row["metrics"]["cost"],
@@ -1596,4 +1614,73 @@ def _contains_product(row: dict, keyword: str) -> bool:
     )
 
 
-__all__ = ["resolve_window", "build_material_library", "build_product_library"]
+# 商品计划类型：plans[].source == promshop_product_get 为全店托管，其余为商品自选；
+# 一个商品可能同时关联自选与托管计划（多抖音号），筛选按「至少包含某类」判断。
+FULL_SHOP_SOURCE = "promshop_product_get"
+
+
+def _match_plan_type(row: dict, plan_type: str) -> bool:
+    sources = {str(p.get("source") or "") for p in (row.get("plans") or [])}
+    is_full = FULL_SHOP_SOURCE in sources
+    has_self = any(s and s != FULL_SHOP_SOURCE for s in sources)
+    if plan_type == "full":
+        return is_full
+    if plan_type == "self":
+        return has_self
+    return True
+
+
+def create_product_plan(
+    db: Session,
+    user,
+    advertiser_id: str,
+    product_ids: list[str],
+    *,
+    aweme_id: str = "",
+    name: str = "",
+    delivery_setting: dict | None = None,
+) -> dict:
+    """创建商品全域推广计划（预留批量：product_ids 一次 1~30 个）。
+
+    直接透传千川 uni_aweme/ad/create，业务层只做商品数与权限的最小校验，
+    后续版本基于数据反馈 / AI 判断批量选品后复用同一入口。
+    """
+    from app.datasource.base import SourceStatus
+    from app.datasource.factory import get_metrics_source
+    from app.services.scope_service import get_visible_advertiser_ids
+
+    if advertiser_id not in get_visible_advertiser_ids(db, user):
+        raise PermissionError("无权操作该账户")
+    if not product_ids or len(product_ids) > 30:
+        raise ValueError("商品数量需在 1~30 之间")
+    source = get_metrics_source(db)
+    if not hasattr(source, "create_product_plan"):
+        raise RuntimeError("当前数据源（mock）不支持创建商品计划")
+    payload: dict = {
+        "advertiser_id": int(advertiser_id),
+        "marketing_goal": "VIDEO_PROM_GOODS",
+        "product_ids": [int(pid) for pid in product_ids],
+        "delivery_setting": delivery_setting or {},
+    }
+    if aweme_id:
+        payload["aweme_id"] = int(aweme_id)
+    if name:
+        payload["name"] = name
+    result = source.create_product_plan(payload)
+    if result.get("status") != SourceStatus.OK:
+        raise RuntimeError(result.get("message") or "创建商品计划失败")
+    data = result.get("data") or {}
+    return {
+        "advertiserId": advertiser_id,
+        "adId": data.get("adId") or "",
+        "requestId": result.get("requestId", ""),
+        "message": "已创建商品推广计划",
+    }
+
+
+__all__ = [
+    "resolve_window",
+    "build_material_library",
+    "build_product_library",
+    "create_product_plan",
+]

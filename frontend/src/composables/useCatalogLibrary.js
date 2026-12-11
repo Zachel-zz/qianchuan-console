@@ -19,6 +19,12 @@ export function useCatalogLibrary(fetcher) {
   const onlyWithData = ref(false)
   // 素材库挂车筛选；商品库不使用该参数
   const attached = ref('attached')
+  // 商品库筛选：所属计划类型（self=商品自选 / full=全店托管 / all=全部）与有无消耗
+  const planType = ref('all')
+  const hasCost = ref('all')
+  // 只看可投商品（product/available/get 可售列表）/ 只看跑量优选商品
+  const availableOnly = ref(false)
+  const runGoodOnly = ref(false)
   const page = ref(1)
   const pageSize = ref(20)
 
@@ -61,6 +67,10 @@ export function useCatalogLibrary(fetcher) {
     }
     if (onlyWithData.value) params.onlyWithData = true
     if (attached.value !== 'all') params.attached = attached.value
+    if (planType.value !== 'all') params.planType = planType.value
+    if (hasCost.value !== 'all') params.hasCost = hasCost.value
+    if (availableOnly.value) params.availableOnly = true
+    if (runGoodOnly.value) params.runGoodOnly = true
     if (period.value === 'custom') {
       // 起止必须成对，缺一个就等用户选完，避免把半截区间发到后端
       if (customRange.value?.length !== 2) return
@@ -99,6 +109,10 @@ export function useCatalogLibrary(fetcher) {
     sortBy.value = 'cost'
     onlyWithData.value = false
     attached.value = 'attached'
+    planType.value = 'all'
+    hasCost.value = 'all'
+    availableOnly.value = false
+    runGoodOnly.value = false
     page.value = 1
     load()
   }
@@ -115,7 +129,7 @@ export function useCatalogLibrary(fetcher) {
   }
 
   watch(
-    [() => accountStore.currentAccountId, period, customRange, sortBy, onlyWithData, attached],
+    [() => accountStore.currentAccountId, period, customRange, sortBy, onlyWithData, attached, planType, hasCost, availableOnly, runGoodOnly],
     () => {
       page.value = 1
       load()
@@ -135,6 +149,10 @@ export function useCatalogLibrary(fetcher) {
     sortBy,
     onlyWithData,
     attached,
+    planType,
+    hasCost,
+    availableOnly,
+    runGoodOnly,
     page,
     pageSize,
     data,

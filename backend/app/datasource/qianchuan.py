@@ -45,6 +45,8 @@ CONTROL_TASK_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_ta
 CONTROL_TASK_BUDGET_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_task/budget/update/"
 CONTROL_TASK_DURATION_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_task/duration/update/"
 CONTROL_TASK_STATUS_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_task/status/update/"
+# 新建商品全域推广计划（VIDEO_PROM_GOODS）：uni_aweme/ad/create，product_ids 一次 1~30 个商品
+PRODUCT_PLAN_CREATE_PATH = "/open_api/v1.0/qianchuan/uni_aweme/ad/create/"
 # 一键控量：创建 / 暂停。只读查询接口（smart_control/list|get|detail）实测全部 404，
 # 所以控量状态只能本地记账。
 SMART_CONTROL_CREATE_PATH = (
@@ -1173,6 +1175,23 @@ class QianchuanSource(MetricsSource):
         return self._get_api("/open_api/2/tools/aweme_category_top_author/get/", params)
 
     # ---------- 调控任务写入 ----------
+    def create_product_plan(self, payload: dict) -> dict:
+        """新建商品全域推广计划。payload 为官方 uni_aweme/ad/create 的原始 JSON 字段。
+
+        product_ids 一次 1~30 个商品（预留批量）；返回创建出的计划 ad_id。
+        """
+        result = self._post_api(PRODUCT_PLAN_CREATE_PATH, payload)
+        if result["status"] != SourceStatus.OK:
+            return result
+        data = result.get("data") or {}
+        ad_id = data.get("ad_id") or data.get("id")
+        return {
+            "status": SourceStatus.OK,
+            "code": 0,
+            "data": {**data, "adId": str(ad_id) if ad_id else ""},
+            "requestId": result.get("requestId", ""),
+        }
+
     def create_control_task(self, payload: dict) -> dict:
         """创建调控任务。payload 为官方 create 接口的原始 JSON 字段。"""
         result = self._post_api(CONTROL_TASK_CREATE_PATH, payload)

@@ -29,6 +29,7 @@ from app.services import baseline_service
 from app.services.catalog_library_service import (
     build_material_library,
     build_product_library,
+    create_product_plan,
 )
 from app.services.read_contract import catalog_as_of, read_meta
 
@@ -127,12 +128,20 @@ def product_library(
     keyword: str = "",
     sortBy: str = "cost",
     onlyWithData: bool = False,
+    planType: str = "all",
+    hasCost: str = "all",
+    availableOnly: bool = False,
+    runGoodOnly: bool = False,
     page: int = 1,
     pageSize: int = 20,
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
-    """商品库：以商品为主体，展示商品信息与时间段内投放数据，并下钻到对应素材。"""
+    """商品库：以商品为主体，展示商品信息与时间段内投放数据，并下钻到对应素材。
+
+    planType：all=全部 / self=商品自选 / full=全店托管；hasCost：all / has_cost / no_cost；
+    availableOnly：只看可投商品（在 product/available/get 可售列表内）；runGoodOnly：只看跑量优选商品。
+    """
     ids = _resolve(db, user, advertiserIds)
     try:
         payload = build_product_library(
@@ -144,12 +153,51 @@ def product_library(
             keyword=keyword.strip(),
             sort_by=sortBy if sortBy in ("cost", "gmv", "settle", "roi") else "cost",
             only_with_data=onlyWithData,
+            plan_type=planType if planType in ("self", "full") else "all",
+            has_cost=hasCost if hasCost in ("has_cost", "no_cost") else "all",
+            available_only=availableOnly,
+            run_good_only=runGoodOnly,
             page=page,
             page_size=pageSize,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _with_freshness(db, ids, payload, "product")
+
+
+class CreateProductPlanRequest(BaseModel):
+    """新建商品全域推广计划：productIds 一次 1~30 个，预留批量选品能力。"""
+
+    advertiserId: str
+    productIds: list[str] = Field(min_length=1, max_length=30)
+    awemeId: str = ""
+    name: str = ""
+    deliverySetting: dict = Field(default_factory=dict)
+
+
+@router.post("/product-plan")
+def create_product_plan_route(
+    payload: CreateProductPlanRequest,
+    user: User = Depends(require_permission(Perm.BATCH_EXECUTE)),
+    db: Session = Depends(get_db),
+):
+    """新建商品全域推广计划（marketing_goal=VIDEO_PROM_GOODS，productIds 预留批量）。"""
+    if payload.advertiserId not in get_visible_advertiser_ids(db, user):
+        raise HTTPException(status_code=403, detail="无权操作该账户")
+    try:
+        return create_product_plan(
+            db,
+            user,
+            payload.advertiserId,
+            payload.productIds,
+            aweme_id=payload.awemeId,
+            name=payload.name,
+            delivery_setting=payload.deliverySetting or None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/baseline-import")

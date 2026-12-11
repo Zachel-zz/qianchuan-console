@@ -127,6 +127,9 @@ def product_plans(
     startDate: date = Query(..., description="计划指标起始日期"),
     endDate: date = Query(..., description="计划指标结束日期"),
     refresh: bool = Query(False, description="true 时跳过 60s 读缓存"),
+    keyword: str = Query("", description="计划名称/ID 搜索"),
+    havingCost: str = Query("", description="有无消耗筛选：ALL/YES/NO"),
+    status: str = Query("", description="计划状态筛选（AdStatus 枚举）"),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -135,7 +138,8 @@ def product_plans(
     """
     _assert_scope(db, user, advertiserId)
     payload = product_control_service.build_plan_view(
-        db, advertiserId, startDate, endDate, refresh=refresh
+        db, advertiserId, startDate, endDate, refresh=refresh,
+        keyword=keyword, having_cost=havingCost, status=status,
     )
     payload.update(
         read_meta(

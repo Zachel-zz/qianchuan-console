@@ -55,6 +55,9 @@ class DimProduct(Base):
     sources: Mapped[str] = mapped_column(String(96), default="")
     stock_num: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sell_num: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 商品标签/推荐理由：uni_promotion/product/get 的 recommend_reasons，
+    # 如「跑量优选」「搜索趋势品」「猜喜入池」「店铺新品」等，逗号分隔
+    tags: Mapped[str] = mapped_column(String(256), default="")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

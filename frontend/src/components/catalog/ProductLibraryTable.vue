@@ -6,7 +6,9 @@
     size="small"
     border
     class="catalog-table"
+    @selection-change="onSelectionChange"
   >
+    <el-table-column v-if="selectable" type="selection" width="40" />
     <el-table-column type="expand" width="36">
       <template #default="{ row }">
         <div class="pdetail">
@@ -226,6 +228,20 @@
     </el-table-column>
     <el-table-column prop="advertiserName" label="账户" width="150" align="center" show-overflow-tooltip />
     <el-table-column prop="categoryName" label="类目" width="130" align="center" show-overflow-tooltip />
+    <el-table-column label="标签" min-width="150" align="center">
+      <template #default="{ row }">
+        <div v-if="String(row.tags || '').trim()" class="ptags">
+          <span
+            v-for="tag in String(row.tags || '').split(',').filter(Boolean)"
+            :key="tag"
+            class="ptags__item"
+          >
+            {{ tag }}
+          </span>
+        </div>
+        <span v-else class="muted">—</span>
+      </template>
+    </el-table-column>
     <el-table-column label="综合成本" width="115" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.cost" label="综合成本" />
@@ -303,7 +319,12 @@ import {
 defineProps({
   rows: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
+  // 可选多选列：商品追投「新建计划」需要勾选商品，商品库保持原样不传
+  selectable: { type: Boolean, default: false },
 })
+
+const emit = defineEmits(['selection-change'])
+const onSelectionChange = (rows) => emit('selection-change', rows)
 
 const isMissingOverall = (row) => row.basis === 'missing_overall'
 const showMoney = (row, value) => (isMissingOverall(row) ? '—' : `¥${formatMoney(value)}`)
@@ -359,6 +380,24 @@ const sourceLabel = (source) => {
 .pcell__sub {
   color: var(--qc-ink-3);
   font-size: 10.5px;
+}
+
+.ptags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+}
+
+.ptags__item {
+  padding: 1px 8px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--qc-ink-2);
+  background: var(--qc-bg-soft);
+  border: 1px solid var(--qc-line);
+  border-radius: 10px;
+  white-space: nowrap;
 }
 
 .pdetail {

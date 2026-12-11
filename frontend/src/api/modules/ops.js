@@ -65,6 +65,9 @@ export const fetchMaterialLibrary = (params, config = {}) =>
   request.get('/catalog-library/materials', { params, ...config })
 export const fetchProductLibrary = (params, config = {}) =>
   request.get('/catalog-library/products', { params, ...config })
+// 新建商品全域推广计划（productIds 一次 1~30，预留批量）
+export const createProductPlan = (payload, config = {}) =>
+  request.post('/catalog-library/product-plan', payload, config)
 // 后台导出基准差额提醒（仅商品库页面内提醒，不推送飞书）
 export const fetchBaselineAlerts = (params, config = {}) =>
   request.get('/catalog-library/baseline-alerts', { params, ...config })

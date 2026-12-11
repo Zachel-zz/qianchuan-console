@@ -1410,6 +1410,8 @@ const applyLocalStatus = (row) => {
 // 点击可恢复池任务按钮前实时查询平台状态：
 // GONE → 直接移出池；PROCESSING → 移出池并通知父级刷新「调控中」；OTHER → 提示不可操作；DISABLE → 可继续
 const checkPlatformStatus = async (row) => {
+  // 仅可恢复池需要平台状态校验；调控中任务不在池内，调池接口必然 404
+  if (!isRecoverable.value) return true
   try {
     const result = await fetchRecoverableTaskPlatformStatus(
       String(row.taskId),
