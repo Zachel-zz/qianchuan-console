@@ -1,0 +1,402 @@
+<template>
+  <el-table
+    v-loading="loading"
+    :data="rows"
+    row-key="key"
+    size="small"
+    border
+    :default-sort="{ prop: 'cost', order: 'descending' }"
+    class="catalog-table"
+  >
+    <el-table-column type="expand" width="36">
+      <template #default="{ row }">
+        <div class="mdetail">
+          <HScrollBox :min-width="1680">
+          <div class="mdetail__meta">
+            <span><b>素材 ID</b>{{ row.materialId || '—' }}</span>
+            <span><b>账户</b>{{ row.advertiserName || row.advertiserId || '—' }}</span>
+            <span><b>来源</b>{{ row.materialSource || '—' }}</span>
+            <span><b>自选类型</b>{{ row.materialSelectType || '—' }}</span>
+            <span><b>素材状态</b>{{ row.materialStatus || '—' }}</span>
+            <span><b>审核状态</b>{{ row.auditStatus || '—' }}</span>
+            <span><b>时长</b>{{ row.duration ? `${row.duration}s` : '—' }}</span>
+            <span><b>投放天数</b>{{ row.days || '—' }}</span>
+            <span><b>aweme_item_id</b>{{ row.awemeItemId || '—' }}</span>
+            <span><b>抖音号</b>{{ row.awemeIds || '—' }}</span>
+            <span><b>直播间 ID</b>{{ row.roomIds?.join('、') || '—' }}</span>
+          </div>
+
+          <h4 class="mdetail__title">视频素材投放数据（同一素材基数，按所选时间段聚合）</h4>
+          <table class="mtable">
+            <thead>
+              <tr>
+                <th>口径</th>
+                <th class="num">
+                  <FieldHint :content="METRIC_HINTS.materialCost" label="综合成本" />
+                </th>
+                <th class="num">
+                  <FieldHint :content="METRIC_HINTS.videoGmv" label="成交金额" />
+                </th>
+                <th class="num">
+                  <FieldHint :content="METRIC_HINTS.videoSettle" label="净成交金额" />
+                </th>
+                <th class="num">
+                  <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
+                </th>
+                <th class="num">支付 ROI</th>
+                <th class="num">订单数</th>
+                <th class="num">净成交单</th>
+                <th class="num">
+                  <FieldHint :content="METRIC_HINTS.refund1h" label="退款金额" />
+                </th>
+                <th class="num">退款单</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="part in metricParts(row)" :key="part.label">
+                <td>{{ part.label }}</td>
+                <td class="num">¥{{ formatMoney(part.metrics.cost) }}</td>
+                <td class="num">¥{{ formatMoney(part.metrics.gmv) }}</td>
+                <td class="num">¥{{ formatMoney(part.metrics.settleAmount) }}</td>
+                <td class="num">{{ formatRoi(part.metrics.roi) }}</td>
+                <td class="num">{{ formatRoi(part.metrics.payRoi) }}</td>
+                <td class="num">{{ formatNumber(part.metrics.orderCount) }}</td>
+                <td class="num">{{ formatNumber(part.metrics.settleOrderCount) }}</td>
+                <td class="num">¥{{ formatMoney(part.metrics.refundAmount) }}</td>
+                <td class="num">{{ formatNumber(part.metrics.refundOrderCount) }}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <h4 class="mdetail__title">素材 → 计划 → 商品 / 直播间</h4>
+          <div v-if="row.plans?.length" class="mdetail__block">
+            <div class="mdetail__subtitle">所属计划（{{ row.plans.length }}）</div>
+            <table class="mtable">
+              <thead>
+                <tr>
+                  <th>计划名</th>
+                  <th>计划 ID</th>
+                  <th>计划类型</th>
+                  <th>自选类型</th>
+                  <th>素材状态</th>
+                  <th>审核状态</th>
+                  <th class="num">素材快照消耗</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="plan in row.plans" :key="`${plan.planType}-${plan.planId}`">
+                  <td :title="plan.planName || ''">{{ plan.planName || '—' }}</td>
+                  <td class="mono">{{ plan.planId || '—' }}</td>
+                  <td>{{ planTypeLabel(plan.planType) }}</td>
+                  <td>{{ plan.materialSelectType || '—' }}</td>
+                  <td>{{ plan.materialStatus || '—' }}</td>
+                  <td>{{ plan.auditStatus || '—' }}</td>
+                  <td class="num">¥{{ formatMoney(plan.statsCost) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="row.products?.length" class="mdetail__block">
+            <div class="mdetail__subtitle">挂车商品（{{ row.products.length }}）</div>
+            <table class="mtable">
+              <thead>
+                <tr>
+                  <th>商品</th>
+                  <th>商品 ID</th>
+                  <th>类目</th>
+                  <th class="num">库存</th>
+                  <th class="num">销量</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="product in row.products" :key="product.productId">
+                  <td>
+                    <div class="mcell">
+                      <img v-if="product.imageUrl" :src="product.imageUrl" class="mcell__img" alt="" />
+                      <span v-else class="mcell__img mcell__img--empty" />
+                      <span>{{ product.name || '—' }}</span>
+                    </div>
+                  </td>
+                  <td class="mono">{{ product.productId }}</td>
+                  <td>{{ product.categoryName || '—' }}</td>
+                  <td class="num">{{ product.stockNum ?? '—' }}</td>
+                  <td class="num">{{ product.sellNum ?? '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="mdetail__empty">
+            该素材没有挂车商品：商品计划投放数据为空，整行仍保留。
+          </p>
+
+          <div v-if="row.sessions?.length" class="mdetail__block">
+            <div class="mdetail__subtitle">匹配到的直播场次（{{ row.sessions.length }}）</div>
+            <table class="mtable">
+              <thead>
+                <tr>
+                  <th>直播间 ID</th>
+                  <th>直播间</th>
+                  <th>主播</th>
+                  <th>直播计划 ID</th>
+                  <th>场次 ID</th>
+                  <th>直播时间段</th>
+                  <th class="num">场次消耗</th>
+                  <th class="num">场次成交</th>
+                  <th class="num">置信度</th>
+                  <th>对齐方式</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="session in row.sessions" :key="session.sessionId">
+                  <td class="mono">{{ session.roomId || '—' }}</td>
+                  <td>{{ session.roomName || '—' }}</td>
+                  <td>{{ session.anchorName || '—' }}</td>
+                  <td class="mono">{{ session.livePlanId || '—' }}</td>
+                  <td class="mono" :title="session.sessionId">{{ session.sessionId }}</td>
+                  <td>{{ session.startAt || '—' }} ~ {{ session.endAt || '进行中' }}</td>
+                  <td class="num">¥{{ formatMoney(session.cost) }}</td>
+                  <td class="num">¥{{ formatMoney(session.gmv) }}</td>
+                  <td class="num">{{ formatNumber(session.confidence) }}</td>
+                  <td>{{ session.alignMethod || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p v-else class="mdetail__empty">所选时间段内未匹配到直播场次（可能只投商品计划或场次桥未覆盖）。</p>
+          </HScrollBox>
+        </div>
+      </template>
+    </el-table-column>
+
+    <el-table-column label="素材" min-width="300" fixed>
+      <template #default="{ row }">
+        <div class="mcell">
+          <MaterialCover
+            :advertiser-id="row.advertiserId"
+            :material-id="String(row.materialId)"
+            :size="38"
+            :radius="4"
+          />
+          <div class="mcell__text">
+            <div class="mcell__name" :title="row.name">{{ row.name || '未知素材' }}</div>
+            <div class="mcell__sub mono">ID {{ row.materialId }}</div>
+          </div>
+        </div>
+      </template>
+    </el-table-column>
+    <el-table-column prop="advertiserName" label="账户" width="150" align="center" show-overflow-tooltip />
+    <el-table-column label="综合成本" width="126" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.materialCost" label="综合成本" />
+      </template>
+      <template #default="{ row }">¥{{ formatMoney(row.total.cost) }}</template>
+    </el-table-column>
+    <el-table-column v-if="attached !== 'unattached'" label="直接成交综合成本" width="132" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.videoCost" label="直接成交综合成本" />
+      </template>
+      <template #default="{ row }">¥{{ formatMoney(row.product.cost) }}</template>
+    </el-table-column>
+    <el-table-column label="成交金额" width="110" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.videoGmv" label="成交金额" />
+      </template>
+      <template #default="{ row }">¥{{ formatMoney(row.total.gmv) }}</template>
+    </el-table-column>
+    <el-table-column label="净成交金额" width="115" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.videoSettle" label="净成交金额" />
+      </template>
+      <template #default="{ row }">¥{{ formatMoney(row.total.settleAmount) }}</template>
+    </el-table-column>
+    <el-table-column :label="NET_SETTLE_ROI_LABEL" width="132" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
+      </template>
+      <template #default="{ row }">{{ formatRoi(row.total.roi) }}</template>
+    </el-table-column>
+    <el-table-column label="订单数" width="85" align="center">
+      <template #default="{ row }">{{ formatNumber(row.total.orderCount) }}</template>
+    </el-table-column>
+    <el-table-column label="净成交单" width="90" align="center">
+      <template #default="{ row }">{{ formatNumber(row.total.settleOrderCount) }}</template>
+    </el-table-column>
+    <el-table-column label="退款金额" width="110" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.refund1h" label="退款金额" />
+      </template>
+      <template #default="{ row }">¥{{ formatMoney(row.total.refundAmount) }}</template>
+    </el-table-column>
+    <el-table-column label="直播间" width="120" align="center">
+      <template #default="{ row }">
+        <div>{{ row.roomIds?.length ? row.roomIds.join('、') : '—' }}</div>
+        <div class="muted">{{ row.sessionCount ? `${row.sessionCount} 个场次` : '无场次' }}</div>
+      </template>
+    </el-table-column>
+    <el-table-column label="直播时间段" min-width="190" align="center">
+      <template #default="{ row }">
+        <template v-if="row.sessionStartAt">
+          {{ row.sessionStartAt }}<br />
+          <span class="muted">~ {{ row.sessionEndAt || '进行中' }}</span>
+        </template>
+        <span v-else class="muted">—</span>
+      </template>
+    </el-table-column>
+    <el-table-column label="商品 / 计划" width="140" align="center">
+      <template #default="{ row }">
+        <div>{{ row.products?.length ? `${row.products.length} 个商品` : '未挂车' }}</div>
+        <PlanListCell :plans="row.plans || []" />
+      </template>
+    </el-table-column>
+    <el-table-column label="投放天数" width="90" align="center" prop="days" />
+  </el-table>
+</template>
+
+<script setup>
+import HScrollBox from '@/components/common/HScrollBox.vue'
+import MaterialCover from '@/components/common/MaterialCover.vue'
+import PlanListCell from '@/components/catalog/PlanListCell.vue'
+import FieldHint from '@/components/catalog/FieldHint.vue'
+import { METRIC_HINTS } from '@/constants/catalogHints'
+import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
+
+defineProps({
+  rows: { type: Array, default: () => [] },
+  loading: { type: Boolean, default: false },
+  attached: { type: String, default: 'attached' },
+})
+
+const metricParts = (row) => [
+  { label: '合计（全部视频素材）', metrics: row.total || {} },
+  { label: '推直播视频素材', metrics: row.live || {} },
+  { label: '推商品计划视频素材（直接成交）', metrics: row.product || {} },
+]
+
+const planTypeLabel = (value) =>
+  value === 'product' ? '商品自选计划' : value === 'live' ? '直播计划' : value || '—'
+</script>
+
+<style scoped>
+.catalog-table {
+  width: 100%;
+  font-size: 12px;
+}
+
+.mcell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcell__img {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 3px;
+  object-fit: cover;
+  background: var(--qc-bg-soft);
+}
+
+.mcell__img--empty {
+  display: inline-block;
+}
+
+.mcell__text {
+  min-width: 0;
+}
+
+.mcell__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--qc-ink);
+}
+
+.mcell__sub {
+  color: var(--qc-ink-3);
+  font-size: 10.5px;
+}
+
+.mdetail {
+  /* 与商品库一致：展开行按视口收口，横向滑块才会出现 */
+  max-width: calc(100vw - 260px);
+  padding: 12px 16px 16px;
+  background: var(--qc-inset);
+}
+
+.mdetail__meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 6px 16px;
+  font-size: 11.5px;
+  color: var(--qc-ink-2);
+}
+
+.mdetail__meta b {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--qc-ink-3);
+  font-weight: 500;
+}
+
+.mdetail__title {
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  color: var(--qc-ink);
+}
+
+.mdetail__block {
+  margin-top: 12px;
+}
+
+.mdetail__subtitle {
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--qc-ink-2);
+}
+
+.mdetail__empty {
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: var(--qc-ink-3);
+}
+
+.mtable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  background: var(--qc-card);
+}
+
+.mtable th,
+.mtable td {
+  padding: 4px 6px;
+  border: 1px solid var(--qc-line);
+  text-align: center;
+  vertical-align: middle;
+}
+
+.mtable th {
+  background: var(--qc-bg-soft);
+  color: var(--qc-ink-3);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mtable td.num,
+.mtable th.num {
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mtable .mono {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+</style>

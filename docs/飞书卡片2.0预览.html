@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>直播间实时数据 · 飞书卡片 2.0 预览</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 12px 48px; background: #eef0f4;
+         font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .toolbar { max-width: 680px; margin: 0 auto 10px; display: flex; gap: 8px;
+             justify-content: center; }
+  .toolbar button { border: 1px solid #d0d3d9; background: #fff; color: #1f2329;
+                    border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer; }
+  .toolbar button.active { background: #3370ff; border-color: #3370ff; color: #fff; }
+  .meta { width: var(--card-w, 375px); max-width: 100%; margin: 0 auto 10px;
+          font-size: 12px; color: #646a73; display: flex; justify-content: space-between; }
+  .phone { width: var(--card-w, 375px); max-width: 100%; margin: 0 auto; background: #fff;
+           border-radius: 8px; overflow: hidden; box-shadow: 0 2px 12px rgba(31,35,41,.12); }
+  .card-header { background: #3370ff; padding: 12px 14px; color: #fff; }
+  .card-header .title { font-size: 17px; font-weight: 600; line-height: 24px; }
+  .card-header .subtitle { font-size: 12px; opacity: .85; margin-top: 2px; line-height: 18px; }
+  .card-body { padding: 12px; }
+  .block { background: #f5f6f7; border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+  .block:last-child { margin-bottom: 0; }
+  .row { display: flex; gap: 8px; align-items: flex-start; }
+  .row.flow { flex-wrap: wrap; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex: 0 0 32px; background:#dfe2e8; }
+  .room-info { flex: 1; min-width: 0; }
+  .room-name { font-size: 15px; font-weight: 600; color: #1f2329; line-height: 21px; }
+  .muted { color: #8f959e; font-size: 12px; line-height: 18px; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+  .metric { text-align: center; }
+  .metric .label { font-size: 11px; color: #8f959e; line-height: 16px; }
+  .metric .value { font-size: 14px; font-weight: 600; color: #1f2329; line-height: 20px; }
+  .tasks { font-size: 13px; color: #1f2329; line-height: 20px; white-space: normal; }
+  .tasks strong { font-weight: 600; }
+  .hr { height: 1px; background: #e5e6eb; margin: 8px 0; }
+  .task-actions { display: flex; flex-direction: column; gap: 4px; }
+  .btn { border: 1px solid #d0d3d9; background: #fff; color: #1f2329; border-radius: 4px;
+         padding: 4px 10px; font-size: 12px; line-height: 18px; cursor: pointer; white-space: nowrap; }
+  .btn:hover { border-color: #3370ff; color: #3370ff; }
+  .btn.danger { border-color: #f54a45; color: #f54a45; }
+  .btn.danger:hover { background: #fef0f0; }
+  .toast { position: fixed; left: 50%; bottom: 36px; transform: translateX(-50%);
+           max-width: 420px; background: rgba(31,35,41,.92); color: #fff; font-size: 13px;
+           line-height: 20px; padding: 10px 14px; border-radius: 6px; opacity: 0;
+           pointer-events: none; transition: opacity .18s; z-index: 9; }
+  .toast.show { opacity: 1; }
+  .json-box { width: var(--card-w, 375px); max-width: 100%; margin: 14px auto 0; font-size: 12px; }
+  .json-box summary { cursor: pointer; color: #3370ff; }
+  pre { background: #fff; border-radius: 8px; padding: 12px; overflow: auto;
+        max-height: 480px; font-size: 11px; line-height: 1.5; }
+</style>
+</head>
+<body>
+  <div class="toolbar">
+    <button id="btn-mobile" class="active" onclick="setWidth('375px', this)">移动端 375px</button>
+    <button id="btn-pc" onclick="setWidth('640px', this)">PC 640px</button>
+  </div>
+  <div class="meta">
+    <span>本地预览 · 按飞书卡片 JSON 2.0 结构近似渲染</span>
+    <span id="size"></span>
+  </div>
+  <div class="phone">
+    <div class="card-header">
+      <div class="title" id="card-title"></div>
+      <div class="subtitle" id="card-subtitle"></div>
+    </div>
+    <div class="card-body" id="card-body"></div>
+  </div>
+  <details class="json-box">
+    <summary>查看卡片 JSON（2.0）</summary>
+    <pre id="json"></pre>
+  </details>
+  <div class="toast" id="toast"></div>
+
+<script>
+const CARD = {"schema": "2.0", "config": {"update_multi": true, "width_mode": "fill", "summary": {"content": "直播间实时数据 · 3 个直播间 · 2026-11-28 17:11"}}, "header": {"title": {"tag": "plain_text", "content": "直播间实时数据"}, "subtitle": {"tag": "plain_text", "content": "在播 3 / 共 3 个直播间 · 11-28 17:11"}, "template": "blue"}, "body": {"direction": "vertical", "padding": "12px", "vertical_spacing": "4px", "elements": [{"tag": "column_set", "flex_mode": "none", "margin": "0px 0px 8px 0px", "horizontal_spacing": "8px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "padding": "10px", "background_style": "grey", "vertical_spacing": "6px", "elements": [{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [{"tag": "column", "width": "auto", "elements": [{"tag": "img", "element_id": "avatar_82156815", "img_key": "preview_avatar_1750433182156815", "scale_type": "crop_center", "size": "32px 32px", "corner_radius": "50%", "preview": false, "alt": {"tag": "plain_text", "content": "开间KEIGAN服饰旗舰店"}}]}, {"tag": "column", "width": "weighted", "weight": 3, "vertical_spacing": "2px", "elements": [{"tag": "markdown", "content": "**开间KEIGAN服饰旗舰店**"}, {"tag": "markdown", "content": "<font color='green'>在线时长 3小时21分</font>"}]}]}, {"tag": "column_set", "flex_mode": "flow", "horizontal_spacing": "8px", "margin": "2px 0px 2px 0px", "columns": [{"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>本场消耗</font>\n**¥507.55**", "text_align": "center"}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>净ROI</font>\n**97.68**", "text_align": "center"}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>1h净成交额</font>\n**¥49,575.00**", "text_align": "center"}]}]}, {"tag": "markdown", "content": "**调控中任务 2 个** | 合计消耗 ¥137.29"}, {"tag": "column_set", "flex_mode": "none", "margin": "0px 0px 6px 0px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "vertical_spacing": "2px", "elements": [{"tag": "markdown", "content": "**1.** ID:1883082713622907 | 放量追投\n　预算 ¥100.00 | 3小时\n　消耗 <font color='red'>**¥96.48**</font> | ROI <font color='red'>**15.02**</font> | 成交 <font color='red'>**1**</font>单"}, {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "6px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "elements": []}, {"tag": "column", "width": "auto", "elements": [{"tag": "button", "element_id": "pause_1883082713622907", "text": {"tag": "plain_text", "content": "暂停"}, "type": "default", "width": "default", "behaviors": [{"type": "callback", "value": {"taskId": "1883082713622907", "advertiserId": "1750433182156815", "adId": "1765583559262259", "name": "20261128_素材追投_14:33:35", "action": "pause"}}]}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "button", "element_id": "end_1883082713622907", "text": {"tag": "plain_text", "content": "结束"}, "type": "danger", "width": "default", "behaviors": [{"type": "callback", "value": {"taskId": "1883082713622907", "advertiserId": "1750433182156815", "adId": "1765583559262259", "name": "20261128_素材追投_14:33:35", "action": "end", "custom": false}}]}]}]}]}]}, {"tag": "column_set", "flex_mode": "none", "margin": "0px 0px 6px 0px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "vertical_spacing": "2px", "elements": [{"tag": "markdown", "content": "**2.** ID:1883088389415993 | 放量追投\n　预算 ¥100.00 | 4小时\n　消耗 <font color='red'>**¥40.81**</font> | ROI <font color='red'>**35.51**</font> | 成交 <font color='red'>**1**</font>单"}, {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "6px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "elements": []}, {"tag": "column", "width": "auto", "elements": [{"tag": "button", "element_id": "pause_1883088389415993", "text": {"tag": "plain_text", "content": "暂停"}, "type": "default", "width": "default", "behaviors": [{"type": "callback", "value": {"taskId": "1883088389415993", "advertiserId": "1750433182156815", "adId": "1765583559262259", "name": "新素材自动追投计划-1128160357-8df6", "action": "pause"}}]}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "button", "element_id": "end_1883088389415993", "text": {"tag": "plain_text", "content": "结束"}, "type": "danger", "width": "default", "behaviors": [{"type": "callback", "value": {"taskId": "1883088389415993", "advertiserId": "1750433182156815", "adId": "1765583559262259", "name": "新素材自动追投计划-1128160357-8df6", "action": "end", "custom": false}}]}]}]}]}]}]}]}, {"tag": "column_set", "flex_mode": "none", "margin": "0px 0px 8px 0px", "horizontal_spacing": "8px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "padding": "10px", "background_style": "grey", "vertical_spacing": "6px", "elements": [{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [{"tag": "column", "width": "auto", "elements": [{"tag": "img", "element_id": "avatar_72122123", "img_key": "preview_avatar_1721805372122123", "scale_type": "crop_center", "size": "32px 32px", "corner_radius": "50%", "preview": false, "alt": {"tag": "plain_text", "content": "开间KEIGAN旗舰店"}}]}, {"tag": "column", "width": "weighted", "weight": 3, "vertical_spacing": "2px", "elements": [{"tag": "markdown", "content": "**开间KEIGAN旗舰店**"}, {"tag": "markdown", "content": "<font color='green'>在线时长 3小时33分</font>"}]}]}, {"tag": "column_set", "flex_mode": "flow", "horizontal_spacing": "8px", "margin": "2px 0px 2px 0px", "columns": [{"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>本场消耗</font>\n**¥1,284.68**", "text_align": "center"}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>净ROI</font>\n**86.27**", "text_align": "center"}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>1h净成交额</font>\n**¥110,832.00**", "text_align": "center"}]}]}, {"tag": "markdown", "content": "**调控中任务 0 个** | 合计消耗 ¥0"}]}]}, {"tag": "column_set", "flex_mode": "none", "margin": "0px 0px 8px 0px", "horizontal_spacing": "8px", "columns": [{"tag": "column", "width": "weighted", "weight": 1, "padding": "10px", "background_style": "grey", "vertical_spacing": "6px", "elements": [{"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [{"tag": "column", "width": "auto", "elements": [{"tag": "img", "element_id": "avatar_31129353", "img_key": "preview_avatar_1800998531129353", "scale_type": "crop_center", "size": "32px 32px", "corner_radius": "50%", "preview": false, "alt": {"tag": "plain_text", "content": "独束女装旗舰店"}}]}, {"tag": "column", "width": "weighted", "weight": 3, "vertical_spacing": "2px", "elements": [{"tag": "markdown", "content": "**独束女装旗舰店**"}, {"tag": "markdown", "content": "<font color='green'>在线时长 3小时16分</font>"}]}]}, {"tag": "column_set", "flex_mode": "flow", "horizontal_spacing": "8px", "margin": "2px 0px 2px 0px", "columns": [{"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>本场消耗</font>\n**¥253.03**", "text_align": "center"}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>净ROI</font>\n**31.21**", "text_align": "center"}]}, {"tag": "column", "width": "auto", "elements": [{"tag": "markdown", "content": "<font color='grey'>1h净成交额</font>\n**¥7,898.31**", "text_align": "center"}]}]}, {"tag": "markdown", "content": "**调控中任务 0 个** | 合计消耗 ¥0"}]}]}]}};
+const IMAGES = {"preview_avatar_1750433182156815": "https://p3.douyinpic.com/img/aweme-avatar/tos-cn-i-0813_7fdbda00be56422b8c580a045aff6f7d~c5_168x168.webp?from=3782654143", "preview_avatar_1721805372122123": "https://p11.douyinpic.com/img/aweme-avatar/tos-cn-i-0813_20b2d34bb54a4f828e14f5202ba84c1b~c5_168x168.webp?from=3782654143", "preview_avatar_1800998531129353": "https://p3.douyinpic.com/img/aweme-avatar/tos-cn-avt-0015_fbd2901d0c3e7d4502f603dbae9808b1~c5_168x168.webp?from=3782654143"};
+
+function md(text) {
+  return String(text == null ? "" : text)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/&lt;font color='([^']+)'&gt;/g, "<font color='$1'>")
+    .replace(/&lt;font color="([^"]+)"&gt;/g, "<font color='$1'>")
+    .replace(/&lt;\/font&gt;/g, "</font>")
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/\n/g, "<br>");
+}
+
+function renderMarkdown(el) {
+  const align = el.text_align ? `text-align:${el.text_align};` : "";
+  return `<div class="tasks" style="${align}">${md(el.content)}</div>`;
+}
+
+function renderImg(el) {
+  const src = IMAGES[el.img_key] || "";
+  const size = (el.size || "32px 32px").split(" ");
+  const radius = el.corner_radius && el.corner_radius.indexOf("%") >= 0 ? "50%" : "4px";
+  if (!src) return `<div class="avatar" title="${el.alt ? el.alt.content : ""}"></div>`;
+  return `<img class="avatar" src="${src}" alt="${el.alt ? el.alt.content : ""}"
+    style="width:${size[0]};height:${size[1] || size[0]};border-radius:${radius}">`;
+}
+
+function bg(style) {
+  if (!style || style === "default") return "transparent";
+  // 飞书里的 grey 是浅灰底，CSS 关键字 grey 是深灰，这里映射一下
+  const map = { grey: "#f5f6f7", "grey-50": "#f7f8fa", white: "#ffffff" };
+  return map[style] || style;
+}
+
+function pad(v) { return v ? `padding:${v};` : ""; }
+function margin(v) { return v ? `margin:${v};` : ""; }
+
+function renderColumn(el) {
+  const flex = el.width === "weighted" ? `flex:${el.weight || 1};min-width:0;` : "flex:0 0 auto;";
+  const onlyButtons = (el.elements || []).length && el.elements.every(e => e.tag === "button");
+  const cls = onlyButtons ? ' class="task-actions"' : "";
+  return `<div${cls} style="${flex}${pad(el.padding)}${margin(el.margin)}background:${bg(el.background_style)};">`
+    + renderElements(el.elements || []) + `</div>`;
+}
+
+function renderColumnSet(el) {
+  const gap = el.horizontal_spacing || "8px";
+  const radius = el.background_style && el.background_style !== "default" ? "6px" : "0";
+  const flow = el.flex_mode === "flow" ? " flow" : "";
+  return `<div class="row${flow}" style="${pad(el.padding)}${margin(el.margin)}gap:${gap};`
+    + `background:${bg(el.background_style)};border-radius:${radius};">`
+    + (el.columns || []).map(renderColumn).join("") + `</div>`;
+}
+
+function renderButton(el) {
+  const behavior = (el.behaviors || []).find(b => b.type === "callback") || {};
+  const value = behavior.value || {};
+  const cls = el.type === "danger" ? "btn danger" : "btn";
+  return `<button class="${cls}" data-value='${JSON.stringify(value).replace(/'/g, "&#39;")}'>`
+    + `${el.text.content}</button>`;
+}
+
+function bindButtons() {
+  document.querySelectorAll("#card-body button[data-value]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const value = JSON.parse(btn.dataset.value);
+      const label = value.action === "end" ? "结束" : "暂停";
+      showToast(`预览环境，不会真正执行。飞书内点击会走 card.action 回调：`
+        + `白名单校验 → 二次点击确认 → ${label}任务 ${value.taskId}`);
+    });
+  });
+}
+
+let toastTimer = null;
+function showToast(text) {
+  const el = document.getElementById("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 4000);
+}
+
+function setWidth(width, btn) {
+  document.documentElement.style.setProperty("--card-w", width);
+  document.querySelectorAll(".toolbar button").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+}
+
+function renderElements(elements) {
+  return elements.map(el => {
+    if (el.tag === "markdown") return renderMarkdown(el);
+    if (el.tag === "img") return renderImg(el);
+    if (el.tag === "hr") return `<div class="hr"></div>`;
+    if (el.tag === "column_set") return renderColumnSet(el);
+    if (el.tag === "button") return renderButton(el);
+    return "";
+  }).join("");
+}
+
+document.getElementById("card-title").textContent = CARD.header.title.content;
+document.getElementById("card-subtitle").textContent = CARD.header.subtitle.content;
+document.getElementById("card-body").innerHTML = renderElements(CARD.body.elements);
+bindButtons();
+document.getElementById("json").textContent = JSON.stringify(CARD, null, 2);
+document.getElementById("size").textContent =
+  new Blob([JSON.stringify(CARD)]).size + " bytes · " + CARD.body.elements.length + " 个顶层元素";
+</script>
+</body>
+</html>

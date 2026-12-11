@@ -1,0 +1,306 @@
+:root {
+  /* ── 纸面仪表 · 中性色 ── */
+  --qc-primary: #17415e;
+  --qc-primary-soft: #e9eff3;
+  --qc-ink: #11161a;
+  --qc-ink-1: var(--qc-ink);
+  --qc-ink-2: #465159;
+  --qc-ink-3: #6b757c;
+  --qc-line: #dfe4e6;
+  --qc-line-strong: #c2cacf;
+  --qc-bg: #f4f6f6;
+  --qc-bg-soft: #eef1f2;
+  --qc-card: #ffffff;
+  --qc-inset: #f7f9f9;
+  --qc-fill: #f7f9f9;
+
+  /* ── 语义三色：只在需要动手时出现，不做装饰 ── */
+  --qc-success: #12795a;
+  --qc-warning: #a26200;
+  --qc-danger: #b3261e;
+  --qc-success-soft: #f3faf7;
+  --qc-warning-soft: #fdf9f0;
+  --qc-danger-soft: #fdf5f4;
+
+  /* ── 形状：细线纸面，靠线与留白分块，不靠圆角和阴影 ── */
+  --qc-radius: 3px;
+  --qc-radius-sm: 2px;
+  --qc-shadow: none;
+  --qc-shadow-raised: 0 2px 10px rgba(17, 22, 26, 0.07);
+  --qc-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+
+  /* ── Element Plus 对齐 ── */
+  --el-color-primary: #17415e;
+  --el-color-primary-light-3: #5d7a8e;
+  --el-color-primary-light-5: #8ba0af;
+  --el-color-primary-light-7: #b9c6cf;
+  --el-color-primary-light-8: #d1d9df;
+  --el-color-primary-light-9: #e8ecee;
+  --el-color-primary-dark-2: #12344b;
+  --el-color-success: #12795a;
+  --el-color-success-light-3: #59a086;
+  --el-color-success-light-5: #89bcaa;
+  --el-color-success-light-7: #b8d7cc;
+  --el-color-success-light-8: #d0e4dd;
+  --el-color-success-light-9: #e7f2ee;
+  --el-color-warning: #a26200;
+  --el-color-warning-light-3: #bd914d;
+  --el-color-warning-light-5: #d0b080;
+  --el-color-warning-light-7: #e3cfb2;
+  --el-color-warning-light-8: #ecdec9;
+  --el-color-warning-light-9: #f6eee3;
+  --el-color-danger: #b3261e;
+  --el-color-danger-light-3: #c96761;
+  --el-color-danger-light-5: #d9928e;
+  --el-color-danger-light-7: #e9bebc;
+  --el-color-danger-light-8: #f0d3d1;
+  --el-color-danger-light-9: #f8e9e8;
+  --el-color-error: #b3261e;
+  --el-color-info: #6b757c;
+  --el-color-info-light-3: #98a0a5;
+  --el-color-info-light-5: #b5bbbf;
+  --el-color-info-light-7: #d2d6d8;
+  --el-color-info-light-8: #e1e3e5;
+  --el-color-info-light-9: #f0f1f2;
+  --el-border-radius-base: 3px;
+  --el-border-radius-small: 2px;
+  --el-border-color: #dfe4e6;
+  --el-border-color-light: #e7eaec;
+  --el-border-color-lighter: #eef1f2;
+  --el-text-color-primary: #11161a;
+  --el-text-color-regular: #465159;
+  --el-text-color-secondary: #6b757c;
+  --el-fill-color-light: #f7f9f9;
+  --el-font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--qc-bg);
+  color: var(--qc-ink);
+  font-family: var(--el-font-family);
+  font-size: 13px;
+  line-height: 1.58;
+  -webkit-font-smoothing: antialiased;
+}
+
+.page {
+  padding: 20px 24px 32px;
+  max-width: 1700px;
+  margin: 0 auto;
+}
+
+.page__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.page__title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  margin: 0;
+}
+
+.page__subtitle {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+.page__freshness {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--qc-ink-3);
+}
+
+.page__freshness--stale {
+  color: var(--el-color-warning);
+}
+
+/* 纸面：白底 + 1px 细线，无阴影 */
+.panel {
+  background: var(--qc-card);
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius);
+  box-shadow: var(--qc-shadow);
+}
+
+.panel__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--qc-line);
+}
+
+.panel__title {
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  margin: 0;
+}
+
+.panel__body {
+  padding: 14px 16px;
+}
+
+.muted {
+  color: var(--qc-ink-3);
+}
+
+.mono {
+  font-family: var(--qc-mono);
+  font-size: 11.5px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+}
+
+/* 软标签：方角、细边，替代彩色胶囊 */
+.tag-soft {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border: 1px solid var(--qc-line-strong);
+  border-radius: var(--qc-radius-sm);
+  font-size: 11px;
+  line-height: 17px;
+  background: var(--qc-card);
+  color: var(--qc-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 状态灯：三色圆点，比彩色胶囊轻，扫一行时能横向对齐 */
+.led {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--qc-success);
+  flex: none;
+}
+
+.led--warning {
+  background: var(--qc-warning);
+}
+
+.led--danger {
+  background: var(--qc-danger);
+}
+
+.led--off {
+  background: #a8b1b7;
+}
+
+.grid {
+  display: grid;
+  gap: 16px;
+}
+
+.el-table {
+  --el-table-header-bg-color: #fbfbfa;
+  --el-table-header-text-color: var(--qc-ink-3);
+  --el-table-border-color: var(--qc-line);
+  --el-table-row-hover-bg-color: #fafcfc;
+  --el-table-text-color: var(--qc-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.el-table th.el-table__cell {
+  font-weight: 500;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+.el-table .cell {
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.el-table td.el-table__cell > .cell {
+  color: var(--qc-ink-2);
+}
+
+.el-table th.is-leaf,
+.el-table td.el-table__cell {
+  border-bottom-color: var(--qc-line);
+}
+
+.el-table--border .el-table__cell {
+  border-right-color: var(--qc-line);
+}
+
+.el-drawer__header {
+  margin-bottom: 8px;
+}
+
+.el-dialog {
+  border-radius: var(--qc-radius);
+}
+
+.el-tag {
+  border-radius: var(--qc-radius-sm);
+}
+
+/* 胶囊标签统一改方角：纸面体系里圆角只用于头像等圆形元素 */
+.el-tag.is-round {
+  border-radius: var(--qc-radius-sm);
+}
+
+.el-alert {
+  border-radius: var(--qc-radius-sm);
+}
+
+.el-popover.el-popper,
+.el-dropdown__popper.el-popper,
+.el-select__popper.el-popper {
+  border-radius: var(--qc-radius);
+}
+
+.clickable {
+  cursor: pointer;
+}
+
+.text-danger {
+  color: var(--qc-danger);
+}
+
+.text-success {
+  color: var(--qc-success);
+}
+
+.text-warning {
+  color: var(--qc-warning);
+}
+
+.flex-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+@media (max-width: 1100px) {
+  .page {
+    padding: 16px;
+  }
+}

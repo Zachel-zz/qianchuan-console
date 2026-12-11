@@ -1,0 +1,1533 @@
+{
+  "generatedAt": "2026-12-02T04:15:21",
+  "window": {
+    "start": "2026-11-29",
+    "end": "2026-12-02",
+    "days": 4
+  },
+  "readiness": {
+    "state": "未就绪",
+    "label": "口径未就绪",
+    "bindingRate": 0.0,
+    "thresholds": {
+      "alert": 0.95,
+      "stop": 0.8
+    },
+    "message": "四要素绑定率 0.00%（0/2590），低于 95%，所有归因卡必须降级为观察"
+  },
+  "binding": {
+    "denominator": 2590,
+    "allFour": 0,
+    "rate": 0.0,
+    "threeOfFour": {
+      "bound": 2083,
+      "rate": 0.8042,
+      "note": "仅素材ID+计划ID+场次ID，不含 SKU 版本；用于区分「SKU缺口」与「场次对齐缺口」"
+    },
+    "elements": {
+      "materialId": {
+        "name": "素材ID",
+        "bound": 2590,
+        "rate": 1.0
+      },
+      "planId": {
+        "name": "计划ID",
+        "bound": 2590,
+        "rate": 1.0
+      },
+      "sessionId": {
+        "name": "场次ID",
+        "bound": 2083,
+        "rate": 0.8042
+      },
+      "skuVersion": {
+        "name": "SKU版本",
+        "bound": 0,
+        "rate": 0.0
+      }
+    },
+    "sessionConfidence": {
+      "bound": 2083,
+      "highConfidence": 1946,
+      "inferred": 137,
+      "highConfidenceRate": 0.7514,
+      "note": "高置信=桥表 max(confidence) ≥0.8；推断对齐的场次绑定不能单独支撑强归因"
+    },
+    "byAdvertiser": [
+      {
+        "advertiserId": "1721805372122123",
+        "materials": 926,
+        "allFour": 0,
+        "rate": 0.0,
+        "elements": {
+          "materialId": 926,
+          "planId": 926,
+          "sessionId": 810,
+          "skuVersion": 0
+        },
+        "cost": 11257.63
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materials": 687,
+        "allFour": 0,
+        "rate": 0.0,
+        "elements": {
+          "materialId": 687,
+          "planId": 687,
+          "sessionId": 512,
+          "skuVersion": 0
+        },
+        "cost": 4034.07
+      },
+      {
+        "advertiserId": "1772821825448963",
+        "materials": 464,
+        "allFour": 0,
+        "rate": 0.0,
+        "elements": {
+          "materialId": 464,
+          "planId": 464,
+          "sessionId": 351,
+          "skuVersion": 0
+        },
+        "cost": 1781.53
+      },
+      {
+        "advertiserId": "1800998531129353",
+        "materials": 404,
+        "allFour": 0,
+        "rate": 0.0,
+        "elements": {
+          "materialId": 404,
+          "planId": 404,
+          "sessionId": 301,
+          "skuVersion": 0
+        },
+        "cost": 1572.0
+      },
+      {
+        "advertiserId": "1866351496458307",
+        "materials": 109,
+        "allFour": 0,
+        "rate": 0.0,
+        "elements": {
+          "materialId": 109,
+          "planId": 109,
+          "sessionId": 109,
+          "skuVersion": 0
+        },
+        "cost": 119.76
+      }
+    ],
+    "samples": [
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7566282669179060259",
+        "cost": 1434.14,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7690769782854729747",
+        "cost": 994.11,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7697952687161557027",
+        "cost": 761.34,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7692041351481671730",
+        "cost": 481.32,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7703396518120144906",
+        "cost": 387.24,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 7,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7714488837849858075",
+        "cost": 364.32,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 1,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7714477935466872851",
+        "cost": 338.87,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 1,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1800998531129353",
+        "materialId": "7674516745474179082",
+        "cost": 311.2,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.63,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7713472493076774912",
+        "cost": 302.7,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 7,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7693503055845261350",
+        "cost": 297.51,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 3,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7705650852527554570",
+        "cost": 291.43,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713469675342790698",
+        "cost": 278.53,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7714323793858723850",
+        "cost": 274.9,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 2,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7713765525818703935",
+        "cost": 264.74,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 7,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1800998531129353",
+        "materialId": "7713920254136975386",
+        "cost": 248.85,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 2,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7691987750368280610",
+        "cost": 236.5,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7700579354414235684",
+        "cost": 219.08,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 10,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7692382232770756634",
+        "cost": 201.65,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 3,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1772821825448963",
+        "materialId": "7599976298770120714",
+        "cost": 192.27,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713394139325759531",
+        "cost": 175.06,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 7,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1772821825448963",
+        "materialId": "7714239831644536832",
+        "cost": 163.07,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 2,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713548425569288218",
+        "cost": 159.97,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713966966935076900",
+        "cost": 145.34,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 4,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1800998531129353",
+        "materialId": "7713574775604609067",
+        "cost": 141.0,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 4,
+        "confidence": [
+          0.63,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7711355075377463350",
+        "cost": 137.96,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713918072549703723",
+        "cost": 136.16,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 4,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713437871051685924",
+        "cost": 135.06,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7713469447479427112",
+        "cost": 127.39,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 7,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1800998531129353",
+        "materialId": "7712988948394639414",
+        "cost": 125.82,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 6,
+        "confidence": [
+          0.63,
+          0.9
+        ]
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713360402651168818",
+        "cost": 123.37,
+        "elements": {
+          "materialId": true,
+          "planId": true,
+          "sessionId": true,
+          "skuVersion": false
+        },
+        "missing": [
+          "SKU版本"
+        ],
+        "sessions": 7,
+        "confidence": [
+          0.9,
+          0.9
+        ]
+      }
+    ]
+  },
+  "mixedScope": {
+    "count": 1147,
+    "rate": 0.3812,
+    "top": [
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7566282669179060259",
+        "date": "2026-11-30",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261129231600",
+          "1721805372122123-1765504695170052-20261130053700",
+          "1721805372122123-1765504695170052-20261130113600"
+        ],
+        "cost": 597.35,
+        "gmv": 29986.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7566282669179060259",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 458.45,
+        "gmv": 21670.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7690769782854729747",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 320.4,
+        "gmv": 19319.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7692041351481671730",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 284.53,
+        "gmv": 4998.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7690769782854729747",
+        "date": "2026-11-30",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261129231600",
+          "1721805372122123-1765504695170052-20261130053700",
+          "1721805372122123-1765504695170052-20261130113600"
+        ],
+        "cost": 276.51,
+        "gmv": 21678.0
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713469675342790698",
+        "date": "2026-11-29",
+        "sessionCount": 2,
+        "sessions": [
+          "1750433182156815-1765583559262259-20261128230300",
+          "1750433182156815-1765583559262259-20261129112000"
+        ],
+        "cost": 271.2,
+        "gmv": 3611.0
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7703396518120144906",
+        "date": "2026-12-01",
+        "sessionCount": 2,
+        "sessions": [
+          "1750433182156815-1765583559262259-20261130230900",
+          "1750433182156815-1765583559262259-20261201111000"
+        ],
+        "cost": 251.72,
+        "gmv": 14268.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7697952687161557027",
+        "date": "2026-11-30",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261129231600",
+          "1721805372122123-1765504695170052-20261130053700",
+          "1721805372122123-1765504695170052-20261130113600"
+        ],
+        "cost": 204.06,
+        "gmv": 10465.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7566282669179060259",
+        "date": "2026-11-29",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261128231600",
+          "1721805372122123-1765504695170052-20261129054400",
+          "1721805372122123-1765504695170052-20261129115759"
+        ],
+        "cost": 193.08,
+        "gmv": 10676.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7697952687161557027",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 183.93,
+        "gmv": 10545.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7713472493076774912",
+        "date": "2026-11-30",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261129231600",
+          "1721805372122123-1765504695170052-20261130053700",
+          "1721805372122123-1765504695170052-20261130113600"
+        ],
+        "cost": 183.87,
+        "gmv": 35906.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7697952687161557027",
+        "date": "2026-11-29",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261128231600",
+          "1721805372122123-1765504695170052-20261129054400",
+          "1721805372122123-1765504695170052-20261129115759"
+        ],
+        "cost": 175.41,
+        "gmv": 7996.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7690769782854729747",
+        "date": "2026-11-29",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261128231600",
+          "1721805372122123-1765504695170052-20261129054400",
+          "1721805372122123-1765504695170052-20261129115759"
+        ],
+        "cost": 162.46,
+        "gmv": 4998.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7692041351481671730",
+        "date": "2026-11-30",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261129231600",
+          "1721805372122123-1765504695170052-20261130053700",
+          "1721805372122123-1765504695170052-20261130113600"
+        ],
+        "cost": 123.74,
+        "gmv": 8297.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7705650852527554570",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 115.55,
+        "gmv": 10595.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7713212059005157391",
+        "date": "2026-11-29",
+        "sessionCount": 2,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261129054400",
+          "1721805372122123-1765504695170052-20261129115759"
+        ],
+        "cost": 113.93,
+        "gmv": 1848.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7713765525818703935",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 113.64,
+        "gmv": 16958.0
+      },
+      {
+        "advertiserId": "1721805372122123",
+        "materialId": "7714127390498488329",
+        "date": "2026-12-01",
+        "sessionCount": 3,
+        "sessions": [
+          "1721805372122123-1765504695170052-20261130231100",
+          "1721805372122123-1765504695170052-20261201055000",
+          "1721805372122123-1765504695170052-20261201113200"
+        ],
+        "cost": 110.93,
+        "gmv": 1382.0
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7713437871051685924",
+        "date": "2026-11-29",
+        "sessionCount": 2,
+        "sessions": [
+          "1750433182156815-1765583559262259-20261128230300",
+          "1750433182156815-1765583559262259-20261129112000"
+        ],
+        "cost": 109.98,
+        "gmv": 2936.0
+      },
+      {
+        "advertiserId": "1750433182156815",
+        "materialId": "7711355075377463350",
+        "date": "2026-11-29",
+        "sessionCount": 2,
+        "sessions": [
+          "1750433182156815-1765583559262259-20261128230300",
+          "1750433182156815-1765583559262259-20261129112000"
+        ],
+        "cost": 109.75,
+        "gmv": 299.0
+      }
+    ]
+  },
+  "materialIdPlaceholders": {
+    "snapshotRows": 1731,
+    "advertisers": 5,
+    "ids": [
+      "-"
+    ]
+  },
+  "bindingRules": [
+    {
+      "element": "素材ID",
+      "source": "千川素材库 / 素材报表",
+      "method": "material_id 非空且不是占位符（- / 0 / LIVE_SCREEN）",
+      "fallback": "占位或为空 → 标「待核」，排除出绑定率分母，不进归因"
+    },
+    {
+      "element": "计划ID",
+      "source": "千川计划 / 场次计划",
+      "method": "素材所属账户的唯一「直播全域」计划；或场次状态事件里的 plan_id",
+      "fallback": "无计划 → 标「待核」，不进归因"
+    },
+    {
+      "element": "场次ID",
+      "source": "直播后台开播/下播状态变更",
+      "method": "素材 5 分钟快照增量落点落在场次 [开播, 下播] 窗口内；日首快照仅在唯一重叠场次时推断",
+      "fallback": "置信度 <0.8 → 标「推断对齐」；多场次重叠 → 「混合口径」，禁止单素材归因"
+    },
+    {
+      "element": "SKU版本",
+      "source": "商品后台 + 变更日志",
+      "method": "场次主推 SKU × 生效时间匹配 dim_sku_version",
+      "fallback": "版本未知 → 标「待核」，禁止承接结论"
+    }
+  ],
+  "gaps": [
+    {
+      "code": "materialId",
+      "item": "素材ID 占位符",
+      "impact": "1731 行快照的素材ID为 ['-']，已排除在绑定率分母外",
+      "detail": "占位素材无法建立素材-场次桥，需确认是否直播间画面或未分配 ID 的投放位"
+    },
+    {
+      "code": "N4",
+      "item": "SKU 版本/价格/券/赠品时间线",
+      "impact": "SKU版本要素绑定率为 0",
+      "detail": "dim_sku_version 行数为 0：无商品版本/价格/券/赠品时间线"
+    },
+    {
+      "code": "session",
+      "item": "素材-场次时间对齐",
+      "impact": "507 条在投素材无场次绑定",
+      "detail": "素材报表无计划维度，只能靠 5 分钟快照落点 + 状态事件时间窗推断"
+    },
+    {
+      "code": "plan",
+      "item": "计划维度缺失",
+      "impact": "计划ID 只能按账户唯一直播全域计划绑定",
+      "detail": "uni_promotion/data/get 的素材维度不返回 plan_id；当前每账户仅 1 个直播计划，故按账户计划绑定"
+    },
+    {
+      "code": "flow",
+      "item": "前端分配层字段缺失",
+      "impact": "曝光/点击/进房/完播不可得",
+      "detail": "库内 show_count/click_count/convert_count 全为 0，快照无这些字段"
+    },
+    {
+      "code": "carry",
+      "item": "承接端字段缺失",
+      "impact": "PV/UV/客单价/转化率/GPM 全部为 NULL",
+      "detail": "罗盘/直播后台的场次-小时数据尚未接入"
+    },
+    {
+      "code": "mixed",
+      "item": "混合口径",
+      "impact": "1147 条素材-日跨多个场次",
+      "detail": "同一素材同日跨场次无法拆分，禁止单素材归因，只能聚合到可比组"
+    },
+    {
+      "code": "N5",
+      "item": "订单级退款缺失",
+      "impact": "净ROI只能按1小时结算口径近似",
+      "detail": "退款为汇总口径，不能追溯到订单"
+    },
+    {
+      "code": "freshness",
+      "item": "变更日志未统一采集",
+      "impact": "归因强度最高只能到 J1",
+      "detail": "预算/出价/改价/主播换班等变更分散在批量任务与人工操作，未形成统一变更日志"
+    }
+  ],
+  "freshness": {
+    "latestSnapshotAt": "2026-12-02T04:15:00",
+    "nowUtc": "2026-12-02T04:15:24",
+    "lagMinutes": 0.4,
+    "materialDailyReport": "未落库：当前用 5 分钟快照替代素材-日报",
+    "sessionHourTable": "由状态事件 + 账户快照差分生成，T+0 实时",
+    "changeLog": "已有快照/状态事件，但预算/出价/改价等变更日志未统一采集"
+  },
+  "registry": {
+    "total": 15,
+    "complete": 15,
+    "grey": 0,
+    "ready": 7,
+    "pending": 8,
+    "completenessRate": 1.0,
+    "details": [
+      {
+        "metricKey": "cost",
+        "metricName": "消耗",
+        "businessDef": "指定窗口内广告消耗金额（元）",
+        "numerator": "消耗金额",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "近实时，5 分钟快照",
+        "dataSource": "live_cost_snapshots.cost",
+        "granularity": "素材-5分钟 / 场次-小时",
+        "comparability": "同账户、同商品、同素材族、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "真实库 337,184 行快照，按 captured_at 差分",
+        "missingFields": []
+      },
+      {
+        "metricKey": "show_count",
+        "metricName": "曝光量",
+        "businessDef": "素材/直播间被展示次数",
+        "numerator": "展示次数",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "T+1 08:00",
+        "dataSource": "千川素材报表（未落库）",
+        "granularity": "素材-日",
+        "comparability": "同商品、同素材族、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "曝光量尚未回传/落库，CTR、GPM 因此无法计算",
+        "missingFields": []
+      },
+      {
+        "metricKey": "click_count",
+        "metricName": "点击量",
+        "businessDef": "素材被点击次数",
+        "numerator": "点击次数",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "T+1 08:00",
+        "dataSource": "千川素材报表（未落库）",
+        "granularity": "素材-日",
+        "comparability": "同商品、同素材族、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "点击量缺失，前端分配层无法做素材级漏斗",
+        "missingFields": []
+      },
+      {
+        "metricKey": "ctr",
+        "metricName": "点击率 CTR",
+        "businessDef": "点击量 ÷ 曝光量",
+        "numerator": "点击量",
+        "denominator": "曝光量",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "T+1 08:00",
+        "dataSource": "千川素材报表（未落库）",
+        "granularity": "素材-日",
+        "comparability": "同商品、同素材族、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "依赖曝光量与点击量，当前不可计算",
+        "missingFields": []
+      },
+      {
+        "metricKey": "enter_room_count",
+        "metricName": "进房次数",
+        "businessDef": "素材曝光后进入直播间的人次",
+        "numerator": "进房人次",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "T+1 08:00",
+        "dataSource": "千川/罗盘（未落库）",
+        "granularity": "素材-日",
+        "comparability": "同商品、同素材族、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "缺进房数据，闸门 G1 与质量承压判定标「待核」",
+        "missingFields": []
+      },
+      {
+        "metricKey": "enter_room_cost",
+        "metricName": "进房成本",
+        "businessDef": "消耗 ÷ 进房次数",
+        "numerator": "消耗",
+        "denominator": "进房次数",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "T+1 08:00",
+        "dataSource": "千川/罗盘（未落库）",
+        "granularity": "素材-日",
+        "comparability": "同商品、同素材族、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "依赖进房次数，当前不可计算",
+        "missingFields": []
+      },
+      {
+        "metricKey": "order_count",
+        "metricName": "订单数",
+        "businessDef": "支付订单数（pay_order_count）",
+        "numerator": "订单数",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "近实时，5 分钟快照",
+        "dataSource": "live_cost_snapshots.pay_order_count",
+        "granularity": "素材-5分钟 / 场次-小时",
+        "comparability": "同账户、同商品、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "快照差分得到，库内合计 494,685 单（累计口径）",
+        "missingFields": []
+      },
+      {
+        "metricKey": "gmv",
+        "metricName": "整体成交金额",
+        "businessDef": "含券整体成交金额（GMV）",
+        "numerator": "整体成交金额",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "近实时，5 分钟快照",
+        "dataSource": "live_cost_snapshots.gmv",
+        "granularity": "素材-5分钟 / 场次-小时",
+        "comparability": "同账户、同商品、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "快照差分得到",
+        "missingFields": []
+      },
+      {
+        "metricKey": "roi",
+        "metricName": "综合营销 ROI",
+        "businessDef": "净成交金额 ÷ 消耗",
+        "numerator": "净成交金额 settle_amount",
+        "denominator": "消耗 cost",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "近实时，5 分钟快照",
+        "dataSource": "live_cost_snapshots.settle_amount / cost",
+        "granularity": "素材-日 / 场次",
+        "comparability": "同账户、同商品、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "不含达人佣金/团长服务费，报表页需显示口径说明",
+        "missingFields": []
+      },
+      {
+        "metricKey": "order_cost",
+        "metricName": "订单成本",
+        "businessDef": "消耗 ÷ 支付订单数",
+        "numerator": "消耗 cost",
+        "denominator": "支付订单数 pay_order_count",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "近实时，5 分钟快照",
+        "dataSource": "live_cost_snapshots.cost / pay_order_count",
+        "granularity": "素材-日 / 场次",
+        "comparability": "同账户、同商品、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "由消耗与订单数派生",
+        "missingFields": []
+      },
+      {
+        "metricKey": "video_completion",
+        "metricName": "视频完播（2s/3s/5s/10s）",
+        "businessDef": "素材播放 2/3/5/10 秒及完播率",
+        "numerator": "各时点播放数",
+        "denominator": "播放数",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "T+1 08:00",
+        "dataSource": "千川/素材库（未落库）",
+        "granularity": "素材-日",
+        "comparability": "同商品、同素材族",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "疑似疲劳、闸门 G5 无法判定",
+        "missingFields": []
+      },
+      {
+        "metricKey": "live_duration",
+        "metricName": "直播时长",
+        "businessDef": "本场从开播到当前/下播的时长",
+        "numerator": "结束时间 − 开播时间",
+        "denominator": "—",
+        "statWindow": "本场（可跨天）",
+        "updateTime": "60 秒状态探测",
+        "dataSource": "live_plan_status_events",
+        "granularity": "场次",
+        "comparability": "同账户、同主播班次",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "首次基线场次起点未知，标「推断对齐」",
+        "missingFields": []
+      },
+      {
+        "metricKey": "pv_uv",
+        "metricName": "观看 PV / UV",
+        "businessDef": "直播间观看人次 / 观看人数",
+        "numerator": "观看人次或人数",
+        "denominator": "—",
+        "statWindow": "场次-小时",
+        "updateTime": "T+1 10:00",
+        "dataSource": "罗盘/直播后台（未接入）",
+        "granularity": "场次-小时",
+        "comparability": "同账户、同时段",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "GPM = GMV ÷ PV × 1000 的 PV 不可得，承接端桥无法闭合",
+        "missingFields": []
+      },
+      {
+        "metricKey": "aov_cvr_gpm",
+        "metricName": "客单价 / 转化率 / GPM",
+        "businessDef": "客单价 = GMV ÷ 订单；转化率 = 订单 ÷ UV；GPM = GMV ÷ PV × 1000",
+        "numerator": "GMV / 订单 / UV / PV",
+        "denominator": "订单 / UV / PV",
+        "statWindow": "场次-小时 / 场次-SKU",
+        "updateTime": "T+1 10:00",
+        "dataSource": "罗盘/直播后台（未接入）",
+        "granularity": "场次-小时 / 场次-SKU",
+        "comparability": "同账户、同商品、同时段",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "pending",
+        "note": "承接端三拆（客单价/转化率/人均观看）全部标「待数」",
+        "missingFields": []
+      },
+      {
+        "metricKey": "refund_net",
+        "metricName": "退款 / 净成交",
+        "businessDef": "1 小时结算口径的退款金额与净成交金额",
+        "numerator": "退款金额 / 净成交金额",
+        "denominator": "—",
+        "statWindow": "北京自然日 00:00–24:00",
+        "updateTime": "近实时，5 分钟快照",
+        "dataSource": "live_cost_snapshots.refund_amount / settle_amount",
+        "granularity": "素材-5分钟 / 场次-小时",
+        "comparability": "同账户、同商品、同投放目标",
+        "version": "v1.0",
+        "owner": "数据组（待指定）",
+        "status": "ready",
+        "note": "非订单级退款，无法做净 ROI 的订单追踪",
+        "missingFields": []
+      }
+    ]
+  },
+  "fieldInventory": [
+    {
+      "field": "消耗",
+      "key": "cost",
+      "available": true,
+      "status": "ready",
+      "source": "live_cost_snapshots.cost",
+      "granularity": "素材-5分钟 / 场次-小时",
+      "evidence": "真实库 337,184 行快照，按 captured_at 差分",
+      "gap": ""
+    },
+    {
+      "field": "曝光量",
+      "key": "show_count",
+      "available": false,
+      "status": "pending",
+      "source": "千川素材报表（未落库）",
+      "granularity": "素材-日",
+      "evidence": "metric_points.show_count 全为 0，快照表无该字段",
+      "gap": "曝光量尚未回传/落库，CTR、GPM 因此无法计算"
+    },
+    {
+      "field": "点击量",
+      "key": "click_count",
+      "available": false,
+      "status": "pending",
+      "source": "千川素材报表（未落库）",
+      "granularity": "素材-日",
+      "evidence": "metric_points.click_count 全为 0，快照表无该字段",
+      "gap": "点击量缺失，前端分配层无法做素材级漏斗"
+    },
+    {
+      "field": "点击率 CTR",
+      "key": "ctr",
+      "available": false,
+      "status": "pending",
+      "source": "千川素材报表（未落库）",
+      "granularity": "素材-日",
+      "evidence": "分子分母均缺失",
+      "gap": "依赖曝光量与点击量，当前不可计算"
+    },
+    {
+      "field": "进房次数",
+      "key": "enter_room_count",
+      "available": false,
+      "status": "pending",
+      "source": "千川/罗盘（未落库）",
+      "granularity": "素材-日",
+      "evidence": "库内无进房字段",
+      "gap": "缺进房数据，闸门 G1 与质量承压判定标「待核」"
+    },
+    {
+      "field": "进房成本",
+      "key": "enter_room_cost",
+      "available": false,
+      "status": "pending",
+      "source": "千川/罗盘（未落库）",
+      "granularity": "素材-日",
+      "evidence": "分母缺失",
+      "gap": "依赖进房次数，当前不可计算"
+    },
+    {
+      "field": "订单数",
+      "key": "order_count",
+      "available": true,
+      "status": "ready",
+      "source": "live_cost_snapshots.pay_order_count",
+      "granularity": "素材-5分钟 / 场次-小时",
+      "evidence": "快照差分得到，库内合计 494,685 单（累计口径）",
+      "gap": ""
+    },
+    {
+      "field": "整体成交金额",
+      "key": "gmv",
+      "available": true,
+      "status": "ready",
+      "source": "live_cost_snapshots.gmv",
+      "granularity": "素材-5分钟 / 场次-小时",
+      "evidence": "快照差分得到",
+      "gap": ""
+    },
+    {
+      "field": "综合营销 ROI",
+      "key": "roi",
+      "available": true,
+      "status": "ready",
+      "source": "live_cost_snapshots.settle_amount / cost",
+      "granularity": "素材-日 / 场次",
+      "evidence": "净成交/消耗派生；与后台「整体支付ROI」不是同一口径",
+      "gap": "不含达人佣金/团长服务费，报表页需显示口径说明"
+    },
+    {
+      "field": "订单成本",
+      "key": "order_cost",
+      "available": true,
+      "status": "ready",
+      "source": "live_cost_snapshots.cost / pay_order_count",
+      "granularity": "素材-日 / 场次",
+      "evidence": "由消耗与订单数派生",
+      "gap": ""
+    },
+    {
+      "field": "视频完播（2s/3s/5s/10s）",
+      "key": "video_completion",
+      "available": false,
+      "status": "pending",
+      "source": "千川/素材库（未落库）",
+      "granularity": "素材-日",
+      "evidence": "库内无播放/完播字段",
+      "gap": "疑似疲劳、闸门 G5 无法判定"
+    },
+    {
+      "field": "直播时长",
+      "key": "live_duration",
+      "available": true,
+      "status": "ready",
+      "source": "live_plan_status_events",
+      "granularity": "场次",
+      "evidence": "状态事件切场，精度 ±1 分钟；跨天整段累计",
+      "gap": "首次基线场次起点未知，标「推断对齐」"
+    },
+    {
+      "field": "观看 PV / UV",
+      "key": "pv_uv",
+      "available": false,
+      "status": "pending",
+      "source": "罗盘/直播后台（未接入）",
+      "granularity": "场次-小时",
+      "evidence": "库内无 PV/UV 字段",
+      "gap": "GPM = GMV ÷ PV × 1000 的 PV 不可得，承接端桥无法闭合"
+    },
+    {
+      "field": "客单价 / 转化率 / GPM",
+      "key": "aov_cvr_gpm",
+      "available": false,
+      "status": "pending",
+      "source": "罗盘/直播后台（未接入）",
+      "granularity": "场次-小时 / 场次-SKU",
+      "evidence": "UV/PV 缺失，且无 SKU 维度，三项均不可计算",
+      "gap": "承接端三拆（客单价/转化率/人均观看）全部标「待数」"
+    },
+    {
+      "field": "退款 / 净成交",
+      "key": "refund_net",
+      "available": true,
+      "status": "ready",
+      "source": "live_cost_snapshots.refund_amount / settle_amount",
+      "granularity": "素材-5分钟 / 场次-小时",
+      "evidence": "快照差分得到；退款为 1 小时结算口径",
+      "gap": "非订单级退款，无法做净 ROI 的订单追踪"
+    }
+  ],
+  "tableStats": {
+    "metric_registry": 15,
+    "dim_session_hour": 1486,
+    "dim_session_hour_with_pv": 0,
+    "dim_sku_version": 0,
+    "bridge_material_session": 4638,
+    "fact_attribution": 0
+  },
+  "acceptance": [
+    {
+      "rule": "R0.1",
+      "name": "登记完整性",
+      "target": "在用指标登记率 100%，分子/分母/窗口/更新时点/来源/版本/负责人齐全",
+      "actual": "15/15 完整（100.00%）",
+      "passed": true
+    },
+    {
+      "rule": "R0.2",
+      "name": "四要素绑定率",
+      "target": "≥95% 才允许归因；<80% 应停止归因先修主数据",
+      "actual": "0/2590 = 0.00%",
+      "passed": false
+    },
+    {
+      "rule": "R0.3",
+      "name": "混合口径检测",
+      "target": "同素材同日跨场次必须标「混合口径」且禁止归因",
+      "actual": "检出 1147 条素材-日跨 ≥2 个场次",
+      "passed": true
+    },
+    {
+      "rule": "R0.4",
+      "name": "口径版本化",
+      "target": "口径变更生成新版本，历史不回溯覆盖",
+      "actual": "metric_registry 按 (metric_key, version) 唯一，当前 v1.0",
+      "passed": true
+    },
+    {
+      "rule": "R0.5",
+      "name": "新鲜度",
+      "target": "素材日报 T+1 08:00、场次小时表 T+1 10:00、变更日志 ≤5 分钟",
+      "actual": "场次小时表 T+0；素材日报未落库；变更日志未统一采集",
+      "passed": false
+    }
+  ],
+  "build": {
+    "registrySeeded": 15,
+    "sessionHour": {
+      "sessions": 181,
+      "sessionHours": 1486,
+      "firstSessionAt": "2026-11-13T16:33:28",
+      "lastSessionAt": "2026-12-01T22:58:00"
+    },
+    "bridge": {
+      "bridgeRows": 4638,
+      "materials": 2085,
+      "unmatchedIncrements": 2953,
+      "inferredBound": 724,
+      "since": "2026-11-13T16:33:28",
+      "until": "2026-12-02T04:15:15"
+    }
+  }
+}

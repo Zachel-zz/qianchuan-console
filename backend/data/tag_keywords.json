@@ -1,0 +1,393 @@
+{
+  "updatedAt": "2026-11-30T17:15:57+08:00",
+  "source": "online",
+  "onlineToken": "VQQdsbOVYhcLF2tdeGicD29fn2d",
+  "stores": {
+    "一店": {
+      "advertiserId": "1721805372122123",
+      "storeName": "开间KEIGAN旗舰店",
+      "keywords": {
+        "茧型": {
+          "tagId": 1,
+          "tagName": "茧型大衣"
+        },
+        "绞花套装": {
+          "tagId": 2,
+          "tagName": "绞花套装"
+        },
+        "企鹅裤": {
+          "tagId": 3,
+          "tagName": "企鹅裤"
+        },
+        "浴袍大衣": {
+          "tagId": 4,
+          "tagName": "浴袍大衣"
+        },
+        "苏力101": {
+          "tagId": 5,
+          "tagName": "苏力101801大衣"
+        },
+        "899": {
+          "tagId": 6,
+          "tagName": "899双面鹅绒"
+        },
+        "康赛妮中袖": {
+          "tagId": 7,
+          "tagName": "康赛妮中袖"
+        },
+        "拉链卫衣": {
+          "tagId": 8,
+          "tagName": "拉链卫衣"
+        },
+        "发光浴袍": {
+          "tagId": 9,
+          "tagName": "发光浴袍"
+        },
+        "蝙蝠袖牛仔": {
+          "tagId": 10,
+          "tagName": "599蝙蝠袖牛仔外套"
+        },
+        "长短开衫": {
+          "tagId": 11,
+          "tagName": "康赛妮长短开衫"
+        },
+        "系带廓形": {
+          "tagId": 12,
+          "tagName": "系带廓形短大衣"
+        },
+        "小企鹅": {
+          "tagId": 13,
+          "tagName": "小企鹅大衣"
+        },
+        "斗篷开衫": {
+          "tagId": 14,
+          "tagName": "斗篷开衫"
+        },
+        "小凉风": {
+          "tagId": 15,
+          "tagName": "小凉风"
+        },
+        "qq糖": {
+          "tagId": 17,
+          "tagName": "qq糖连衣裙"
+        },
+        "菱形毛衣": {
+          "tagId": 18,
+          "tagName": "撞色菱形毛衣"
+        },
+        "杨幂": {
+          "tagId": 19,
+          "tagName": "杨幂卫衣"
+        },
+        "ysl金标": {
+          "tagId": 20,
+          "tagName": "ysl金标牛仔外套"
+        },
+        "法工": {
+          "tagId": 21,
+          "tagName": "法工牛仔裤"
+        },
+        "立领小香": {
+          "tagId": 22,
+          "tagName": "立领小香"
+        },
+        "裤裙": {
+          "tagId": 23,
+          "tagName": "裤裙"
+        },
+        "高领绞花": {
+          "tagId": 24,
+          "tagName": "高领绞花毛衣"
+        },
+        "飞鱼": {
+          "tagId": 25,
+          "tagName": "飞鱼"
+        },
+        "排骨": {
+          "tagId": 26,
+          "tagName": "排骨羽绒服"
+        },
+        "三压线": {
+          "tagId": 27,
+          "tagName": "三压线"
+        },
+        "圈圈": {
+          "tagId": 28,
+          "tagName": "圈圈西装"
+        },
+        "香奶奶": {
+          "tagId": 29,
+          "tagName": "香奶奶大衣"
+        },
+        "18针": {
+          "tagId": 30,
+          "tagName": "18针"
+        },
+        "桑葚红": {
+          "tagId": 31,
+          "tagName": "桑葚红牛仔外套"
+        },
+        "三醋酸": {
+          "tagId": 32,
+          "tagName": "三醋酸连衣裙"
+        },
+        "漫画": {
+          "tagId": 33,
+          "tagName": "漫画开衫"
+        },
+        "泰迪": {
+          "tagId": 34,
+          "tagName": "泰迪大衣"
+        },
+        "蕾丝上衣": {
+          "tagId": 35,
+          "tagName": "法式蕾丝上衣"
+        },
+        "七分裤": {
+          "tagId": 36,
+          "tagName": "七分裤"
+        },
+        "平绒101": {
+          "tagId": 37,
+          "tagName": "101801平绒版"
+        },
+        "花苞": {
+          "tagId": 38,
+          "tagName": "花苞连衣裙"
+        },
+        "拇指袖": {
+          "tagId": 39,
+          "tagName": "拇指袖"
+        },
+        "汤勺领": {
+          "tagId": 40,
+          "tagName": "汤勺领连衣裙"
+        },
+        "绞花连衣裙": {
+          "tagId": 41,
+          "tagName": "绞花连衣裙"
+        },
+        "中裤": {
+          "tagId": 42,
+          "tagName": "中裤"
+        },
+        "粉色羽绒服": {
+          "tagId": 43,
+          "tagName": "粉色羽绒服"
+        },
+        "羽毛小香": {
+          "tagId": 44,
+          "tagName": "羽毛小香"
+        },
+        "马甲": {
+          "tagId": 45,
+          "tagName": "马甲"
+        },
+        "馆藏斗篷": {
+          "tagId": 46,
+          "tagName": "馆藏斗篷"
+        },
+        "贝壳领": {
+          "tagId": 47,
+          "tagName": "贝壳领拉链开衫"
+        }
+      }
+    },
+    "二店": {
+      "advertiserId": "1750433182156815",
+      "storeName": "开间KEIGAN服饰旗舰店",
+      "keywords": {
+        "小企鹅": {
+          "tagId": 81,
+          "tagName": "小企鹅大衣"
+        },
+        "连帽连衣裙": {
+          "tagId": 80,
+          "tagName": "连帽连衣裙"
+        },
+        "18针": {
+          "tagId": 79,
+          "tagName": "18针羊毛打底"
+        },
+        "899": {
+          "tagId": 48,
+          "tagName": "899薄款羽绒服"
+        },
+        "浴袍大衣": {
+          "tagId": 49,
+          "tagName": "浴袍大衣"
+        },
+        "香奶奶": {
+          "tagId": 50,
+          "tagName": "香奶奶大衣"
+        },
+        "绞花": {
+          "tagId": 51,
+          "tagName": "绞花"
+        },
+        "拇指袖": {
+          "tagId": 52,
+          "tagName": "拇指袖"
+        },
+        "斗篷": {
+          "tagId": 53,
+          "tagName": "斗篷"
+        },
+        "羊羔马甲": {
+          "tagId": 54,
+          "tagName": "799羊羔马甲"
+        },
+        "发光浴袍": {
+          "tagId": 55,
+          "tagName": "发光浴袍"
+        },
+        "剪刀领": {
+          "tagId": 56,
+          "tagName": "剪刀领"
+        },
+        "苏力101": {
+          "tagId": 57,
+          "tagName": "苏力101"
+        },
+        "贝壳条纹": {
+          "tagId": 58,
+          "tagName": "贝壳条纹"
+        },
+        "针织连衣裙": {
+          "tagId": 59,
+          "tagName": "针织连衣裙"
+        },
+        "茧型": {
+          "tagId": 60,
+          "tagName": "茧型大衣"
+        },
+        "飞鱼": {
+          "tagId": 61,
+          "tagName": "飞鱼大衣"
+        },
+        "斜肩": {
+          "tagId": 62,
+          "tagName": "斜肩"
+        },
+        "亮片": {
+          "tagId": 63,
+          "tagName": "亮片"
+        },
+        "红牛仔": {
+          "tagId": 64,
+          "tagName": "红牛仔外套"
+        },
+        "纽扣马甲": {
+          "tagId": 65,
+          "tagName": "纽扣马甲"
+        },
+        "假两件": {
+          "tagId": 66,
+          "tagName": "假两件打底"
+        },
+        "圈圈": {
+          "tagId": 67,
+          "tagName": "圈圈西装"
+        },
+        "小凉风": {
+          "tagId": 68,
+          "tagName": "小凉风"
+        },
+        "BV": {
+          "tagId": 69,
+          "tagName": "BV羽绒服"
+        },
+        "杨幂": {
+          "tagId": 70,
+          "tagName": "杨幂卫衣"
+        },
+        "加绒卫衣": {
+          "tagId": 88,
+          "tagName": "加绒卫衣"
+        },
+        "拼皮": {
+          "tagId": 90,
+          "tagName": "拼皮羽绒服"
+        },
+        "星闪蓝": {
+          "tagId": 89,
+          "tagName": "星闪蓝七分裤"
+        }
+      }
+    },
+    "独束": {
+      "advertiserId": "1800998531129353",
+      "storeName": "独束女装",
+      "keywords": {
+        "亨利领": {
+          "tagId": 82,
+          "tagName": "亨利领"
+        }
+      }
+    },
+    "小花": {
+      "advertiserId": "1866351496458307",
+      "storeName": "Flower says wonderful服饰旗舰店",
+      "keywords": {
+        "格子": {
+          "tagId": 87,
+          "tagName": "格子衬衫"
+        },
+        "人像": {
+          "tagId": 86,
+          "tagName": "人像打底"
+        },
+        "牦牛绒": {
+          "tagId": 85,
+          "tagName": "牦牛绒短外套"
+        },
+        "假两件": {
+          "tagId": 84,
+          "tagName": "假两件"
+        },
+        "牛角扣": {
+          "tagId": 83,
+          "tagName": "美拉德牛角扣大衣"
+        }
+      }
+    },
+    "男装": {
+      "advertiserId": "1772821825448963",
+      "storeName": "NANS STUDIO男装旗舰店",
+      "keywords": {
+        "胡先煦": {
+          "tagId": 71,
+          "tagName": "胡先煦开衫"
+        },
+        "格子": {
+          "tagId": 72,
+          "tagName": "格子衬衫"
+        },
+        "反季": {
+          "tagId": 73,
+          "tagName": "反季"
+        },
+        "条纹": {
+          "tagId": 74,
+          "tagName": "条纹"
+        },
+        "牛仔衬衫": {
+          "tagId": 75,
+          "tagName": "牛仔衬衫"
+        },
+        "植绒": {
+          "tagId": 76,
+          "tagName": "植绒牛仔外套"
+        },
+        "羊毛大衣": {
+          "tagId": 77,
+          "tagName": "羊毛大衣"
+        },
+        "羊毛开衫": {
+          "tagId": 78,
+          "tagName": "特细羊毛开衫"
+        }
+      }
+    }
+  }
+}

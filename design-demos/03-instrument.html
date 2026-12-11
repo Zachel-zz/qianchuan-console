@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>方向 C · 仪表台 — 千川盯盘台视觉升级</title>
+<style>
+  :root{
+    --bg:#e7eaed;
+    --panel:#ffffff;
+    --head:#f3f5f6;
+    --line:#c7cfd4;
+    --line-soft:#dde3e6;
+    --ink:#14181b;
+    --ink-2:#4e5960;
+    --ink-3:#68727a;
+    --ok:#1a9b5c;
+    --warn:#c07400;
+    --crit:#cf342b;
+    --act:#155e9c;
+    --sans:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --mono:"Cascadia Mono",Consolas,"SFMono-Regular",monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:12.5px;line-height:1.5;-webkit-font-smoothing:antialiased}
+  .num{font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+  .app{display:flex;min-height:100vh}
+
+  /* ── 侧栏 ── */
+  .rail{width:192px;flex:none;background:#dfe4e7;border-right:1px solid var(--line);position:sticky;top:0;height:100vh;display:flex;flex-direction:column}
+  .brand{padding:14px 16px;border-bottom:1px solid var(--line);background:#d7dde0}
+  .brand__name{font-size:13px;font-weight:700;letter-spacing:.02em}
+  .brand__sub{margin-top:4px;font-family:var(--mono);font-size:9px;letter-spacing:.18em;color:#69747b}
+  .sys{padding:10px 12px;border-bottom:1px solid var(--line);display:grid;gap:6px}
+  .sys__row{display:flex;align-items:center;gap:7px;font-size:10.5px;color:var(--ink-2)}
+  .sys__row b{margin-left:auto;font-family:var(--mono);font-weight:600;color:var(--ink)}
+  .led{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12),0 0 0 2px rgba(26,155,92,.16);flex:none}
+  .led--warn{background:var(--warn);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12),0 0 0 2px rgba(192,116,0,.16)}
+  .led--crit{background:var(--crit);box-shadow:inset 0 0 0 1px rgba(0,0,0,.12),0 0 0 2px rgba(207,52,43,.16)}
+  .led--off{background:#9aa4aa;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
+  .nav{padding:8px 0;display:flex;flex-direction:column}
+  .nav__sec{padding:10px 16px 4px;font-family:var(--mono);font-size:9px;letter-spacing:.16em;color:#7c878e}
+  .nav__item{display:flex;align-items:center;gap:9px;padding:8px 16px;color:var(--ink-2);text-decoration:none;font-size:12.5px;border-left:3px solid transparent}
+  .nav__item:hover{background:#d9e0e3;color:var(--ink)}
+  .nav__item.is-active{background:var(--panel);border-left-color:var(--act);font-weight:700;color:var(--ink);box-shadow:inset 0 1px 0 var(--line),inset 0 -1px 0 var(--line)}
+  .nav__item i{width:5px;height:5px;border-radius:50%;background:var(--ok);margin-left:auto}
+  .rail__foot{margin-top:auto;padding:10px 16px 14px;border-top:1px solid var(--line);font-size:10px;line-height:1.6;color:#69747b}
+
+  .main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{height:54px;background:var(--head);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:20px;padding:0 18px;position:sticky;top:0;z-index:9}
+  .topbar__group{font-size:17px;font-weight:700}
+  .strip{display:flex;border:1px solid var(--line);background:var(--panel)}
+  .cell{display:flex;flex-direction:column;justify-content:center;padding:4px 12px;border-right:1px solid var(--line-soft);min-width:92px}
+  .cell:last-child{border-right:0}
+  .cell b{font-family:var(--mono);font-size:12px;font-weight:600;line-height:1.2}
+  .cell span{font-size:9px;letter-spacing:.06em;color:var(--ink-3);line-height:1.4}
+  .topbar__right{margin-left:auto;display:flex;align-items:center;gap:18px;font-size:11px;color:var(--ink-2)}
+  .topbar__right .flag{display:flex;align-items:center;gap:6px;font-weight:600;color:var(--crit)}
+  .user{display:flex;align-items:center;gap:7px}
+  .user__avatar{width:24px;height:24px;background:#cfd7db;display:grid;place-items:center;font-size:10px;font-weight:700}
+
+  .content{padding:14px 16px 46px;max-width:1740px;width:100%}
+
+  .direction{display:flex;flex-wrap:wrap;gap:28px;align-items:flex-end;padding-bottom:14px;border-bottom:2px solid var(--ink);margin-bottom:16px}
+  .direction__tag{font-family:var(--mono);font-size:9.5px;letter-spacing:.2em;color:var(--ink-3)}
+  .direction__title{font-size:24px;font-weight:700;letter-spacing:-.01em;margin:5px 0 4px}
+  .direction__desc{margin:0;font-size:11.5px;color:var(--ink-2);max-width:540px;line-height:1.7}
+  .swatches{display:flex;gap:0;margin-left:auto;border:1px solid var(--line)}
+  .sw{width:40px;height:34px;display:flex;align-items:flex-end;justify-content:center;font-family:var(--mono);font-size:7px;color:#98a2a8;padding-bottom:2px;box-shadow:inset 0 0 0 1px rgba(20,24,27,.1)}
+
+  /* ── 面板 + 角标刻线 ── */
+  .panel{position:relative;background:var(--panel);border:1px solid var(--line)}
+  .panel::before,.panel::after{content:"";position:absolute;width:7px;height:7px;pointer-events:none}
+  .panel::before{left:-1px;top:-1px;border-left:2px solid var(--ink);border-top:2px solid var(--ink)}
+  .panel::after{right:-1px;bottom:-1px;border-right:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+  .block{margin-bottom:14px}
+  .block__head{display:flex;align-items:center;gap:12px;padding:7px 12px;background:var(--head);border:1px solid var(--line);border-bottom:0}
+  .block__head h2{margin:0;font-size:12.5px;font-weight:700;letter-spacing:.02em}
+  .block__note{font-size:10.5px;color:var(--ink-3)}
+  .block__right{margin-left:auto;display:flex;align-items:center;gap:12px;font-family:var(--mono);font-size:10px;color:var(--ink-3)}
+  .btn{background:var(--panel);border:1px solid var(--line);color:var(--ink-2);font-family:var(--sans);font-size:11px;padding:4px 11px;cursor:pointer}
+  .btn:hover{border-color:var(--ink);color:var(--ink)}
+  .btn--act{background:var(--act);border-color:var(--act);color:#fff}
+
+  /* ── 统计格 ── */
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border:1px solid var(--line);border-top:0}
+  .stat{padding:10px 13px 11px;border-right:1px solid var(--line-soft)}
+  .stat:last-child{border-right:0}
+  .stat__label{font-size:10px;letter-spacing:.06em;color:var(--ink-3)}
+  .stat__value{margin-top:5px;font-family:var(--mono);font-size:24px;font-weight:600;line-height:1}
+  .stat__sub{margin-top:5px;font-size:10px;color:var(--ink-3)}
+  .stat--warn .stat__value{color:var(--crit)}
+
+  /* ── 直播卡 ── */
+  .rooms{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+  .room{position:relative;background:var(--panel);border:1px solid var(--line)}
+  .room::after{content:"";position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-right:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+  .room__head{display:flex;align-items:center;gap:8px;padding:7px 11px;background:var(--head);border-bottom:1px solid var(--line)}
+  .room__name{font-size:13px;font-weight:700}
+  .room__ch{font-family:var(--mono);font-size:9.5px;color:var(--ink-3);margin-left:2px}
+  .room__live{margin-left:auto;display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:10px;color:var(--ok);font-weight:600}
+  .gauge{display:flex;align-items:center;gap:6px;padding:6px 11px;border-bottom:1px solid var(--line-soft);background:#fafbfb}
+  .gauge__label{font-size:9.5px;color:var(--ink-3);width:40px;flex:none}
+  .ticks{display:flex;gap:2px;flex:1}
+  .ticks i{height:8px;flex:1;background:#e3e8ea;display:block}
+  .ticks i.on{background:var(--ok)}
+  .ticks i.zone{background:rgba(207,52,43,.18)}
+  .gauge__val{font-family:var(--mono);font-size:10px;color:var(--ink-2);width:78px;text-align:right}
+  .session{display:flex;gap:16px;padding:6px 11px;border-bottom:1px solid var(--line-soft);font-family:var(--mono);font-size:10px;color:var(--ink-3)}
+  .session b{color:var(--ink);font-weight:600}
+  .kpis{display:grid;grid-template-columns:repeat(3,1fr);margin:0}
+  .kpi{padding:8px 11px 9px;border-right:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+  .kpi:nth-child(3n){border-right:0}
+  .kpi:nth-child(n+4){border-bottom:0}
+  .kpi dt{font-size:9.5px;color:var(--ink-3);margin-bottom:3px;white-space:nowrap}
+  .kpi dd{margin:0;font-family:var(--mono);font-size:17px;font-weight:600;line-height:1.15;white-space:nowrap}
+  .kpi--lead dd{font-size:20px}
+  .kpi dd small{font-family:var(--sans);font-size:9.5px;font-weight:400;color:var(--ink-3);margin-left:2px}
+  .pos{color:var(--ok)} .neg{color:var(--crit)} .warn{color:var(--warn)}
+  .tasks{display:flex;gap:18px;padding:6px 11px;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft);font-size:10.5px;color:var(--ink-2);background:#fafbfb}
+  .tasks b{font-family:var(--mono);font-size:11.5px;color:var(--ink);margin-left:4px}
+  .tasks__more{margin-left:auto;color:var(--act);font-size:10px;cursor:pointer}
+
+  table{width:100%;border-collapse:collapse}
+  th,td{padding:5px 10px;border-bottom:1px solid var(--line-soft);text-align:left;font-size:11.5px;white-space:nowrap}
+  th{background:#fafbfb;font-family:var(--mono);font-size:9.5px;letter-spacing:.09em;color:var(--ink-3);font-weight:400;border-bottom:1px solid var(--line)}
+  td{color:var(--ink-2)}
+  td.num,th.num{text-align:right;font-family:var(--mono);color:var(--ink)}
+  tbody tr:hover td{background:#f7f9fa}
+  .rank{font-family:var(--mono);font-size:9px;color:#9aa4aa;width:24px}
+  .bar{height:6px;background:#e8edef;width:96px;margin-left:auto;display:flex;gap:1px}
+  .bar i{background:var(--act);opacity:.62;height:100%}
+
+  /* ── 汇总 ── */
+  .metrics{display:grid;grid-template-columns:repeat(6,1fr);background:var(--panel);border:1px solid var(--line);border-top:0}
+  .metric{padding:10px 12px 11px;border-right:1px solid var(--line-soft);position:relative}
+  .metric:last-child{border-right:0}
+  .metric__label{font-size:9.5px;letter-spacing:.04em;color:var(--ink-3)}
+  .metric__value{margin-top:5px;font-family:var(--mono);font-size:22px;font-weight:600;line-height:1;letter-spacing:-.02em}
+  .metric__value small{font-family:var(--sans);font-size:12px;font-weight:500;color:var(--ink-2);margin-left:1px}
+  .metric__delta{margin-top:5px;font-size:9.5px;color:var(--ink-3)}
+  .metric--crit::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--crit)}
+
+  .split{display:grid;grid-template-columns:1.74fr 1fr;gap:10px;margin-top:10px}
+  .chart{padding:9px 12px 4px}
+  .chart__head{display:flex;align-items:center;gap:12px;margin-bottom:2px}
+  .chart__title{font-size:11.5px;font-weight:700}
+  .chart__legend{display:flex;gap:14px;margin-left:auto;font-family:var(--mono);font-size:9.5px;color:var(--ink-3)}
+  .chart__legend i{display:inline-block;width:12px;height:2px;margin-right:5px;vertical-align:3px}
+  svg{display:block;width:100%;height:auto}
+  .alert{padding:6px 12px}
+  .alert__row{display:flex;gap:10px;padding:8px 0;border-bottom:1px solid var(--line-soft)}
+  .alert__row:last-child{border-bottom:0}
+  .alert__kind{display:flex;align-items:center;gap:5px;font-size:9.5px;color:var(--warn);flex:none;height:17px}
+  .alert__text{font-size:11px;line-height:1.65;color:var(--ink-2)}
+  .alert__text b{color:var(--ink);font-family:var(--mono);font-weight:600}
+
+  .legend{display:flex;gap:16px;padding:6px 12px;border-top:1px solid var(--line);background:#fafbfb;font-size:9.5px;color:var(--ink-3)}
+  .legend span{display:flex;align-items:center;gap:5px}
+
+  .verdict{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:18px;padding-top:12px;border-top:2px solid var(--ink)}
+  .verdict h3{margin:0 0 5px;font-family:var(--mono);font-size:9px;letter-spacing:.16em;color:var(--ink-3);font-weight:400}
+  .verdict p{margin:0;font-size:11px;line-height:1.7;color:var(--ink-2)}
+  .verdict strong{color:var(--ink)}
+  @media(max-width:1240px){.metrics{grid-template-columns:repeat(3,1fr)}.split{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <div class="brand__name">千川盯盘台</div>
+      <div class="brand__sub">QC / CONTROL PANEL</div>
+    </div>
+    <div class="sys">
+      <div class="sys__row"><span class="led"></span>在播房间<b>2</b></div>
+      <div class="sys__row"><span class="led"></span>数据同步<b>17:53</b></div>
+      <div class="sys__row"><span class="led led--crit"></span>真实执行<b>ON</b></div>
+    </div>
+    <nav class="nav">
+      <div class="nav__sec">MONITOR</div>
+      <a class="nav__item is-active" href="#">直播间盯盘<i></i></a>
+      <a class="nav__item" href="#">经营分析</a>
+      <div class="nav__sec">OPERATE</div>
+      <a class="nav__item" href="#">批量调控</a>
+      <a class="nav__item" href="#">操作审计</a>
+      <a class="nav__item" href="#">员工管理</a>
+    </nav>
+    <div class="rail__foot">ROI 口径：千川广告归因<br/>不与抖店全店混算</div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar__group">一新电商</div>
+      <div class="strip">
+        <div class="cell"><b>2</b><span>在播</span></div>
+        <div class="cell"><b>34s</b><span>下次刷新</span></div>
+        <div class="cell"><b>17:53:25</b><span>数据截至</span></div>
+        <div class="cell"><b>488</b><span>素材</span></div>
+      </div>
+      <div class="topbar__right">
+        <span class="flag"><span class="led led--crit"></span>调控真实执行</span>
+        <div class="user"><div class="user__avatar">系</div>系统管理员</div>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="direction">
+        <div>
+          <div class="direction__tag">DIRECTION C</div>
+          <div class="direction__title">仪表台</div>
+          <p class="direction__desc">把「要不要动手」做成可读的刻度：预算进度条带 90% 红区、状态只用三色灯、每个数字后面跟着单位。看板先回答正常 / 异常，再谈好看。</p>
+        </div>
+        <div class="swatches">
+          <div class="sw" style="background:#e7eaed">#E7EAED</div>
+          <div class="sw" style="background:#ffffff">#FFFFFF</div>
+          <div class="sw" style="background:#14181b;color:#8a9399">#14181B</div>
+          <div class="sw" style="background:#1a9b5c;color:#9fd3b9">#1A9B5C</div>
+          <div class="sw" style="background:#c07400;color:#e6c79a">#C07400</div>
+          <div class="sw" style="background:#cf342b;color:#eaa9a5">#CF342B</div>
+        </div>
+      </section>
+
+      <!-- ① 直播盯盘 -->
+      <section class="block">
+        <div class="block__head">
+          <h2>直播间盯盘</h2>
+          <span class="block__note">状态 60 秒探测 · 素材快照 5 分钟 · 只列在播</span>
+          <div class="block__right"><span>SELECT 2/2</span><button class="btn">刷新</button></div>
+        </div>
+
+        <div class="stats">
+          <div class="stat"><div class="stat__label">在播直播间</div><div class="stat__value">2</div><div class="stat__sub">全部在播 · 无筛选</div></div>
+          <div class="stat"><div class="stat__label">全部素材</div><div class="stat__value">488</div><div class="stat__sub">含画面 2 行</div></div>
+          <div class="stat"><div class="stat__label">新增素材</div><div class="stat__value">88</div><div class="stat__sub">加入 48 · 未加入 40</div></div>
+          <div class="stat"><div class="stat__label">读取失败</div><div class="stat__value">0</div><div class="stat__sub">接口正常</div></div>
+        </div>
+
+        <div class="rooms">
+          <article class="room">
+            <div class="room__head">
+              <span class="led"></span>
+              <span class="room__name">开间 KEIGAN服饰旗舰店</span>
+              <span class="room__ch">1721805372122123</span>
+              <span class="room__live"><span class="led"></span>LIVE 10:36:09</span>
+            </div>
+            <div class="gauge">
+              <span class="gauge__label">日预算</span>
+              <div class="ticks">
+                <i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i class="zone"></i><i class="zone"></i><i class="zone"></i>
+              </div>
+              <span class="gauge__val">62.2% / 50,000</span>
+            </div>
+            <div class="session"><span>开播 <b>07:16:51</b></span><span>观测 <b>±1 分钟</b></span><span>主播 开间KEIGAN服饰旗舰店</span></div>
+            <dl class="kpis" style="margin:0">
+              <div class="kpi kpi--lead"><dt>本场消耗 ¥</dt><dd>1,414.34</dd></div>
+              <div class="kpi kpi--lead"><dt>净成交 ROI</dt><dd>88.88</dd></div>
+              <div class="kpi kpi--lead"><dt>1h 净成交 ¥</dt><dd>125,718</dd></div>
+              <div class="kpi"><dt>本场成交 ¥</dt><dd>118,044<small>/34单</small></dd></div>
+              <div class="kpi"><dt>1h 退款率</dt><dd class="neg">30.32%</dd></div>
+              <div class="kpi"><dt>1h 退款 ¥</dt><dd>82,258<small>/160单</small></dd></div>
+            </dl>
+            <div class="tasks">
+              <span>在投任务<b>0</b></span><span>调控中素材<b>0</b></span>
+              <span class="tasks__more">查看明细 →</span>
+            </div>
+            <table>
+              <thead><tr><th></th><th>素材</th><th class="num">消耗 ¥</th><th class="num">净ROI</th><th class="num">订单</th><th class="num">成交 ¥</th><th style="width:110px">占比</th></tr></thead>
+              <tbody>
+                <tr><td class="rank">01</td><td><span class="led led--off"></span> 直播间画面</td><td class="num">721.22</td><td class="num pos">95.15</td><td class="num">87</td><td class="num">72,437.62</td><td><div class="bar"><i style="width:100%"></i></div></td></tr>
+                <tr><td class="rank">02</td><td>陈慧琴穿搭成八分裤，小个子也能轻松驾驭</td><td class="num">67.07</td><td class="num pos">2.32</td><td class="num">8</td><td class="num">452.00</td><td><div class="bar"><i style="width:9%"></i></div></td></tr>
+                <tr><td class="rank">03</td><td>牛裤裤是这么剪好看 · 窄版直筒…</td><td class="num">55.52</td><td class="num pos">12.00</td><td class="num">7</td><td class="num">628.40</td><td><div class="bar"><i style="width:7%"></i></div></td></tr>
+              </tbody>
+            </table>
+          </article>
+
+          <article class="room">
+            <div class="room__head">
+              <span class="led"></span>
+              <span class="room__name">开间 KEIGAN旗舰店</span>
+              <span class="room__ch">1721805372112212</span>
+              <span class="room__live"><span class="led"></span>LIVE 04:02:11</span>
+            </div>
+            <div class="gauge">
+              <span class="gauge__label">日预算</span>
+              <div class="ticks">
+                <i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="zone"></i><i class="zone"></i><i class="zone"></i>
+              </div>
+              <span class="gauge__val">48.6% / 50,000</span>
+            </div>
+            <div class="session"><span>开播 <b>13:51:00</b></span><span>观测 <b>±1 分钟</b></span><span>主播 开间KEIGAN旗舰店</span></div>
+            <dl class="kpis" style="margin:0">
+              <div class="kpi kpi--lead"><dt>本场消耗 ¥</dt><dd>1,117.50</dd></div>
+              <div class="kpi kpi--lead"><dt>净成交 ROI</dt><dd>73.60</dd></div>
+              <div class="kpi kpi--lead"><dt>1h 净成交 ¥</dt><dd>82,258</dd></div>
+              <div class="kpi"><dt>本场成交 ¥</dt><dd>118,044<small>/34单</small></dd></div>
+              <div class="kpi"><dt>1h 退款率</dt><dd class="neg">30.32%</dd></div>
+              <div class="kpi"><dt>1h 退款 ¥</dt><dd>82,258<small>/160单</small></dd></div>
+            </dl>
+            <div class="tasks">
+              <span>在投任务<b>0</b></span><span>调控中素材<b>0</b></span>
+              <span class="tasks__more">查看明细 →</span>
+            </div>
+            <table>
+              <thead><tr><th></th><th>素材</th><th class="num">消耗 ¥</th><th class="num">净ROI</th><th class="num">订单</th><th class="num">成交 ¥</th><th style="width:110px">占比</th></tr></thead>
+              <tbody>
+                <tr><td class="rank">01</td><td><span class="led led--off"></span> 直播间画面</td><td class="num">761.22</td><td class="num pos">95.15</td><td class="num">87</td><td class="num">72,437.62</td><td><div class="bar"><i style="width:100%"></i></div></td></tr>
+                <tr><td class="rank">02</td><td>小个子女生入冬，我巨能穿的羊毛衫分析</td><td class="num">86.33</td><td class="num pos">6.83</td><td class="num">7</td><td class="num">589.60</td><td><div class="bar"><i style="width:11%"></i></div></td></tr>
+              </tbody>
+            </table>
+          </article>
+        </div>
+      </section>
+
+      <!-- ② 经营分析 -->
+      <section class="block">
+        <div class="block__head">
+          <h2>经营分析</h2>
+          <span class="block__note">今天 00:00–17:54 · 直播全域 · 在播 2 家已同步</span>
+          <div class="block__right"><span>NEXT 293s</span><button class="btn">刷新</button></div>
+        </div>
+
+        <div class="metrics">
+          <div class="metric"><div class="metric__label">消耗（直播全域）</div><div class="metric__value"><small>¥</small>4,190.64</div><div class="metric__delta">1 个有数据账户</div></div>
+          <div class="metric"><div class="metric__label">成交金额</div><div class="metric__value"><small>¥</small>489,785.74</div><div class="metric__delta">779 单</div></div>
+          <div class="metric"><div class="metric__label">1h 净成交金额</div><div class="metric__value"><small>¥</small>372,133.74</div><div class="metric__delta">619 单</div></div>
+          <div class="metric"><div class="metric__label">净成交 ROI</div><div class="metric__value">88.80</div><div class="metric__delta">支付 ROI 116.87</div></div>
+          <div class="metric metric--crit"><div class="metric__label">1h 退款率</div><div class="metric__value neg">24.02<small>%</small></div><div class="metric__delta">退款 ¥177,652 · 160 单</div></div>
+          <div class="metric"><div class="metric__label">异常提示</div><div class="metric__value warn">1</div><div class="metric__delta">无权限 0 · 无数据 0</div></div>
+        </div>
+
+        <div class="split">
+          <div class="panel">
+            <div class="chart">
+              <div class="chart__head">
+                <span class="chart__title">消耗趋势</span>
+                <span style="font-family:var(--mono);font-size:9.5px;color:var(--ink-3)">近 7 天 ¥39,815.40</span>
+                <div class="chart__legend"><span><i style="background:#155e9c"></i>消耗</span><span><i style="background:#1a9b5c"></i>成交</span><span><i style="background:#4e5960"></i>净成交ROI</span></div>
+              </div>
+              <svg viewBox="0 0 720 196" style="width:100%;height:auto">
+                <g stroke="#e4e9eb" stroke-width="1">
+                  <line x1="0" y1="22" x2="720" y2="22"/><line x1="0" y1="63" x2="720" y2="63"/>
+                  <line x1="0" y1="104" x2="720" y2="104"/><line x1="0" y1="145" x2="720" y2="145"/>
+                </g>
+                <line x1="0" y1="184" x2="720" y2="184" stroke="#c7cfd4"/>
+                <g fill="#98a2a8" font-family="Consolas,monospace" font-size="8.5">
+                  <text x="0" y="17">12k</text><text x="0" y="58">9k</text><text x="0" y="99">6k</text><text x="0" y="140">3k</text><text x="0" y="181">0</text>
+                </g>
+                <polyline fill="none" stroke="#155e9c" stroke-width="1.8" points="48,140 160,120 272,124 384,80 496,90 608,112 712,158"/>
+                <polyline fill="none" stroke="#1a9b5c" stroke-width="1.3" stroke-dasharray="4 3" points="48,158 160,140 272,132 384,100 496,68 608,92 712,140"/>
+                <polyline fill="none" stroke="#4e5960" stroke-width="1.2" points="48,112 160,90 272,98 384,36 496,48 608,72 712,122"/>
+                <circle cx="384" cy="80" r="2.6" fill="#155e9c"/>
+                <g fill="#98a2a8" font-family="Consolas,monospace" font-size="8.5">
+                  <text x="40" y="194">11-18</text><text x="152" y="194">11-19</text><text x="264" y="194">11-20</text>
+                  <text x="376" y="194">11-21</text><text x="488" y="194">11-22</text><text x="600" y="194">11-23</text><text x="720" y="194" text-anchor="end">11-24</text>
+                </g>
+              </svg>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="alert">
+              <div class="alert__row">
+                <span class="alert__kind"><span class="led led--warn"></span>消耗异常</span>
+                <div class="alert__text">开间 KEIGAN服饰旗舰店：账户 00:00–17:00 已消耗 <b>¥5,555</b>，低于近 7 天同期日均 <b>¥8,242</b>（70% 阈值）</div>
+              </div>
+              <div class="alert__row">
+                <span class="alert__kind" style="color:var(--ink-3)"><span class="led led--off"></span>日预算</span>
+                <div class="alert__text">已用 ≥ 90% 触发撞线提醒，当前命中 <b>0</b> 个账户</div>
+              </div>
+              <div class="alert__row">
+                <span class="alert__kind" style="color:var(--ink-3)"><span class="led led--off"></span>余额不足</span>
+                <div class="alert__text">余额低于 1 天日预算时提醒，当前命中 <b>0</b> 个账户</div>
+              </div>
+            </div>
+            <div class="legend">
+              <span><span class="led"></span>正常</span><span><span class="led led--warn"></span>注意</span><span><span class="led led--crit"></span>危险</span>
+            </div>
+          </div>
+        </div>
+
+        <table style="margin-top:10px;border:1px solid var(--line);background:var(--panel)">
+          <thead><tr>
+            <th>账户</th><th>行业</th><th>投放状态</th><th>数据状态</th>
+            <th class="num">账户余额</th><th class="num">日预算</th><th class="num">ROI目标</th>
+            <th class="num">消耗·直播</th><th class="num">整体成交</th><th class="num">订单</th><th style="text-align:right">操作</th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td><div style="color:var(--ink);font-weight:700">开间 KEIGAN服饰旗舰店</div><div style="font-family:var(--mono);font-size:9.5px;color:var(--ink-3)">1721805372122123</div></td>
+              <td>女装</td>
+              <td><span class="led"></span> 投放中</td><td><span class="led"></span> 有数据</td>
+              <td class="num">62,155.00</td><td class="num">50,000.00</td><td class="num">105.00</td>
+              <td class="num">4,190.64</td><td class="num">489,785.74</td><td class="num">779</td>
+              <td class="num" style="color:var(--act)">计划下钻</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <!-- ③ 批量调控 -->
+      <section class="block">
+        <div class="block__head">
+          <h2>批量调控 · 调控中任务</h2>
+          <span class="block__note">开间 KEIGAN服饰旗舰店 · 本场口径与大屏一致</span>
+          <div class="block__right"><span>3 ACTIVE</span><button class="btn btn--act">新建追投</button></div>
+        </div>
+
+        <table style="border:1px solid var(--line);background:var(--panel)">
+          <thead><tr>
+            <th>任务号</th><th>类型</th><th>素材</th><th class="num">预算</th><th class="num">时长</th>
+            <th>状态</th><th class="num">已消耗</th><th class="num">ROI</th><th>创建人</th><th class="num">创建时间</th><th style="text-align:right">操作</th>
+          </tr></thead>
+          <tbody>
+            <tr>
+              <td style="font-family:var(--mono);font-size:10px">1765583559262259</td><td>素材 · 画面追投（按消耗值）</td><td>直播间画面</td>
+              <td class="num">100.00</td><td class="num">4h</td><td><span class="led"></span> 调控中</td>
+              <td class="num">62.18</td><td class="num pos">95.15</td><td>系统管理员</td><td class="num">19:58:57</td>
+              <td class="num" style="color:var(--act)">编辑</td>
+            </tr>
+            <tr>
+              <td style="font-family:var(--mono);font-size:10px">1765583559262260</td><td>素材 · 视频追投（按 ROI）</td><td>陈慧琴穿搭成八分裤</td>
+              <td class="num">80.00</td><td class="num">2h</td><td><span class="led"></span> 调控中</td>
+              <td class="num">21.40</td><td class="num pos">2.32</td><td>张投手</td><td class="num">19:41:12</td>
+              <td class="num" style="color:var(--act)">编辑</td>
+            </tr>
+            <tr>
+              <td style="font-family:var(--mono);font-size:10px">1765583559262261</td><td>计划 · 一键控量</td><td>直播主计划</td>
+              <td class="num">—</td><td class="num">6h</td><td><span class="led led--off"></span> 已暂停</td>
+              <td class="num">—</td><td class="num">—</td><td>李运营</td><td class="num">18:03:44</td>
+              <td class="num" style="color:var(--act)">恢复</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <div class="verdict">
+        <div><h3>THIS DIRECTION OPTIMIZES</h3><p><strong>决策速度</strong>。预算红区、三色状态灯、带单位的数字，让「哪家要动」在一秒内成立，正好对应现有预警逻辑。</p></div>
+        <div><h3>WHAT IT COSTS</h3><p>要新增少量展示组件（刻度条、灯、角标容器），并把现有彩色胶囊标签统一替换为灯 + 文字。</p></div>
+        <div><h3>WHERE IT BREAKS</h3><p>容易滑向「工业风过度」：角标、刻线、等宽字用多了会吵；审计、员工管理等低频页不需要这套语言。</p></div>
+      </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

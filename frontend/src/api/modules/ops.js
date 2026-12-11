@@ -1,0 +1,82 @@
+import request from '../request'
+
+export const fetchOverview = (params, config = {}) =>
+  request.get('/dashboard/overview', { params, ...config })
+export const fetchTrend = (params, config = {}) =>
+  request.get('/dashboard/trend', { params, ...config })
+export const fetchAlerts = (params, config = {}) =>
+  request.get('/dashboard/alerts', { params, ...config })
+export const pollDashboard = (params, config = {}) =>
+  request.post('/dashboard/poll', null, { params, ...config })
+export const fetchMaterialRank = (params, config = {}) =>
+  request.get('/dashboard/materials', { params, ...config })
+// 多直播间大屏：一次返回当前所有在播账户的实时快照（状态 60s 探测、素材 300s 快照）
+export const fetchLiveBoard = (params, config = {}) =>
+  request.get('/dashboard/live-board', { params, ...config })
+export const fetchLiveBoardTasks = (params, config = {}) =>
+  request.get('/dashboard/live-board/tasks', { params, ...config })
+// 可恢复任务：本系统手动暂停的任务池（纯读本地，长期保留）
+export const fetchRecoverableTasks = (params, config = {}) =>
+  request.get('/dashboard/live-board/tasks/recoverable', { params, ...config })
+// 恢复前实时校验平台状态；已删除/已恢复会移出池并返回说明
+export const restoreRecoverableTask = (payload, config = {}) =>
+  request.post('/dashboard/live-board/tasks/recoverable/restore', payload, config)
+// 只删本地池记录，不操作平台任务
+export const deleteRecoverableTask = (taskId, params, config = {}) =>
+  request.delete(`/dashboard/live-board/tasks/recoverable/${taskId}`, { params, ...config })
+// 任务可改字段与状态按钮由接口决定，前端不自行判断任务类型
+export const fetchLiveBoardTaskEditOptions = (params, config = {}) =>
+  request.get('/dashboard/live-board/tasks/edit-options', { params, ...config })
+export const updateLiveBoardTask = (taskId, payload, config = {}) =>
+  request.patch(`/dashboard/live-board/tasks/${taskId}`, payload, config)
+export const updateLiveBoardTaskStatus = (payload, config = {}) =>
+  request.post('/dashboard/live-board/tasks/status', payload, config)
+// 调度状态 + 在播直播间数（只读库，不触发上游请求），导航角标用它，避免重复拉大屏
+export const fetchLiveBoardStatus = (config = {}) =>
+  request.get('/dashboard/live-board/status', config)
+// 经营分析内嵌素材排行：与直播大屏同口径（直播视频素材 + 直播间画面）
+export const fetchLiveMaterialRanking = (params, config = {}) =>
+  request.get('/dashboard/live-materials', { params, ...config })
+export const fetchMaterialMeta = (params, config = {}) =>
+  request.get('/dashboard/materials/meta', { params, ...config })
+// 封面走后端代理：白名单 CDN + 本地短时缓存，避免签名 URL 过期裂图
+export const fetchMaterialCover = (params, config = {}) =>
+  request.get('/dashboard/materials/cover', {
+    params,
+    responseType: 'blob',
+    silent: true,
+    ...config,
+  })
+export const fetchAdvertisers = () => request.get('/advertisers')
+// 只刷余额（后端 5 分钟 TTL 节流，不触发报表/整页数据刷新）
+export const fetchAdvertiserBalances = () =>
+  request.get('/advertisers/balances', { silent: true })
+export const fetchPlans = (params) => request.get('/plans', { params })
+export const fetchPlanDetail = (planPk) => request.get(`/plans/${planPk}`)
+export const fetchSystemMeta = (config = {}) => request.get('/meta/system', config)
+// 商品库 / 素材库：按 DateRangePicker 的 period + 自定义区间聚合
+export const fetchMaterialLibrary = (params, config = {}) =>
+  request.get('/catalog-library/materials', { params, ...config })
+export const fetchProductLibrary = (params, config = {}) =>
+  request.get('/catalog-library/products', { params, ...config })
+// 后台导出基准差额提醒（仅商品库页面内提醒，不推送飞书）
+export const fetchBaselineAlerts = (params, config = {}) =>
+  request.get('/catalog-library/baseline-alerts', { params, ...config })
+export const markBaselineAlertsRead = (payload, config = {}) =>
+  request.post('/catalog-library/baseline-alerts/read', payload, config)
+export const fetchBaselineFreeze = (params, config = {}) =>
+  request.get('/catalog-library/baseline-freeze', { params, ...config })
+// 全站统一刷新：账户 + 日期区间 + 数据域，后台任务 + 轮询进度 + 可停止
+export const startRefresh = (payload, config = {}) =>
+  request.post('/refresh', payload, config)
+export const fetchRefresh = (taskId, config = {}) =>
+  request.get(`/refresh/${taskId}`, { silent: true, ...config })
+export const cancelRefresh = (taskId, config = {}) =>
+  request.post(`/refresh/${taskId}/cancel`, null, config)
+// 后台整体成交：开放接口只有毛成交，后台剔除异常交易后的值按账户+区间人工录入
+export const fetchBackendOverall = (params, config = {}) =>
+  request.get('/catalog-library/backend-overall', { params, ...config })
+export const saveBackendOverall = (payload, config = {}) =>
+  request.put('/catalog-library/backend-overall', payload, config)
+export const deleteBackendOverall = (entryId, config = {}) =>
+  request.delete(`/catalog-library/backend-overall/${entryId}`, config)

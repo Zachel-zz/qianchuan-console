@@ -1,0 +1,521 @@
+{
+  "schema": "2.0",
+  "config": {
+    "update_multi": true,
+    "width_mode": "fill",
+    "summary": {
+      "content": "直播间实时数据 · 3 个直播间 · 2026-11-28 17:11"
+    }
+  },
+  "header": {
+    "title": {
+      "tag": "plain_text",
+      "content": "直播间实时数据"
+    },
+    "subtitle": {
+      "tag": "plain_text",
+      "content": "在播 3 / 共 3 个直播间 · 11-28 17:11"
+    },
+    "template": "blue"
+  },
+  "body": {
+    "direction": "vertical",
+    "padding": "12px",
+    "vertical_spacing": "4px",
+    "elements": [
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "margin": "0px 0px 8px 0px",
+        "horizontal_spacing": "8px",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "10px",
+            "background_style": "grey",
+            "vertical_spacing": "6px",
+            "elements": [
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "8px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "img",
+                        "element_id": "avatar_82156815",
+                        "img_key": "preview_avatar_1750433182156815",
+                        "scale_type": "crop_center",
+                        "size": "32px 32px",
+                        "corner_radius": "50%",
+                        "preview": false,
+                        "alt": {
+                          "tag": "plain_text",
+                          "content": "开间KEIGAN服饰旗舰店"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 3,
+                    "vertical_spacing": "2px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**开间KEIGAN服饰旗舰店**"
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='green'>在线时长 3小时21分</font>"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "flow",
+                "horizontal_spacing": "8px",
+                "margin": "2px 0px 2px 0px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>本场消耗</font>\n**¥507.55**",
+                        "text_align": "center"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>净ROI</font>\n**97.68**",
+                        "text_align": "center"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>1h净成交额</font>\n**¥49,575.00**",
+                        "text_align": "center"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "markdown",
+                "content": "**调控中任务 2 个** | 合计消耗 ¥137.29"
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "margin": "0px 0px 6px 0px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_spacing": "2px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**1.** ID:1883082713622907 | 放量追投\n　预算 ¥100.00 | 3小时\n　消耗 <font color='red'>**¥96.48**</font> | ROI <font color='red'>**15.02**</font> | 成交 <font color='red'>**1**</font>单"
+                      },
+                      {
+                        "tag": "column_set",
+                        "flex_mode": "none",
+                        "horizontal_spacing": "6px",
+                        "columns": [
+                          {
+                            "tag": "column",
+                            "width": "weighted",
+                            "weight": 1,
+                            "elements": []
+                          },
+                          {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                              {
+                                "tag": "button",
+                                "element_id": "pause_1883082713622907",
+                                "text": {
+                                  "tag": "plain_text",
+                                  "content": "暂停"
+                                },
+                                "type": "default",
+                                "width": "default",
+                                "behaviors": [
+                                  {
+                                    "type": "callback",
+                                    "value": {
+                                      "taskId": "1883082713622907",
+                                      "advertiserId": "1750433182156815",
+                                      "adId": "1765583559262259",
+                                      "name": "20261128_素材追投_14:33:35",
+                                      "action": "pause"
+                                    }
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                              {
+                                "tag": "button",
+                                "element_id": "end_1883082713622907",
+                                "text": {
+                                  "tag": "plain_text",
+                                  "content": "结束"
+                                },
+                                "type": "danger",
+                                "width": "default",
+                                "behaviors": [
+                                  {
+                                    "type": "callback",
+                                    "value": {
+                                      "taskId": "1883082713622907",
+                                      "advertiserId": "1750433182156815",
+                                      "adId": "1765583559262259",
+                                      "name": "20261128_素材追投_14:33:35",
+                                      "action": "end",
+                                      "custom": false
+                                    }
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "margin": "0px 0px 6px 0px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 1,
+                    "vertical_spacing": "2px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**2.** ID:1883088389415993 | 放量追投\n　预算 ¥100.00 | 4小时\n　消耗 <font color='red'>**¥40.81**</font> | ROI <font color='red'>**35.51**</font> | 成交 <font color='red'>**1**</font>单"
+                      },
+                      {
+                        "tag": "column_set",
+                        "flex_mode": "none",
+                        "horizontal_spacing": "6px",
+                        "columns": [
+                          {
+                            "tag": "column",
+                            "width": "weighted",
+                            "weight": 1,
+                            "elements": []
+                          },
+                          {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                              {
+                                "tag": "button",
+                                "element_id": "pause_1883088389415993",
+                                "text": {
+                                  "tag": "plain_text",
+                                  "content": "暂停"
+                                },
+                                "type": "default",
+                                "width": "default",
+                                "behaviors": [
+                                  {
+                                    "type": "callback",
+                                    "value": {
+                                      "taskId": "1883088389415993",
+                                      "advertiserId": "1750433182156815",
+                                      "adId": "1765583559262259",
+                                      "name": "新素材自动追投计划-1128160357-8df6",
+                                      "action": "pause"
+                                    }
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "tag": "column",
+                            "width": "auto",
+                            "elements": [
+                              {
+                                "tag": "button",
+                                "element_id": "end_1883088389415993",
+                                "text": {
+                                  "tag": "plain_text",
+                                  "content": "结束"
+                                },
+                                "type": "danger",
+                                "width": "default",
+                                "behaviors": [
+                                  {
+                                    "type": "callback",
+                                    "value": {
+                                      "taskId": "1883088389415993",
+                                      "advertiserId": "1750433182156815",
+                                      "adId": "1765583559262259",
+                                      "name": "新素材自动追投计划-1128160357-8df6",
+                                      "action": "end",
+                                      "custom": false
+                                    }
+                                  }
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "margin": "0px 0px 8px 0px",
+        "horizontal_spacing": "8px",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "10px",
+            "background_style": "grey",
+            "vertical_spacing": "6px",
+            "elements": [
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "8px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "img",
+                        "element_id": "avatar_72122123",
+                        "img_key": "preview_avatar_1721805372122123",
+                        "scale_type": "crop_center",
+                        "size": "32px 32px",
+                        "corner_radius": "50%",
+                        "preview": false,
+                        "alt": {
+                          "tag": "plain_text",
+                          "content": "开间KEIGAN旗舰店"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 3,
+                    "vertical_spacing": "2px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**开间KEIGAN旗舰店**"
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='green'>在线时长 3小时33分</font>"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "flow",
+                "horizontal_spacing": "8px",
+                "margin": "2px 0px 2px 0px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>本场消耗</font>\n**¥1,284.68**",
+                        "text_align": "center"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>净ROI</font>\n**86.27**",
+                        "text_align": "center"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>1h净成交额</font>\n**¥110,832.00**",
+                        "text_align": "center"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "markdown",
+                "content": "**调控中任务 0 个** | 合计消耗 ¥0"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "tag": "column_set",
+        "flex_mode": "none",
+        "margin": "0px 0px 8px 0px",
+        "horizontal_spacing": "8px",
+        "columns": [
+          {
+            "tag": "column",
+            "width": "weighted",
+            "weight": 1,
+            "padding": "10px",
+            "background_style": "grey",
+            "vertical_spacing": "6px",
+            "elements": [
+              {
+                "tag": "column_set",
+                "flex_mode": "none",
+                "horizontal_spacing": "8px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "img",
+                        "element_id": "avatar_31129353",
+                        "img_key": "preview_avatar_1800998531129353",
+                        "scale_type": "crop_center",
+                        "size": "32px 32px",
+                        "corner_radius": "50%",
+                        "preview": false,
+                        "alt": {
+                          "tag": "plain_text",
+                          "content": "独束女装旗舰店"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "weighted",
+                    "weight": 3,
+                    "vertical_spacing": "2px",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "**独束女装旗舰店**"
+                      },
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='green'>在线时长 3小时16分</font>"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "column_set",
+                "flex_mode": "flow",
+                "horizontal_spacing": "8px",
+                "margin": "2px 0px 2px 0px",
+                "columns": [
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>本场消耗</font>\n**¥253.03**",
+                        "text_align": "center"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>净ROI</font>\n**31.21**",
+                        "text_align": "center"
+                      }
+                    ]
+                  },
+                  {
+                    "tag": "column",
+                    "width": "auto",
+                    "elements": [
+                      {
+                        "tag": "markdown",
+                        "content": "<font color='grey'>1h净成交额</font>\n**¥7,898.31**",
+                        "text_align": "center"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tag": "markdown",
+                "content": "**调控中任务 0 个** | 合计消耗 ¥0"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,143 @@
+# 实现说明：真实 / 模拟边界与接真数据改动点
+
+## 1. 一句话结论
+
+本期交付的是**可运行、可联调、可验收交互与权限的完整闭环**：登录鉴权、盯盘、下钻、素材、批量预览/执行/回滚、审计全部真实实现；**外部数据与写接口用模拟实现**，且模拟实现放在可替换的适配层后面，不散落在业务代码里。
+
+## 2. 哪些是真实实现
+
+| 模块 | 状态 | 说明 |
+|---|---|---|
+| 员工登录 / JWT / 改密 | 真实 | PBKDF2-HMAC-SHA256 哈希，HS256 JWT，Bearer 鉴权 |
+| 接口级鉴权 | 真实 | `require_permission(code)` 依赖注入，非管理员越权直接 403 |
+| 行级数据范围 | 真实 | `user.data_scope=all/bound` + `user_account_scope`，所有查询经 `get_visible_advertiser_ids` 过滤 |
+| 员工管理 | 真实 | 新建（初始密码、首次登录改密标记）、停用、重置密码、改角色/数据范围/绑定账户；不能停用或改自己的角色 |
+| 审计 | 真实 | 登录、员工变更、批量预览/执行/回滚、同步均写 `audit_logs`；非管理员只能看自己 |
+| 指标存储与幂等 | 真实 | 唯一键 `(advertiser_id, dimension_type, dimension_id, source, metric_scope, promotion_scope, granularity, stat_date, stat_hour)` + 方言 upsert，重复拉取不产生重复行 |
+| 多账户聚合 / 趋势（日/小时）/ 下钻 / 素材排行 | 真实 | 全部由数据库查询聚合，不依赖前端假数据；「合计」视图在查询期由 live + product 相加，不落库 |
+| 批量校验 / 预览 / 审计 / 保护 / 回滚 | 真实 | 条数上限、单账户每小时配额、同计划冷却、待执行批次互斥、中止、失败自动回滚 |
+| 无权限 / 无数据 / 口径不匹配区分 | 真实 | 数据源层归一为 `SourceStatus`（`OK`/`EMPTY`/`ZERO_COST`/`PERMISSION_DENIED`/`ERROR`），账户 `dataState` 三态与告警类型独立 |
+
+> **全域推广三视图口径（写死）**：`promotion_scope=live`（直播全域，`LIVE_PROM_GOODS`）与 `product`（商品全域，`VIDEO_PROM_GOODS`）互斥、可相加。后台「整体消耗」默认只勾「仅直播间」，等于直播全域，**不含商品全域**；因此看板必须有「直播 / 商品 / 合计」三视图，统计卡与趋势图联动切换，否则永远和后台对不上。
+
+## 3. 哪些是模拟
+
+| 模块 | 状态 | 位置 | 说明 |
+|---|---|---|---|
+| 报表数据 | 模拟 | `app/datasource/mock.py` | 2026-11-05~11-11 消耗为核对值；账户 1721805372122123 直播全域的成交/净成交/退款按核对总量分摊到 7 天，其余账户与商品全域为确定性模拟；可注入 `MOCK_FAIL_RATE` 模拟失败；演示数据截止 2026-11-11（报表 T+1）。计划/素材维度按投放效率系数拆分成交，各单元 ROI 有差异但维度合计仍等于账户口径（否则「按 ROI 筛选素材」在演示数据上恒为空） |
+| 账户/计划/素材元数据 | 部分模拟 | `app/seed_data.py` + `init_db._seed_plans_and_creatives` | 5 个账户均为真实 advertiser_id/名称/行业；计划与素材名为种子生成，并标注 `promotion_scope` |
+| 计划写操作 | 模拟 | `app/executor/mock.py` | 只改本库 `ad_plans` 并 sleep 0.12s；不调用千川写接口 |
+| 千川取数 | 已完成全域接口适配 | `app/datasource/qianchuan.py` | 已实现 `report/uni_promotion/data/get` 调用（含成交/净成交/退款/ROI 全部字段）、429 退避重试、状态归一；计划/素材维度接口待确认（当前返回 `EMPTY` 并说明） |
+| 抖店数据 | 本期不做 | — | 仅数据模型与权限预留（见第 6 节） |
+
+前端顶栏会显示「模拟数据源 / 模拟执行器」标签，`GET /api/v1/meta/system` 返回 `mockDataSource`、`mockExecutor`、`roiBasis`、限额参数，可据此在前端做提示条。
+
+## 4. 切换真实数据源要改哪里
+
+### 4.1 取数（只动数据源层）
+
+1. `.env` 设 `DATA_SOURCE=qianchuan`。
+2. 在 `backend/app/datasource/qianchuan.py` 补齐：
+   - `list_advertisers()`：按授权账户列表返回 `advertiser_id/name`；
+   - `fetch_metrics()`：调 `/open_api/v1.0/qianchuan/report/uni_promotion/data/get/`，按 `promotion_scope` 分别请求一次：
+     - `live` → `data_topic=OVERALL_ROI_LIVE_AWEME`，消耗字段 `stat_cost`；
+     - `product` → `data_topic=OVERALL_ROI_PRODUCT_PROJECT`，**消耗字段是 `stat_cost_for_roi2`**（该主题不返回 `stat_cost`）；
+     - `dimensions=[]` 取区间汇总；`filters=[]` 与 `order_by=[{"type":2,"field":消耗字段}]` **均为必填**（不传 `order_by` 报 `40000`）；
+     - 时间用 `start_time` / `end_time`（`YYYY-MM-DD HH:MM:SS`），不是 `start_date` / `end_date`。
+   - **不要再用 `/report/uni_promotion/get/` 取成交类字段**：该接口对净成交、退款、结算类字段会「静默返回空」（`code=0` 且 `data={}`），极易误判成「当天没数据」。详见 4.1.1。
+   - **不要传** `page`/`page_size`/`time_granularity`/`filtering`：传了会返回 `50000`，容易被误判成权限问题；
+   - 限流与重试：429/5xx 指数退避，沿用现有 3 次重试；`40000`/`50000` 不重试，直接 `ERROR`；
+   - 错误归一：`code=40002` → `PERMISSION_DENIED`，`code=0` + 空 rows → `EMPTY`，`code=0` 但总消耗为 0 → `ZERO_COST`（写 `logger.warning`，便于排查「标准推广已迁移到全域」这类口径不匹配），其余 → `ERROR`；
+   - **任何字段缺失一律写 `None`，前端显示「—」并标注不可用，禁止用 0 顶替**（不同账户、不同主题的字段支持度不同）。
+
+#### 4.1.1 字段契约（`uni_promotion/data/get`，直播全域）
+
+返回结构为 `data.rows[].metrics.<字段>.Value`：金额单位为元；比率字段 `unit=10`，即返回 `24.98` 表示 `24.98%`。
+
+| 界面指标 | 千川字段 |
+|---|---|
+| 整体消耗 | `stat_cost` |
+| 综合成本 | `stat_cost_for_overall_roi2` |
+| 整体成交金额 | `total_pay_order_gmv_include_coupon_for_roi2` |
+| 整体成交订单数 | `total_pay_order_count_for_roi2` |
+| 整体支付ROI | `total_prepay_and_pay_order_roi2` |
+| 净成交金额 | `total_order_settle_amount_for_roi2_1h` |
+| 净成交订单数 | `total_order_settle_count_for_roi2_1h` |
+| 净成交ROI | `total_prepay_and_pay_settle_roi2_1h` |
+| 综合营销ROI | `total_prepay_and_pay_settle_overall_roi2_1h` |
+| 净成交订单成本 | `total_cost_per_pay_order_settle_for_roi2_1h` |
+| 综合订单成本 | `total_cost_per_pay_order_settle_for_overall_roi2_1h` |
+| 用户实际支付净成交金额 | `total_order_real_settle_amount_for_roi2_1h` |
+| 1小时退款订单数 | `total_refund_order_count_for_roi2_1h` |
+| 1小时退款金额 | `total_refund_order_gmv_for_roi2_1h_all` |
+| 1小时退款率 | `total_refund_order_gmv_for_roi2_1h_rate` |
+
+商品全域口径差异：`data_topic=OVERALL_ROI_PRODUCT_PROJECT`，消耗字段为 `stat_cost_for_roi2`，其余字段名相同但部分字段可能不返回（按缺失处理，不补 0）。
+3. 凭证：写入 `credentials` 表（`platform='qianchuan'`），token 只从环境变量或凭证表读取，**不进前端、不硬编码**。
+4. 落库口径：`sync_service` 用 `source.platform` 作为指标 `source`，适配器实现类名只写入 `sync_runs.source`，两者不要混用。
+
+`app/datasource/factory.py`、`sync_service.py`、看板查询都不需要改。
+
+### 4.2 写操作（只动执行器）
+
+1. `.env` 设 `EXECUTOR=qianchuan`。
+2. 实现 `backend/app/executor/qianchuan.py` 的 `apply()` / `revert()`：调千川计划更新接口（改预算/出价/ROI目标/状态），返回真实结果。
+3. 批量预览、审计、限额、冷却、回滚编排都在 `batch_service`，不需要动。
+
+### 4.3 调控任务与账户字段（功能 → 接口 → 可行性）
+
+| 功能 | 接口 | 状态 |
+|---|---|---|
+| 素材追投（创建） | `POST /open_api/v1.0/qianchuan/uni_promotion/ad/control_task/create/`，`scene=MATERIAL_ADD_BUDGET`，`smart_bid_type` 区分放量 / 控成本，控成本传 `bid`、控ROI传 `roi2_goal` | 已实现（收益方需申请「工具-全域计划调控工具」权限） |
+| 调控任务查询 / 启停 | `GET .../control_task/list/`、`POST .../control_task/status/update/` | 开放平台已提供，本期仅用启停做回滚占位 |
+| 一键调速 | `POST .../control_task/smart_control/status/update/` | 仅直播全域一键控量计划 |
+| 一键控本 | `/qianchuan/roi/goal/update` + 计划更新 | 无原生 scene，按计划批量改 `roi_goal` 近似实现 |
+| 搜索抢首屏 | 未检索到开放接口 | **未开放** → 界面置灰 + 跳千川后台 |
+| 人群追投 | create 接口只收 `material_ids`，无人群包参数 | **部分开放** → 置灰 + 跳后台 |
+| 账户余额 | `GET /open_api/v1.0/qianchuan/account/balance/get/` | 待接真实凭证 |
+| 账户日预算 | `GET /open_api/v1.0/qianchuan/account/budget/get/` | 待接；**预算类型「不限」返回 0**，需用 `budget_unlimited` 标记，不能显示 ¥0 |
+| 综合ROI目标 | 无账户级接口，取 `GET /qianchuan/uni_promotion/list/` 的计划 `roi2_goal` | 计划级聚合；多计划不一致时不应伪造单一值 |
+| 素材标签 | 开放平台无标签接口 | 本地 `creatives.tags`，逗号分隔 |
+
+执行约束：单次素材 1~20 个且仅视频；预算 ≤ 账户日预算；时长 0.5~24 小时、步进 0.5；控成本 0.01~10000 元；控ROI 0.01~100。全部在 `boost_service._validate` 服务端强制校验，前端只做提示。
+
+## 5. 还缺什么才能接真数据
+
+- 千川开放平台应用审核通过，拿到可用的 `APP_ID` / `SECRET` 与正式的 OAuth 回调地址。
+- 5 个 advertiser_id **已全部授权成功**（1721805372122123 / 1750433182156815 / 1772821825448963 / 1800998531129353 / 1866351496458307），且均已从标准推广迁移到全域推广。
+- 全域推广接口的**成交/净成交/退款字段已确认并对账通过**：`uni_promotion/data/get`，账户 1721805372122123、11-05~11-11 的 10 项基准（消耗、整体成交、整体订单、净成交、净订单、综合ROI、综合订单成本、1小时退款率/金额/订单数）全部一致；**旧接口 `uni_promotion/get` 对这些字段静默返回空，不要再使用**。
+- 全域推广下**计划/素材维度**的报表接口与字段待确认（当前适配层返回 `EMPTY` 并提示，不会伪造数据）。
+- 写接口的权限范围（是否允许批量改预算/出价/状态）与单账户 QPS 限制。
+- 调控任务接口需单独申请「工具-全域计划调控工具」权限；账户余额需「资金与流水查询-账户钱包」，账户日预算需「投放管理-账户日预算」。三者与报表权限不是同一套。
+- 账户余额 / 日限额 / ROI 目标在 `DATA_SOURCE=mock` 下为模拟值，界面与「模拟数据源」标签保持一致，**不能被当成真实余额**。
+- 生产数据库与部署环境（PostgreSQL、域名、HTTPS、进程守护）。
+- 定时拉数调度（当前为启动时灌数 + 手动 `POST /sync/metrics`；接真后建议用 Redis + RQ 定时任务，接口已预留 `sync_recent_days`）。
+
+## 6. 抖店（交易侧）预留，本期不实现
+
+已按约束完成 4 件低成本的事，未写任何抖店业务代码：
+
+1. `advertisers.shop_id` 可空；独立映射表 `shop_advertiser_map(shop_id, advertiser_id, is_primary)`，联合主键，一对多（一个店铺可挂多个千川账户）。当前 shop 侧留空占位。
+2. 凭证表 `credentials(id, platform, owner_id, app_key_or_app_id, access_token, refresh_token, expires_at, scope_json)`，`platform` 至少含 `qianchuan` / `doudian`；两个平台的域名、签名、授权粒度不同，token 不复用。
+3. 所有指标行统一带 `source`（`qianchuan` / `doudian`）与 `metric_scope`（`ad_attributed` 广告归因 / `shop_total` 全店口径）。
+4. `user_account_scope(user_id, resource_type, resource_id)` 同时容纳 `advertiser` / `shop` / `live_room`，未把字段写死成广告主。
+
+### ROI 口径（重要，写死为约束）
+
+**本期 ROI 一律按千川报表口径（广告归因），已能算真实值。** 三个口径分工固定如下，禁止互换：
+
+| 字段 | 含义 | 计算/来源 |
+|---|---|---|
+| `roi` | 综合营销ROI（界面「综合ROI」） | 净成交金额 / 消耗，等于接口 `total_prepay_and_pay_settle_overall_roi2_1h` |
+| `pay_roi` | 整体支付ROI | 整体成交金额 / 消耗，等于接口 `total_prepay_and_pay_order_roi2` |
+| `refund_rate` | 退款率 | 退款金额 / 整体成交金额 × 100 |
+
+注意：ROI **不能**再用 `revenue / cost` 计算——那算出来是整体支付ROI（130.2），不是综合营销ROI（97.68）。`metric_points.revenue` / `roi` 等字段允许为 `NULL`（接口未返回该字段时），界面显示「— 不可用」并注明原因，**绝不用 0 冒充**；`build_alerts` 仅在 `roi` 非 `NULL` 时产生 `roi_low` 告警。抖店数据日后只做交叉校验，不在同一张卡片上并列展示两个 ROI。代码中所有看板查询固定 `metric_scope='ad_attributed'`，`/meta/system` 返回 `roiBasis=qianchuan_ad_attributed`、`roiAvailable=true` 与提示文案。
+
+## 7. 已知边界
+
+- `ad_plans` / `advertisers` 的金额字段在模型里是 Float（本地 SQLite 足够），指标表为 `NUMERIC(14,2)`；上 PostgreSQL 生产前建议把计划金额统一改为 Numeric。
+- 批量后台执行使用 FastAPI `BackgroundTasks` + 独立 DB 会话，适合单机；多实例部署需换成 Redis + RQ（已预留依赖方向）。
+- 全域推广报表**没有小时粒度**（`supports_hourly=False`），真实源下前端「按小时」置灰；Mock 演示数据截止 2026-11-11，与后台核对窗口一致。
+- 页面默认落到「最新可取数日」而非系统当天（报表 T+1），避免默认当天时统计卡与后台核对窗口对不上。
+- 运营/剪辑角色为占位：`live:view`、`live:review`、`script:diagnose` 权限码已定义但无页面。

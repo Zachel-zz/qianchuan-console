@@ -1,0 +1,42 @@
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+
+# 本地数据目录：整体为运行时数据，仅显式纳入 3 个业务配置文件
+backend/data/*
+!backend/data/platform_quotas.json
+!backend/data/tag_keywords.json
+!backend/data/tag_list_source.xlsx
+
+# 日志
+*.log
+
+# 敏感配置
+backend/.env
+
+# 前端
+frontend/node_modules/
+frontend/dist/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+
+# 备份快照与一次性探针产物
+backups/
+.probe/
+
+# 运行时日志与临时输出
+logs/
+启动日志.txt
+诊断报告.txt
+*.out.log
+*.err.log
+
+# 工具与本地缓存
+.screenshots/
+.trae/
+.trae-html-share-packages/
+.ai-memory/

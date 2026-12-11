@@ -1,0 +1,11 @@
+﻿{
+    "installedAt":  "2026-11-13 21:14:08",
+    "mode":  "logon",
+    "webTask":  "QianchuanOps-Web",
+    "backupTask":  "QianchuanOps-Backup",
+    "frontendPort":  5173,
+    "backendPort":  8000,
+    "backupTime":  "02:00",
+    "backupKeep":  30,
+    "backupDir":  "E:\\qianchuan-console\\backups"
+}
