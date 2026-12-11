@@ -4,7 +4,13 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { LineChart, BarChart } from 'echarts/charts'
+import { GridComponent, TooltipComponent, LegendComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+// 只注册用到的图表与组件，避免全量 echarts 打进首屏
+echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer])
 
 // 统一图表主题：与纸面同一套低饱和色、细网格、墨色文字；红色只留给异常，不做数据系列色
 const PAPER_THEME = {
