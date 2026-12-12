@@ -114,6 +114,8 @@ def _fact_rows(
             func.sum(FactPlanProductDaily.settle_order_count),
             func.sum(FactPlanProductDaily.gmv),
             func.sum(FactPlanProductDaily.order_count),
+            func.sum(FactPlanProductDaily.refund_amount),
+            func.count(func.distinct(FactPlanProductDaily.product_id)),
         )
         .where(
             FactPlanProductDaily.advertiser_id == str(advertiser_id),
@@ -124,19 +126,22 @@ def _fact_rows(
     ).all()
 
     result: dict[str, dict] = {}
-    for plan_id, plan_name, source, cost, settle, settle_orders, gmv, orders in rows:
+    for plan_id, plan_name, source, cost, settle, settle_orders, gmv, orders, refund, product_count in rows:
         cost = float(cost or 0)
         settle = float(settle or 0)
+        gmv_val = float(gmv or 0)
         result[str(plan_id)] = {
             "planName": str(plan_name or ""),
             "source": str(source or ""),
+            "productCount": int(product_count or 0),
             "metrics": {
                 "cost": round(cost, 2),
                 "settleAmount": round(settle, 2),
                 "settleOrderCount": int(settle_orders or 0),
-                "gmv": round(float(gmv or 0), 2),
+                "gmv": round(gmv_val, 2),
                 "orderCount": int(orders or 0),
                 "roi": round(settle / cost, 4) if cost else None,
+                "refundRate": round(float(refund or 0) / gmv_val, 4) if gmv_val else None,
             },
         }
     return result
@@ -251,7 +256,7 @@ def build_plan_view(
                 "statusType": item.get("statusType") or "info",
                 "inDelivery": bool(item.get("inDelivery")),
                 "optStatus": item.get("optStatus") or "",
-                "productCount": item.get("productCount") or 0,
+                "productCount": fact.get("productCount") or item.get("productCount") or 0,
                 "productNames": item.get("productNames") or [],
                 "materialCount": material_counts.get(plan_id, 0),
                 "materials": plan_materials.get(plan_id, []),
@@ -296,7 +301,7 @@ def build_plan_view(
                 "statusType": "info",
                 "inDelivery": False,
                 "optStatus": "",
-                "productCount": 0,
+                "productCount": fact.get("productCount") or 0,
                 "productNames": [],
                 "materialCount": material_counts.get(plan_id, 0),
                 "materials": plan_materials.get(plan_id, []),
@@ -351,4 +356,76 @@ def build_plan_view(
         "plans": plans,
         "total": len(plans),
         "planListError": plan_list_error,
+    }
+
+
+def existing_plan_product_ids(db: Session, advertiser_id: str) -> dict:
+    """已投商品计划的商品 ID（商品自选 ad_product_get），新建计划选本店抖音号时提示冲突。"""
+    rows = db.execute(
+        select(FactPlanProductDaily.product_id)
+        .where(
+            FactPlanProductDaily.advertiser_id == str(advertiser_id),
+            FactPlanProductDaily.source == "ad_product_get",
+        )
+        .distinct()
+    ).all()
+    return {"productIds": [str(r[0]) for r in rows if r[0]]}
+
+
+def build_plan_products(
+    db: Session,
+    advertiser_id: str,
+    plan_id: str,
+    start_date: date,
+    end_date: date,
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    """计划下钻：计划 → 商品（与商品视图同一行结构，可继续下钻挂车短视频）。
+
+    收起行指标按「本计划」口径重算（fact_plan_product_daily 该计划该商品），
+    其余字段（标签/销量/库存/首次上架时间/计划归属/素材下钻）复用商品库行，
+    前端因此可以直接复用商品视图同一张表。
+    """
+    from app.services.catalog_library_service import MAX_PAGE_SIZE, build_product_library
+
+    result = build_product_library(
+        db,
+        [str(advertiser_id)],
+        period=None,
+        start_date=start_date,
+        end_date=end_date,
+        plan_id=str(plan_id),
+        page=page,
+        page_size=min(max(1, page_size), MAX_PAGE_SIZE),
+    )
+    return {
+        "planId": str(plan_id),
+        "total": result.get("total") or 0,
+        "page": result.get("page") or page,
+        "pageSize": result.get("pageSize") or page_size,
+        "products": result.get("items") or [],
+    }
+
+
+def delete_product_plan(db: Session, advertiser_id: str, plan_id: str) -> dict:
+    """删除推商品计划：调千川 uni_promotion/ad/status/update（opt_status=DELETE）。
+
+    官方说明 opt_status=DELETE 当且仅当 ad_ids 为推商品计划时支持；全店托管等不可控计划会被拦截。
+    """
+    from app.datasource.base import SourceStatus
+    from app.datasource.factory import get_metrics_source
+
+    assert_controllable(db, advertiser_id, str(plan_id))
+    source = get_metrics_source(db)
+    if not hasattr(source, "delete_product_plan"):
+        raise ValueError("当前数据源（mock）不支持删除计划")
+    result = source.delete_product_plan(advertiser_id, [str(plan_id)])
+    if result.get("status") != SourceStatus.OK:
+        raise ValueError(result.get("message") or "删除计划失败")
+    return {
+        "advertiserId": str(advertiser_id),
+        "planId": str(plan_id),
+        "deleted": True,
+        "requestId": result.get("requestId", ""),
     }

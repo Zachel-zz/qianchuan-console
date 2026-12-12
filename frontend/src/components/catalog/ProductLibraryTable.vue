@@ -235,12 +235,22 @@
             v-for="tag in String(row.tags || '').split(',').filter(Boolean)"
             :key="tag"
             class="ptags__item"
+            :class="{ 'ptags__item--promo': isPromoTag(tag) }"
           >
             {{ tag }}
           </span>
         </div>
         <span v-else class="muted">—</span>
       </template>
+    </el-table-column>
+    <el-table-column label="销量" width="90" align="center">
+      <template #default="{ row }">{{ row.sellNum ?? '—' }}</template>
+    </el-table-column>
+    <el-table-column label="库存" width="90" align="center">
+      <template #default="{ row }">{{ row.stockNum ?? '—' }}</template>
+    </el-table-column>
+    <el-table-column label="首次上架时间" width="165" align="center">
+      <template #default="{ row }">{{ row.saleTime || '—' }}</template>
     </el-table-column>
     <el-table-column label="综合成本" width="115" align="center">
       <template #header>
@@ -338,6 +348,10 @@ const sourceLabel = (source) => {
   if (source === 'LOCAL' || source === 'AD') return '本地'
   return source
 }
+
+// 大促类标签（红字粉底），其余标签（蓝字蓝底）
+const PROMO_TAGS = ['优惠券', '增发', '大促', '双11', '双十二', '年终', '狂欢', '返现', '补贴']
+const isPromoTag = (tag) => PROMO_TAGS.some((kw) => (tag || '').includes(kw))
 </script>
 
 <style scoped>
@@ -393,11 +407,17 @@ const sourceLabel = (source) => {
   padding: 1px 8px;
   font-size: 11px;
   line-height: 18px;
-  color: var(--qc-ink-2);
-  background: var(--qc-bg-soft);
-  border: 1px solid var(--qc-line);
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
   border-radius: 10px;
   white-space: nowrap;
+}
+
+.ptags__item--promo {
+  color: #f56c6c;
+  background: #fef0f0;
+  border: 1px solid #fbc4c4;
 }
 
 .pdetail {

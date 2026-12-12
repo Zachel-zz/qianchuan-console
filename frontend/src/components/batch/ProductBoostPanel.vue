@@ -47,10 +47,9 @@
             size="small"
             type="primary"
             class="pc-new-plan"
-            :disabled="!selectedProducts.length"
             @click="openCreatePlan"
           >
-            新建计划{{ selectedProducts.length ? `（${selectedProducts.length}）` : '' }}
+            新建计划
           </el-button>
         </div>
         <div class="product-control__filters">
@@ -73,16 +72,12 @@
             <el-option label="有消耗" value="has_cost" />
             <el-option label="无消耗" value="no_cost" />
           </el-select>
-          <el-checkbox v-model="availableOnly" size="small">只看可投商品</el-checkbox>
-          <el-checkbox v-model="runGoodOnly" size="small">只看跑量优选商品</el-checkbox>
           <el-button size="small" @click="resetFilters">重置</el-button>
         </div>
         <!-- 照搬商品库表格：同一数据源、同一口径，含展开下钻（商品投产口径 + 挂车短视频投放数据） -->
         <ProductLibraryTable
           :rows="data.items || []"
           :loading="loading"
-          selectable
-          @selection-change="onProductSelectionChange"
         />
         <div class="product-control__pager">
           <el-pagination
@@ -119,6 +114,15 @@
       </div>
 
       <div class="product-control__filters">
+        <el-button
+          v-if="planSlice === 'self'"
+          size="small"
+          type="primary"
+          class="pc-new-plan"
+          @click="openCreatePlan"
+        >
+          新建计划
+        </el-button>
         <el-input
           v-model="planKeyword"
           size="small"
@@ -160,7 +164,13 @@
               {{ planSlice === 'self' ? '商品自选计划' : '全店托管计划' }}
             </h2>
             <span class="muted" style="font-size: 12px">
-              共 {{ slicePlans.length }} 条 · 全店托管与来源未知计划只读，接口层同样拒绝调控
+              <template v-if="planSlice === 'self'">
+                共 {{ slicePlans.length }} 条 · 来源未知计划只读，接口层同样拒绝调控
+              </template>
+              <template v-else>
+                共 {{ slicePlans.length }} 条 · 全店托管计划唯一且只读，不支持一键起量 / 素材追投，
+                可展开查看商品与挂车短视频
+              </template>
             </span>
           </div>
 
@@ -184,36 +194,60 @@
             border
             max-height="560"
             empty-text="所选周期内没有计划"
+            @expand-change="onPlanExpand"
           >
-            <el-table-column label="计划" min-width="220" fixed>
+            <el-table-column type="expand" width="36">
+              <template #default="{ row }">
+                <!-- 计划 → 商品：与商品视图同一张表（标签/销量/库存/上架时间），
+                     商品行继续展开即进入商品视图同款「投产口径 + 挂车短视频」下钻 -->
+                <div class="pc-plan-products">
+                  <ProductLibraryTable
+                    :rows="planProductsCache[row.planId]?.products || []"
+                    :loading="Boolean(planProductsCache[row.planId]?.loading)"
+                  />
+                  <p
+                    v-if="!planProductsCache[row.planId]?.loading && !planProductsCache[row.planId]?.products?.length"
+                    class="muted pc-plan-products__empty"
+                  >
+                    该计划在所选周期内暂无商品数据
+                  </p>
+                  <div
+                    v-if="(planProductsCache[row.planId]?.total || 0) > PLAN_PRODUCT_PAGE_SIZE"
+                    class="pc-plan-products__pager"
+                  >
+                    <el-pagination
+                      :current-page="planProductsCache[row.planId].page"
+                      :page-size="PLAN_PRODUCT_PAGE_SIZE"
+                      :total="planProductsCache[row.planId].total"
+                      layout="total, prev, pager, next"
+                      small
+                      background
+                      @current-change="(p) => loadPlanProducts(row.planId, p)"
+                    />
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="计划" min-width="180" fixed>
               <template #default="{ row }">
                 <div class="pc-plan__name">{{ row.name || '未命名计划' }}</div>
                 <div class="pc-plan__sub mono">ID {{ row.planId }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="包邮" width="78" align="center">
-              <template #header>
-                <FieldHint content="千川商品计划接口未返回包邮字段" label="包邮" />
-              </template>
-              <template #default>未知</template>
+            <el-table-column label="商品数" width="76" align="center">
+              <template #default="{ row }">{{ formatNumber(row.productCount) }}</template>
             </el-table-column>
-            <el-table-column label="抖音号" width="96" align="center">
-              <template #header>
-                <FieldHint content="千川商品计划接口未返回抖音号字段" label="抖音号" />
-              </template>
-              <template #default>未知</template>
-            </el-table-column>
-            <el-table-column label="素材数" width="82" align="center">
+            <el-table-column label="素材数" width="76" align="center">
               <template #default="{ row }">{{ formatNumber(row.materialCount) }}</template>
             </el-table-column>
-            <el-table-column label="投放状态" width="100" align="center">
+            <el-table-column label="投放状态" width="92" align="center">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.statusType || 'info'" effect="plain">
                   {{ row.statusLabel || '未知' }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="投放设置" min-width="184">
+            <el-table-column label="投放设置" min-width="150">
               <template #default="{ row }">
                 <div class="pc-plan__setting">
                   日预算 <b>¥{{ formatMoney(row.budget) }}</b>
@@ -221,17 +255,13 @@
                 <div class="pc-plan__setting">
                   综合ROI目标 <b>{{ row.roiGoal == null ? '未知' : row.roiGoal }}</b>
                 </div>
-                <div class="pc-plan__setting muted">
-                  投放优化周期
-                  <el-tooltip content="千川商品计划接口未返回投放优化周期" placement="top">
-                    <span>未知</span>
-                  </el-tooltip>
-                </div>
               </template>
             </el-table-column>
-            <el-table-column label="营销服务" min-width="220">
+            <el-table-column label="营销服务" min-width="160">
               <template #default="{ row }">
-                <div class="pc-plan__services">
+                <!-- 全店托管由系统托管：没有一键起量 / 素材追投，与千川后台一致 -->
+                <span v-if="planSlice === 'full'" class="muted pc-plan__unknown">全店托管不可调控</span>
+                <div v-else class="pc-plan__services">
                   <el-button
                     link
                     type="primary"
@@ -250,13 +280,10 @@
                   >
                     素材追投
                   </el-button>
-                  <el-tooltip content="千川商品计划接口未返回搜索抢首屏状态" placement="top">
-                    <span class="pc-plan__unknown">搜索抢首屏 未知</span>
-                  </el-tooltip>
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="调控工具" width="152" align="center">
+            <el-table-column label="调控工具" width="128" align="center">
               <template #default="{ row }">
                 <el-button
                   link
@@ -268,54 +295,55 @@
                   编辑
                 </el-button>
                 <el-button link @click="openLog(row)">日志</el-button>
-                <el-tooltip content="计划删除接口未接入，请在千川后台操作" placement="top">
-                  <span><el-button link disabled>删除</el-button></span>
-                </el-tooltip>
-              </template>
-            </el-table-column>
-            <el-table-column label="投放类型" width="104" align="center">
-              <template #default="{ row }">
-                <el-tooltip
-                  v-if="row.blockedReason"
-                  :content="row.blockedReason"
-                  placement="top"
+                <el-button
+                  link
+                  type="danger"
+                  :disabled="!row.controllable"
+                  :title="row.controllable ? '' : row.blockedReason"
+                  @click="handleDeletePlan(row)"
                 >
-                  <el-tag size="small" :type="row.planType === 'full' ? 'warning' : 'info'" effect="plain">
-                    {{ row.planTypeLabel }}
-                  </el-tag>
-                </el-tooltip>
-                <el-tag v-else size="small" type="success" effect="plain">
-                  {{ row.planTypeLabel }}
-                </el-tag>
+                  删除
+                </el-button>
               </template>
             </el-table-column>
-            <el-table-column :label="NET_SETTLE_ROI_LABEL" width="136" align="center">
+            <el-table-column label="综合成本" width="100" align="right">
               <template #header>
-                <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
+                <FieldHint :content="METRIC_HINTS.cost" label="综合成本" />
               </template>
-              <template #default="{ row }">{{ formatRoi(row.metrics?.roi) }}</template>
+              <template #default="{ row }">
+                <span class="num">¥{{ formatMoney(row.metrics?.cost) }}</span>
+              </template>
             </el-table-column>
-            <el-table-column label="1h 净成交金额" width="132" align="right">
+            <el-table-column label="整体成交金额" width="120" align="right">
               <template #header>
-                <FieldHint :content="METRIC_HINTS.settle1h" label="1h 净成交金额" />
+                <FieldHint :content="METRIC_HINTS.gmvGross" label="整体成交金额" />
+              </template>
+              <template #default="{ row }">
+                <span class="num">¥{{ formatMoney(row.metrics?.gmv) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="1h 净成交" width="112" align="right">
+              <template #header>
+                <FieldHint :content="METRIC_HINTS.settle1h" label="1h 净成交" />
               </template>
               <template #default="{ row }">
                 <span class="num">¥{{ formatMoney(row.metrics?.settleAmount) }}</span>
               </template>
             </el-table-column>
+            <el-table-column label="1h 退款率" width="98" align="center">
+              <template #header>
+                <FieldHint :content="METRIC_HINTS.refundRate" label="1h 退款率" />
+              </template>
+              <template #default="{ row }">{{ formatPercent(row.metrics?.refundRate) }}</template>
+            </el-table-column>
+            <el-table-column :label="NET_SETTLE_ROI_LABEL" width="130" align="center">
+              <template #header>
+                <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
+              </template>
+              <template #default="{ row }">{{ formatRoi(row.metrics?.roi) }}</template>
+            </el-table-column>
           </el-table>
         </section>
-
-        <aside class="panel product-control__plan-config">
-          <div class="panel__head">
-            <h2 class="panel__title">2. 计划调控</h2>
-          </div>
-          <div class="panel__body">
-            <slot name="config">
-              <p class="muted">点击商品自选计划的「编辑」，在此调整预算、出价、ROI目标或开关计划。</p>
-            </slot>
-          </div>
-        </aside>
       </div>
 
       <slot name="tasks" />
@@ -331,47 +359,145 @@
       />
     </el-dialog>
 
-    <el-dialog v-model="createPlanVisible" title="新建商品推广计划" width="560px">
-      <div v-loading="createPlanLoading">
-        <p class="pc-new-plan__summary">
-          已选 <b>{{ selectedProducts.length }}</b> 个商品投放
-          （单计划 1~30 个商品，预留批量选品）
-        </p>
-        <el-form label-width="96px" size="small">
-          <el-form-item label="计划名称">
-            <el-input v-model="createPlanForm.name" placeholder="选填，1~100 字符" />
-          </el-form-item>
-          <el-form-item label="抖音号">
-            <el-input v-model="createPlanForm.awemeId" placeholder="选填，有号商家必填" />
-          </el-form-item>
-          <el-form-item label="出价方式">
-            <el-radio-group v-model="createPlanForm.smartBidType">
-              <el-radio-button value="SMART_BID_CONSERVATIVE">放量投放</el-radio-button>
-              <el-radio-button value="SMART_BID_CUSTOM">控成本投放</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-          <el-form-item label="日预算">
-            <el-input-number
-              v-model="createPlanForm.budget"
-              :min="0"
-              :precision="2"
-              :step="100"
-              placeholder="选填，0 或留空为不限"
-            />
-          </el-form-item>
-          <el-form-item
-            v-if="createPlanForm.smartBidType === 'SMART_BID_CUSTOM'"
-            label="支付ROI目标"
-          >
+    <el-dialog v-model="createPlanVisible" title="新建商品推广计划" width="720px" top="4vh">
+      <div v-loading="createPlanLoading" class="pc-create">
+        <!-- 板块1：选择投放对象 -->
+        <section class="pc-create__section">
+          <h3 class="pc-create__title">1. 选择投放对象</h3>
+          <div class="pc-create__products">
+            <div
+              v-for="p in selectedProducts"
+              :key="p.productId"
+              class="pc-create__product"
+              :class="{ 'is-conflict': conflictProductIds.includes(String(p.productId)) }"
+            >
+              <el-image
+                v-if="p.imageUrl"
+                :src="p.imageUrl"
+                fit="cover"
+                class="pc-create__pimg"
+              />
+              <span v-else class="pc-create__pimg pc-create__pimg--empty" />
+              <div class="pc-create__pinfo">
+                <div class="pc-create__pname" :title="p.name">{{ p.name || '未命名商品' }}</div>
+                <div class="pc-create__psub mono">ID {{ p.productId }}</div>
+                <div v-if="conflictProductIds.includes(String(p.productId))" class="pc-create__conflict">
+                  该商品已存在计划内，无法选择投放
+                </div>
+              </div>
+              <el-button link type="danger" size="small" @click="removeSelectedProduct(p)">移除</el-button>
+            </div>
+            <el-button class="pc-create__add" size="small" type="primary" @click="openProductPicker">
+              + 添加商品（已选 {{ selectedProducts.length }}/30）
+            </el-button>
+          </div>
+          <div class="pc-create__row">
+            <span class="pc-create__label">抖音号 <b class="pc-create__req">*</b></span>
+            <el-select
+              v-model="createPlanForm.awemeId"
+              size="small"
+              filterable
+              placeholder="必选：本店铺抖音号或授权达人抖音号"
+              style="width: 320px"
+              :loading="awemeLoading"
+            >
+              <el-option-group
+                v-for="group in awemeGroups"
+                :key="group.label"
+                :label="group.label"
+              >
+                <el-option
+                  v-for="a in group.options"
+                  :key="a.awemeId"
+                  :label="`${a.name}（ID ${a.awemeId}）`"
+                  :value="a.awemeId"
+                />
+              </el-option-group>
+            </el-select>
+          </div>
+        </section>
+
+        <!-- 板块2：素材创意 -->
+        <section class="pc-create__section">
+          <h3 class="pc-create__title">2. 素材创意</h3>
+          <div class="pc-create__row">
+            <span class="pc-create__label">智能优选素材</span>
+            <el-tag size="small" type="danger" effect="plain">必选</el-tag>
+            <span class="muted">自动获取优化素材的主图、图文、商品卡</span>
+          </div>
+          <div class="pc-create__row">
+            <span class="pc-create__label">AIGC 动态创意</span>
+            <el-switch v-model="createPlanForm.aigcEnabled" :disabled="!canEnableAigc" />
+            <span class="muted">
+              {{ canEnableAigc ? '启用后系统自动生成素材' : '需先选完商品和抖音号后启用' }}
+            </span>
+          </div>
+        </section>
+
+        <!-- 板块3：营销目标与预算 -->
+        <section class="pc-create__section">
+          <h3 class="pc-create__title">3. 营销目标与预算</h3>
+          <div class="pc-create__row">
+            <span class="pc-create__label">支付ROI目标 <b class="pc-create__req">*</b></span>
             <el-input-number
               v-model="createPlanForm.roi2Goal"
               :min="0.01"
               :precision="2"
               :step="0.1"
-              placeholder="控成本投放必填"
+              placeholder="必填"
             />
-          </el-form-item>
-        </el-form>
+          </div>
+          <div class="pc-create__row">
+            <span class="pc-create__label">投放预算</span>
+            <el-input-number
+              v-model="createPlanForm.budget"
+              :min="0"
+              :precision="2"
+              :step="100"
+              placeholder="0 或留空为不限"
+            />
+          </div>
+          <div class="pc-create__row">
+            <span class="pc-create__label">投放时间</span>
+            <el-radio-group v-model="createPlanForm.scheduleType">
+              <el-radio-button value="SCHEDULE_FROM_NOW">从今日起长期投放</el-radio-button>
+              <el-radio-button value="SCHEDULE_START_END">设置起止日期</el-radio-button>
+            </el-radio-group>
+          </div>
+          <div v-if="createPlanForm.scheduleType === 'SCHEDULE_START_END'" class="pc-create__row">
+            <span class="pc-create__label">起止日期</span>
+            <el-date-picker
+              v-model="createPlanForm.dateRange"
+              type="daterange"
+              size="small"
+              start-placeholder="开始日期"
+              end-placeholder="结束日期"
+              value-format="YYYY-MM-DD"
+              style="width: 300px"
+            />
+          </div>
+        </section>
+
+        <!-- 板块4：增值权益 -->
+        <section class="pc-create__section">
+          <h3 class="pc-create__title">4. 增值权益</h3>
+          <div class="pc-create__row">
+            <span class="pc-create__label">智能优惠券</span>
+            <el-switch v-model="createPlanForm.qcpxEnabled" />
+            <span class="muted">已启用享平台额外补贴</span>
+          </div>
+        </section>
+
+        <!-- 板块5：计划名称 -->
+        <section class="pc-create__section">
+          <h3 class="pc-create__title">5. 计划名称</h3>
+          <el-input
+            v-model="createPlanForm.name"
+            placeholder="选填，1~100 字符"
+            maxlength="100"
+            show-word-limit
+          />
+        </section>
       </div>
       <template #footer>
         <el-button size="small" @click="createPlanVisible = false">取消</el-button>
@@ -385,12 +511,115 @@
         </el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="productPickerVisible" title="选择商品" width="920px" top="4vh">
+      <div class="pc-picker">
+        <div class="pc-picker__filters">
+          <el-input
+            v-model="pickerKeyword"
+            size="small"
+            clearable
+            placeholder="搜索商品名称 / 商品ID"
+            class="pc-picker__search"
+            @keyup.enter="pickerPage = 1; loadPickerProducts()"
+            @clear="pickerPage = 1; loadPickerProducts()"
+          />
+          <el-checkbox v-model="pickerAvailableOnly" size="small" @change="pickerPage = 1; loadPickerProducts()">只看可投商品</el-checkbox>
+          <el-checkbox v-model="pickerRunGoodOnly" size="small" @change="onRunGoodToggle">只看跑量优选商品</el-checkbox>
+          <el-select
+            v-model="pickerTag"
+            size="small"
+            clearable
+            placeholder="标签筛选"
+            style="width: 150px"
+            :disabled="pickerRunGoodOnly"
+            @change="pickerPage = 1; loadPickerProducts()"
+          >
+            <el-option v-for="t in PRODUCT_TAG_OPTIONS" :key="t" :label="t" :value="t" />
+          </el-select>
+        </div>
+        <el-table
+          v-loading="pickerLoading"
+          :data="pickerProducts"
+          row-key="productId"
+          size="small"
+          border
+          max-height="440"
+          @selection-change="onPickerSelectionChange"
+          @sort-change="onPickerSortChange"
+        >
+          <el-table-column type="selection" width="40" />
+          <el-table-column label="商品" min-width="260">
+            <template #default="{ row }">
+              <div class="pc-cell">
+                <el-image
+                  v-if="row.imageUrl"
+                  :src="row.imageUrl"
+                  fit="cover"
+                  class="pc-cell__img"
+                  lazy
+                />
+                <span v-else class="pc-cell__img pc-cell__img--empty" />
+                <div class="pc-cell__text">
+                  <div class="pc-cell__name" :title="row.name">{{ row.name || '未命名商品' }}</div>
+                  <div class="pc-cell__sub mono">ID {{ row.productId }}</div>
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="标签" min-width="180" align="center">
+            <template #default="{ row }">
+              <div v-if="String(row.tags || '').trim()" class="ptags">
+                <span
+                  v-for="tag in String(row.tags || '').split(',').filter(Boolean)"
+                  :key="tag"
+                  class="ptags__item"
+                  :class="{ 'ptags__item--promo': isPromoTag(tag) }"
+                >
+                  {{ tag }}
+                </span>
+              </div>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="类目" width="130" align="center" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.categoryName || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="sellNum" label="销量" width="90" align="center" sortable="custom">
+            <template #default="{ row }">{{ row.sellNum ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="stockNum" label="库存" width="90" align="center" sortable="custom">
+            <template #default="{ row }">{{ row.stockNum ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="saleTime" label="首次上架时间" width="165" align="center" sortable="custom">
+            <template #default="{ row }">{{ row.saleTime || '—' }}</template>
+          </el-table-column>
+        </el-table>
+        <div class="pc-picker__pager">
+          <el-pagination
+            v-model:current-page="pickerPage"
+            v-model:page-size="pickerPageSize"
+            :total="pickerTotal"
+            :page-sizes="[20, 50, 100]"
+            layout="total, sizes, prev, pager, next"
+            background
+            @current-change="loadPickerProducts"
+            @size-change="pickerPage = 1; loadPickerProducts()"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <span class="pc-picker__hint">已选 {{ pickerSelected.length }}/30</span>
+        <el-button size="small" @click="productPickerVisible = false">取消</el-button>
+        <el-button size="small" type="primary" @click="confirmPickProducts">确认</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import CatalogSummary from '@/components/catalog/CatalogSummary.vue'
 import ProductLibraryTable from '@/components/catalog/ProductLibraryTable.vue'
@@ -403,14 +632,15 @@ import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
 import { useCatalogLibrary } from '@/composables/useCatalogLibrary'
 import { useAccountStore } from '@/stores/account'
 import { createProductPlan, fetchProductLibrary } from '@/api/modules/ops'
-import { fetchProductPlans } from '@/api/modules/batch'
+import { deleteProductPlan, fetchAwemes, fetchExistingPlanProducts, fetchProductPlanProducts, fetchProductPlans } from '@/api/modules/batch'
 import {
   addDays,
   formatDate,
   resolvePresetRange,
   todayOf,
 } from '@/utils/dateRange'
-import { formatMoney, formatNumber, formatRoi, formatUtcDateTime } from '@/utils/format'
+import { formatMoney, formatNumber, formatPercent, formatRoi, formatUtcDateTime } from '@/utils/format'
+import { describeApiError } from '@/api/request'
 
 const emit = defineEmits(['edit-plan', 'oneclick-plan', 'boost-plan'])
 
@@ -528,6 +758,60 @@ const resetPlanFilters = () => {
   loadPlans()
 }
 
+// 计划下钻：展开时按需加载计划下商品明细（与商品视图同一行结构，可继续下钻视频）
+// 全店托管单计划可能上千个商品，展开区自带分页，避免一次渲染过多行
+const PLAN_PRODUCT_PAGE_SIZE = 20
+const planProductsCache = reactive({})
+
+const loadPlanProducts = async (planId, page = 1) => {
+  const key = String(planId)
+  const range = planRange.value
+  if (!range?.length) return
+  const current = planProductsCache[key]
+  planProductsCache[key] = {
+    loading: true,
+    products: current?.products || [],
+    total: current?.total || 0,
+    page,
+    loaded: true,
+  }
+  try {
+    const result = await fetchProductPlanProducts(key, {
+      advertiserId: accountStore.currentAccountId,
+      startDate: range[0],
+      endDate: range[1],
+      page,
+      pageSize: PLAN_PRODUCT_PAGE_SIZE,
+    })
+    planProductsCache[key] = {
+      loading: false,
+      products: result?.products || [],
+      total: result?.total || 0,
+      page,
+      loaded: true,
+    }
+  } catch (e) {
+    planProductsCache[key] = { loading: false, products: [], total: 0, page, loaded: true }
+    ElMessage.warning(`商品明细加载失败：${e?.message || '未知错误'}`)
+  }
+}
+
+const onPlanExpand = (row, expandedRows) => {
+  const opened = expandedRows.some((item) => String(item.planId) === String(row.planId))
+  if (!opened) return
+  const cache = planProductsCache[String(row.planId)]
+  if (cache?.loaded || cache?.loading) return
+  loadPlanProducts(row.planId, 1)
+}
+
+// 统计周期变了，已展开计划的商品明细必须按新周期重取，避免旧数字留在表里
+watch(planRange, () => {
+  Object.keys(planProductsCache).forEach((planId) => {
+    if (planProductsCache[planId]?.loaded) loadPlanProducts(planId, 1)
+    else delete planProductsCache[planId]
+  })
+})
+
 const reloadAll = () => {
   load()
   if (view.value === 'plan') loadPlans()
@@ -540,42 +824,214 @@ const selectedProducts = ref([])
 const createPlanForm = reactive({
   name: '',
   awemeId: '',
-  smartBidType: 'SMART_BID_CONSERVATIVE',
   roi2Goal: null,
   budget: null,
+  aigcEnabled: false,
+  qcpxEnabled: true,
+  scheduleType: 'SCHEDULE_FROM_NOW',
+  dateRange: [],
 })
 
-const onProductSelectionChange = (rows) => {
-  selectedProducts.value = rows
+// 授权抖音号列表（本店 + 达人），新建计划选择投放抖音号（必选）
+const awemeList = ref([])
+const awemeLoading = ref(false)
+const loadAwemes = async () => {
+  awemeLoading.value = true
+  try {
+    const result = await fetchAwemes({ advertiserId: accountStore.currentAccountId })
+    awemeList.value = result?.awemes || []
+  } catch (e) {
+    awemeList.value = []
+  } finally {
+    awemeLoading.value = false
+  }
 }
 
-const openCreatePlan = () => {
+const awemeGroups = computed(() => {
+  const selfGroup = []
+  const daRenGroup = []
+  for (const a of awemeList.value) {
+    const types = a.bindTypes || []
+    const isSelf = types.some((t) => /OFFICIAL|SELF|SHOP|STORE/i.test(t))
+    ;(isSelf ? selfGroup : daRenGroup).push(a)
+  }
+  return [
+    { label: '本店铺抖音号', options: selfGroup },
+    { label: '达人抖音号', options: daRenGroup },
+  ]
+})
+
+// AIGC 启用条件：商品确定都可投放 + 已选抖音号
+const canEnableAigc = computed(() => selectedProducts.value.length > 0 && !!createPlanForm.awemeId)
+
+// 已投商品计划的商品 ID，选本店抖音号后提示「该商品已存在计划内无法选择投放」
+const existingProductIds = ref([])
+const loadExistingPlanProducts = async () => {
+  try {
+    const result = await fetchExistingPlanProducts({ advertiserId: accountStore.currentAccountId })
+    existingProductIds.value = result?.productIds || []
+  } catch (e) {
+    existingProductIds.value = []
+  }
+}
+const conflictProductIds = computed(() => {
+  const ids = new Set(existingProductIds.value)
+  return selectedProducts.value
+    .filter((p) => ids.has(String(p.productId)))
+    .map((p) => String(p.productId))
+})
+
+watch(
+  () => createPlanForm.awemeId,
+  (val) => {
+    if (val) loadExistingPlanProducts()
+  },
+)
+
+const removeSelectedProduct = (p) => {
+  selectedProducts.value = selectedProducts.value.filter(
+    (item) => String(item.productId) !== String(p.productId),
+  )
   if (!selectedProducts.value.length) {
-    ElMessage.warning('请先在商品视图勾选要投放的商品')
+    createPlanVisible.value = false
+  }
+}
+
+// 选择商品弹窗：新建计划内点击「添加商品」打开，可选全部可投商品（含全店托管排除的可投商品）
+const productPickerVisible = ref(false)
+const pickerKeyword = ref('')
+const pickerAvailableOnly = ref(true)
+const pickerRunGoodOnly = ref(false)
+const pickerProducts = ref([])
+const pickerLoading = ref(false)
+const pickerTotal = ref(0)
+const pickerPage = ref(1)
+const pickerPageSize = ref(20)
+const pickerSelected = ref([])
+const pickerTag = ref('')
+const pickerSortBy = ref('')
+const pickerSortOrder = ref('desc')
+
+// 商品标签（千川 product_tag，与千川后台「添加商品」标签筛选一致）
+const PRODUCT_TAG_OPTIONS = [
+  '店铺新品',
+  '新潮新品',
+  '猜喜入选',
+  '破圈尖货',
+  '搜索趋势品',
+  '搜索热点品',
+  '双佣金',
+  '可享智能优惠券增发',
+]
+
+const openProductPicker = () => {
+  pickerPage.value = 1
+  pickerSelected.value = []
+  productPickerVisible.value = true
+  loadPickerProducts()
+}
+
+const loadPickerProducts = async () => {
+  pickerLoading.value = true
+  try {
+    const result = await fetchProductLibrary({
+      advertiserIds: accountStore.currentAccountId,
+      period: 'today',
+      keyword: pickerKeyword.value.trim(),
+      page: pickerPage.value,
+      pageSize: pickerPageSize.value,
+      includeExcluded: true,
+      availableOnly: pickerAvailableOnly.value,
+      runGoodOnly: pickerRunGoodOnly.value,
+      ...(pickerTag.value ? { tag: pickerTag.value } : {}),
+      ...(pickerSortBy.value ? { sortBy: pickerSortBy.value, sortOrder: pickerSortOrder.value } : {}),
+    })
+    pickerProducts.value = result?.items || []
+    pickerTotal.value = result?.total || 0
+  } catch (e) {
+    pickerProducts.value = []
+    pickerTotal.value = 0
+  } finally {
+    pickerLoading.value = false
+  }
+}
+
+const PICKER_SORT_MAP = { sellNum: 'sell_num', stockNum: 'stock_num', saleTime: 'sale_time' }
+const onPickerSortChange = ({ prop, order }) => {
+  pickerSortBy.value = order ? (PICKER_SORT_MAP[prop] || prop) : ''
+  pickerSortOrder.value = order === 'ascending' ? 'asc' : 'desc'
+  pickerPage.value = 1
+  loadPickerProducts()
+}
+
+// 「只看跑量优选商品」与「标签筛选」互斥：勾选跑量优选后清空并禁用标签筛选
+const onRunGoodToggle = () => {
+  if (pickerRunGoodOnly.value) pickerTag.value = ''
+  pickerPage.value = 1
+  loadPickerProducts()
+}
+
+const onPickerSelectionChange = (rows) => {
+  pickerSelected.value = rows
+}
+
+const confirmPickProducts = () => {
+  if (!pickerSelected.value.length) {
+    ElMessage.warning('请选择要投放的商品')
     return
   }
+  selectedProducts.value = pickerSelected.value
+  productPickerVisible.value = false
+}
+
+// 大促类标签（红字粉底），其余标签（蓝字蓝底）
+const PROMO_TAGS = ['优惠券', '增发', '大促', '双11', '双十二', '年终', '狂欢', '返现', '补贴']
+const isPromoTag = (tag) => PROMO_TAGS.some((kw) => (tag || '').includes(kw))
+
+const openCreatePlan = () => {
+  selectedProducts.value = []
   createPlanForm.name = ''
   createPlanForm.awemeId = ''
-  createPlanForm.smartBidType = 'SMART_BID_CONSERVATIVE'
   createPlanForm.roi2Goal = null
   createPlanForm.budget = null
+  createPlanForm.aigcEnabled = false
+  createPlanForm.qcpxEnabled = true
+  createPlanForm.scheduleType = 'SCHEDULE_FROM_NOW'
+  createPlanForm.dateRange = []
   createPlanVisible.value = true
+  loadAwemes()
 }
 
 const submitCreatePlan = async () => {
   if (!selectedProducts.value.length) return
-  if (createPlanForm.smartBidType === 'SMART_BID_CUSTOM' && !createPlanForm.roi2Goal) {
-    ElMessage.warning('控成本投放需填写 ROI 目标')
+  if (!createPlanForm.awemeId) {
+    ElMessage.warning('请选择投放抖音号（本店或达人）')
+    return
+  }
+  if (conflictProductIds.value.length) {
+    ElMessage.warning('部分商品已存在计划内，无法选择投放，请先移除')
+    return
+  }
+  if (createPlanForm.roi2Goal == null) {
+    ElMessage.warning('请填写 ROI 目标')
     return
   }
   createPlanLoading.value = true
   try {
-    const deliverySetting = { smart_bid_type: createPlanForm.smartBidType }
+    const deliverySetting = {
+      smart_bid_type: 'SMART_BID_CUSTOM',
+      roi2_goal: Number(createPlanForm.roi2Goal),
+      qcpx_mode: createPlanForm.qcpxEnabled ? 'QCPX_MODE_ON' : 'QCPX_MODE_OFF',
+    }
     if (createPlanForm.budget != null) {
       deliverySetting.budget = Number(createPlanForm.budget)
     }
-    if (createPlanForm.smartBidType === 'SMART_BID_CUSTOM' && createPlanForm.roi2Goal != null) {
-      deliverySetting.roi2_goal = Number(createPlanForm.roi2Goal)
+    if (createPlanForm.scheduleType === 'SCHEDULE_START_END' && createPlanForm.dateRange?.length === 2) {
+      deliverySetting.video_schedule_type = 'SCHEDULE_START_END'
+      deliverySetting.start_time = createPlanForm.dateRange[0]
+      deliverySetting.end_time = createPlanForm.dateRange[1]
+    } else {
+      deliverySetting.video_schedule_type = 'SCHEDULE_FROM_NOW'
     }
     const result = await createProductPlan(
       {
@@ -603,6 +1059,30 @@ const logPlan = ref(null)
 const openLog = (row) => {
   logPlan.value = row
   logVisible.value = true
+}
+
+// 删除计划：调千川 uni_promotion/ad/status/update（opt_status=DELETE），仅推商品计划支持
+const handleDeletePlan = async (row) => {
+  if (!row?.controllable) return
+  try {
+    await ElMessageBox.confirm(
+      `将删除计划「${row.name || row.planId}」（ID ${row.planId}）。\n删除后不可恢复，确认继续？`,
+      '删除计划确认',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteProductPlan({
+      advertiserId: accountStore.currentAccountId,
+      planId: row.planId,
+    })
+    ElMessage.success('计划已删除')
+    loadPlans(true)
+  } catch (error) {
+    ElMessage.error(`删除失败：${describeApiError(error)}`)
+  }
 }
 
 watch(
@@ -739,17 +1219,13 @@ defineExpose({ reloadPlans: loadPlans })
 
 .product-control__plan-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin-bottom: 14px;
 }
 
 .product-control__plan-table {
   min-width: 0;
-}
-
-.product-control__plan-config {
-  align-self: start;
 }
 
 .product-control__pager {
@@ -797,6 +1273,217 @@ defineExpose({ reloadPlans: loadPlans })
   white-space: nowrap;
 }
 
+.pc-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pc-cell__img {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--qc-bg-soft);
+}
+
+.pc-cell__img--empty {
+  display: inline-block;
+  background: var(--qc-inset);
+  border: 1px solid var(--qc-line);
+}
+
+.pc-cell__text {
+  min-width: 0;
+}
+
+.pc-cell__name {
+  font-size: 12px;
+  color: var(--qc-ink-1);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-cell__sub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--qc-ink-3);
+}
+
+.pc-plan-products {
+  padding: 8px 12px;
+  background: var(--qc-inset);
+}
+
+.pc-plan-products__empty {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.pc-plan-products__pager {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 8px;
+}
+
+.pc-create {
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.pc-create__section {
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-card);
+}
+
+.pc-create__title {
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qc-ink);
+}
+
+.pc-create__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.pc-create__label {
+  flex: none;
+  min-width: 120px;
+  color: var(--qc-ink-2);
+}
+
+.pc-create__req {
+  color: var(--qc-danger, #f56c6c);
+}
+
+.pc-create__products {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.pc-create__product {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-inset);
+}
+
+.pc-create__product.is-conflict {
+  border-color: var(--qc-danger, #f56c6c);
+  background: #fef0f0;
+}
+
+.pc-create__conflict {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--qc-danger, #f56c6c);
+}
+
+.pc-create__pimg {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 4px;
+  object-fit: cover;
+  background: var(--qc-bg-soft);
+}
+
+.pc-create__pimg--empty {
+  display: inline-block;
+  border: 1px solid var(--qc-line);
+}
+
+.pc-create__pinfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.pc-create__pname {
+  font-size: 12px;
+  color: var(--qc-ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-create__psub {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--qc-ink-3);
+}
+
+.pc-create__add {
+  width: 100%;
+}
+
+.pc-picker__filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  background: var(--qc-card);
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius);
+}
+
+.pc-picker__search {
+  width: 240px;
+}
+
+.pc-picker__pager {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 0 0;
+}
+
+.pc-picker__hint {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--qc-ink-2);
+}
+
+.ptags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: center;
+}
+
+.ptags__item {
+  padding: 1px 8px;
+  font-size: 11px;
+  line-height: 18px;
+  color: #409eff;
+  background: #ecf5ff;
+  border: 1px solid #d9ecff;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.ptags__item--promo {
+  color: #f56c6c;
+  background: #fef0f0;
+  border: 1px solid #fbc4c4;
+}
+
 .pc-agc {
   display: flex;
   align-items: center;
@@ -821,9 +1508,4 @@ defineExpose({ reloadPlans: loadPlans })
   color: var(--qc-ink-1);
 }
 
-@media (max-width: 1440px) {
-  .product-control__plan-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 </style>

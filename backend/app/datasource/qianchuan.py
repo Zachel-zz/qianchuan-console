@@ -47,6 +47,8 @@ CONTROL_TASK_DURATION_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_
 CONTROL_TASK_STATUS_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_task/status/update/"
 # 新建商品全域推广计划（VIDEO_PROM_GOODS）：uni_aweme/ad/create，product_ids 一次 1~30 个商品
 PRODUCT_PLAN_CREATE_PATH = "/open_api/v1.0/qianchuan/uni_aweme/ad/create/"
+# 千川账户下授权抖音号列表（本店 + 达人），新建计划选择投放抖音号
+AWEME_AUTHORIZED_PATH = "/open_api/v1.0/qianchuan/aweme/authorized/get/"
 # 一键控量：创建 / 暂停。只读查询接口（smart_control/list|get|detail）实测全部 404，
 # 所以控量状态只能本地记账。
 SMART_CONTROL_CREATE_PATH = (
@@ -60,6 +62,8 @@ SMART_BOOST_EXTERNAL_ACTION = "AD_CONVERT_TYPE_LIVE_SUCCESSORDER_PAY"
 # 直播全域计划本体：日预算 / ROI 目标
 PLAN_BUDGET_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/budget/update/"
 PLAN_ROI2_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/roi2_goal/update/"
+# 更改乘方&全域投放计划状态（opt_status=DELETE 仅推商品计划支持）
+PLAN_STATUS_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/status/update/"
 CONTROL_SCENES = ("MATERIAL_ADD_BUDGET", "SMART_BOOST")
 CONTROL_SCENE_LABELS = {"MATERIAL_ADD_BUDGET": "素材追投", "SMART_BOOST": "一键起量"}
 # 官方枚举：只有 PROCESSING 表示调控中，其余都是已结束/已关停
@@ -758,6 +762,42 @@ class QianchuanSource(MetricsSource):
             }
         return {"status": SourceStatus.OK, "data": {"plans": plans}}
 
+    # ---------- 授权抖音号 ----------
+    def fetch_aweme_authorized(self, advertiser_id: str) -> dict:
+        """拉千川账户下授权抖音号（本店 + 达人），新建计划选择投放抖音号用。"""
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
+        items: list[dict] = []
+        for page in range(1, 6):
+            result = self._get_api(
+                AWEME_AUTHORIZED_PATH,
+                {"advertiser_id": advertiser_id, "page": page, "page_size": 50},
+                ttl=300,
+            )
+            if result["status"] != SourceStatus.OK:
+                if items:
+                    break
+                return result
+            awemes = result.get("data", {}).get("aweme_id_list") or []
+            items.extend(a for a in awemes if isinstance(a, dict))
+            if len(awemes) < 50:
+                break
+        if not items:
+            return {"status": SourceStatus.EMPTY, "code": 0, "message": "无授权抖音号"}
+        awemes = [
+            {
+                "awemeId": str(a.get("aweme_id") or ""),
+                "name": str(a.get("aweme_name") or ""),
+                "avatar": str(a.get("aweme_avatar") or ""),
+                "showId": str(a.get("aweme_show_id") or ""),
+                "status": str(a.get("aweme_status") or ""),
+                "bindTypes": [str(b) for b in (a.get("bind_type") or [])],
+            }
+            for a in items
+            if a.get("aweme_id")
+        ]
+        return {"status": SourceStatus.OK, "data": {"awemes": awemes}}
+
     # ---------- 直播计划 ----------
     def fetch_live_plans(self, advertiser_id: str, stat_date: date | None = None) -> dict:
         """拉取账户下全部直播全域计划（LIVE_PROM_GOODS + OVERALL_PROJECT + 今日窗口）。"""
@@ -1312,6 +1352,21 @@ class QianchuanSource(MetricsSource):
             },
         )
         return _plan_update_result(result, "ROI 目标")
+
+    def delete_product_plan(self, advertiser_id: str, ad_ids: list[str]) -> dict:
+        """删除推商品计划：uni_promotion/ad/status/update，opt_status=DELETE。
+
+        官方说明 opt_status=DELETE 当且仅当 ad_ids 为推商品计划时支持；一次最多 10 个。
+        """
+        result = self._post_api(
+            PLAN_STATUS_UPDATE_PATH,
+            {
+                "advertiser_id": int(advertiser_id),
+                "ad_ids": [int(item) for item in ad_ids],
+                "opt_status": "DELETE",
+            },
+        )
+        return _plan_update_result(result, "计划删除")
 
     def _post_api(self, path: str, payload: dict) -> dict:
         """POST 千川写接口：返回 code=0 或逐条错误信息，不抛异常。"""

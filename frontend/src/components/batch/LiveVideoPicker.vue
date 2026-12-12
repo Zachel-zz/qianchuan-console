@@ -40,66 +40,73 @@
     </div>
 
     <div class="lv-picker__notice">
-      与「直播视频素材」面板同一份全量可追投库：自提素材、全域在投、审核通过（审核未通过已排除）
+      <template v-if="scope === 'product'">
+        仅展示该商品自选计划内、自提（CUSTOM）、全域在投且审核未拒绝的挂车短视频
+      </template>
+      <template v-else>
+        与「直播视频素材」面板同一份全量可追投库：自提素材、全域在投、审核通过（审核未通过已排除）
+      </template>
     </div>
 
     <div v-loading="loading">
       <div class="lv-picker__total">共{{ total }}个视频</div>
-      <el-table :data="rows" size="small" row-key="materialId" max-height="420">
-        <el-table-column width="46">
-          <template #default="{ row }">
-            <el-checkbox :model-value="isPicked(row)" @change="togglePick(row)" />
-          </template>
-        </el-table-column>
-        <el-table-column label="素材" min-width="240">
-          <template #default="{ row }">
-            <div class="lv-row">
-              <MaterialCover
-                v-if="!row.coverUrl"
-                :advertiser-id="advertiserId"
-                :material-id="row.materialId"
-                :size="38"
-                :radius="5"
-              />
-              <img v-else :src="row.coverUrl" class="lv-row__cover" alt="" />
-              <div class="lv-row__text">
-                <div class="lv-row__title">{{ row.title || '未命名素材' }}</div>
-                <div class="lv-row__id">{{ row.materialId }}</div>
+      <div class="lv-picker__scroll">
+        <el-table :data="rows" size="small" row-key="materialId" max-height="420">
+          <el-table-column width="46">
+            <template #default="{ row }">
+              <el-checkbox :model-value="isPicked(row)" @change="togglePick(row)" />
+            </template>
+          </el-table-column>
+          <el-table-column label="视频" min-width="360">
+            <template #default="{ row }">
+              <div class="lv-row">
+                <MaterialCover
+                  v-if="!row.coverUrl"
+                  :advertiser-id="advertiserId"
+                  :material-id="row.materialId"
+                  :size="38"
+                  :radius="5"
+                />
+                <img v-else :src="row.coverUrl" class="lv-row__cover" alt="" />
+                <div class="lv-row__text">
+                  <div class="lv-row__title">{{ row.title || '未命名素材' }}</div>
+                  <div class="lv-row__id">{{ row.materialId }}</div>
+                </div>
               </div>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="素材追投" width="92">
-          <template #default="{ row }">
-            <span class="lv-state" :class="`lv-state--${stateOf(row).tone}`">
-              {{ stateOf(row).label }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="消耗" width="96" align="right">
-          <template #default="{ row }">
-            <span class="num">¥{{ moneyOf(row).cost }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="1h 净成交" width="104" align="right">
-          <template #default="{ row }">
-            <span class="num">¥{{ moneyOf(row).settle }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="净 ROI" width="84" align="right">
-          <template #default="{ row }">
-            <span class="num">{{ moneyOf(row).roi }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="标签" width="140" align="center">
-          <template #default="{ row }">
-            <span v-if="row.tags?.length" class="lv-tags">
-              <span v-for="tag in row.tags" :key="tag.id" class="lv-tag">{{ tag.name }}</span>
-            </span>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-      </el-table>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="scope !== 'product'" label="素材追投" width="92">
+            <template #default="{ row }">
+              <span class="lv-state" :class="`lv-state--${stateOf(row).tone}`">
+                {{ stateOf(row).label }}
+              </span>
+            </template>
+          </el-table-column>
+          <el-table-column label="综合成本(元)" width="120" align="right">
+            <template #default="{ row }">
+              <span class="num">¥{{ moneyOf(row).cost }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="1小时净成交" width="130" align="right">
+            <template #default="{ row }">
+              <span class="num">¥{{ moneyOf(row).settle }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="净ROI" width="90" align="right">
+            <template #default="{ row }">
+              <span class="num">{{ moneyOf(row).roi }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="标签" min-width="200" align="center">
+            <template #default="{ row }">
+              <span v-if="tagsOf(row).length" class="lv-tags">
+                <span v-for="tag in tagsOf(row)" :key="tag.id" class="lv-tag">{{ tag.name }}</span>
+              </span>
+              <span v-else class="muted">—</span>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
 
       <div class="lv-picker__footer">
         <span class="muted">已选 {{ picked.length }} / {{ max }}</span>
@@ -125,7 +132,7 @@
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { fetchControlTasks, fetchLiveLibrary, fetchMaterialTags } from '@/api/modules/batch'
+import { fetchControlTasks, fetchLiveLibrary, fetchMaterialTags, fetchProductBoostCandidates } from '@/api/modules/batch'
 import { fetchMaterialRank } from '@/api/modules/ops'
 import MaterialCover from '@/components/common/MaterialCover.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
@@ -142,6 +149,8 @@ const props = defineProps({
   // 当前已选素材，打开时回显并参与勾选
   selected: { type: Array, default: () => [] },
   max: { type: Number, default: 20 },
+  // 'live'=直播全量可追投库；'product'=商品自选计划的挂车短视频
+  scope: { type: String, default: 'live' },
 })
 const emit = defineEmits(['update:modelValue', 'confirm'])
 
@@ -203,7 +212,7 @@ const loadMetrics = async () => {
       endDate: metricPeriod.value === 'custom' ? customRange.value[1] : '',
       sort: 'cost',
       limit: 2000,
-      sources: 'live_video,live_screen',
+      sources: props.scope === 'product' ? 'product' : 'live_video,live_screen',
     })
     const map = {}
     for (const item of data?.rows || []) map[String(item.materialId)] = item
@@ -223,7 +232,7 @@ const loadTaskStates = async () => {
       {
         advertiserId: props.advertiserId,
         planId: props.planId,
-        marketingGoal: 'LIVE_PROM_GOODS',
+        marketingGoal: props.scope === 'product' ? 'VIDEO_PROM_GOODS' : 'LIVE_PROM_GOODS',
       },
       { silent: true },
     )
@@ -275,19 +284,62 @@ const moneyOf = (row) => {
   }
 }
 
+const productAllRows = ref([])
+
+// 标签取本地素材标签：候选行无 tags，用指标行附带的 tagList 补齐
+const tagsOf = (row) => {
+  if (row?.tagList?.length) return row.tagList
+  const metric = metrics.value[String(row?.materialId)] || {}
+  return metric.tagList || []
+}
+
+// 商品挂车短视频：候选一次性返回，按关键词 + 标签在前端过滤并分页
+const applyProductFilter = () => {
+  const kw = keyword.value.trim().toLowerCase()
+  const tid = tagId.value
+  let list = productAllRows.value
+  if (kw) {
+    list = list.filter(
+      (r) => r.materialId.toLowerCase().includes(kw) || (r.title || '').toLowerCase().includes(kw),
+    )
+  }
+  if (tid) {
+    list = list.filter((r) => tagsOf(r).some((t) => String(t.id) === String(tid)))
+  }
+  total.value = list.length
+  const start = (page.value - 1) * PAGE_SIZE
+  rows.value = list.slice(start, start + PAGE_SIZE)
+}
+
 const loadRows = async () => {
   loading.value = true
   try {
-    const data = await fetchLiveLibrary({
-      advertiserId: props.advertiserId,
-      keyword: keyword.value.trim(),
-      tagId: tagId.value || '',
-      page: page.value,
-      pageSize: PAGE_SIZE,
-    })
-    rows.value = data.items || []
-    total.value = data.total || 0
-    if (data.domainError) ElMessage.warning(`素材域校验失败：${data.domainError}`)
+    if (props.scope === 'product') {
+      // 商品自选计划的挂车短视频：候选一次性返回，前端分页
+      const data = await fetchProductBoostCandidates({
+        advertiserId: props.advertiserId,
+        planId: props.planId,
+      })
+      productAllRows.value = (data.items || []).map((item) => ({
+        materialId: String(item.materialId),
+        title: item.title || '',
+        coverUrl: item.coverUrl || '',
+        tagList: item.tags || [],
+      }))
+      applyProductFilter()
+      if (data.error) ElMessage.warning(data.error)
+    } else {
+      const data = await fetchLiveLibrary({
+        advertiserId: props.advertiserId,
+        keyword: keyword.value.trim(),
+        tagId: tagId.value || '',
+        page: page.value,
+        pageSize: PAGE_SIZE,
+      })
+      rows.value = data.items || []
+      total.value = data.total || 0
+      if (data.domainError) ElMessage.warning(`素材域校验失败：${data.domainError}`)
+    }
   } catch (error) {
     rows.value = []
     total.value = 0
@@ -308,18 +360,30 @@ const loadTagOptions = async () => {
 
 const search = () => {
   page.value = 1
+  if (props.scope === 'product') {
+    applyProductFilter()
+    return
+  }
   loadRows()
 }
 
 // 维度切换只重算指标列，候选素材与追投状态不变；custom 起止与口径同时变化只请求一次
-watch([metricPeriod, customRange], () => {
-  if (props.modelValue) loadMetrics()
+watch([metricPeriod, customRange], async () => {
+  if (!props.modelValue) return
+  await loadMetrics()
+  if (props.scope === 'product') applyProductFilter()
 })
 const onOpen = async () => {
   picked.value = (props.selected || []).map((item) => ({ ...item }))
   page.value = 1
   if (!tagOptions.value.length) await loadTagOptions()
-  await Promise.all([loadRows(), loadMetrics(), loadTaskStates()])
+  if (props.scope === 'product') {
+    // 先加载指标（含标签）再拉候选，确保标签筛选可用
+    await loadMetrics()
+    await loadRows()
+  } else {
+    await Promise.all([loadRows(), loadMetrics(), loadTaskStates()])
+  }
 }
 
 const confirm = () => {
@@ -331,16 +395,34 @@ const confirm = () => {
 <style scoped>
 .lv-picker__filters {
   display: flex;
-  gap: 10px;
+  align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
 }
 
-/* 搜索框与标签筛选同一行、等宽 */
+/* 日期、搜索、标签三者等宽等高（32px，对齐 el-input / el-select 默认尺寸） */
+.lv-picker__filters :deep(.date-scope),
 .lv-picker__search,
 .lv-picker__tag {
   flex: 1 1 0;
   width: auto;
   min-width: 0;
+}
+
+.lv-picker__filters :deep(.date-scope) {
+  display: flex;
+}
+
+.lv-picker__filters :deep(.date-scope__trigger) {
+  width: 100%;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.lv-picker__filters :deep(.date-scope__icon) {
+  font-size: 14px;
 }
 
 .lv-picker__notice {
@@ -355,6 +437,22 @@ const confirm = () => {
   font-size: 12px;
   color: var(--qc-ink-2);
   border-radius: 6px 6px 0 0;
+}
+
+.lv-picker__scroll {
+  overflow-x: scroll;
+  padding-bottom: 4px;
+}
+/* 强制表格宽度超出容器，出现底部左右滑动滑块（对齐千川添加视频） */
+.lv-picker__scroll :deep(.el-table) {
+  min-width: 1000px;
+}
+.lv-picker__scroll::-webkit-scrollbar {
+  height: 8px;
+}
+.lv-picker__scroll::-webkit-scrollbar-thumb {
+  background: #c0c4cc;
+  border-radius: 4px;
 }
 
 .lv-row {

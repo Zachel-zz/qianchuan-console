@@ -150,6 +150,68 @@ def product_plans(
     return payload
 
 
+@router.get("/product-plans/{plan_id}/products")
+def product_plan_products(
+    plan_id: str,
+    advertiserId: str = Query(..., description="千川投放账户 ID"),
+    startDate: date = Query(..., description="计划指标起始日期"),
+    endDate: date = Query(..., description="计划指标结束日期"),
+    page: int = Query(1, ge=1, description="页码"),
+    pageSize: int = Query(50, ge=1, le=200, description="每页条数"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """计划下钻：计划 → 商品（与商品视图同一行结构）→ 挂车短视频。"""
+    _assert_scope(db, user, advertiserId)
+    return product_control_service.build_plan_products(
+        db, advertiserId, plan_id, startDate, endDate, page=page, page_size=pageSize
+    )
+
+
+@router.post("/product-plans/delete")
+def delete_product_plan(
+    payload: dict,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """删除推商品计划：调千川 uni_promotion/ad/status/update（opt_status=DELETE）。"""
+    advertiser_id = str(payload.get("advertiserId") or "")
+    plan_id = str(payload.get("planId") or "")
+    if not advertiser_id or not plan_id:
+        raise HTTPException(status_code=400, detail="缺少账户或计划 ID")
+    _assert_scope(db, user, advertiser_id)
+    try:
+        return product_control_service.delete_product_plan(db, advertiser_id, plan_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/awemes")
+def awemes(
+    advertiserId: str = Query(..., description="千川投放账户 ID"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """千川账户下授权抖音号列表（本店 + 达人），新建商品计划选择投放抖音号。"""
+    _assert_scope(db, user, advertiserId)
+    source = get_metrics_source(db)
+    result = source.fetch_aweme_authorized(advertiserId)
+    if result.get("status") == SourceStatus.OK:
+        return result.get("data") or {"awemes": []}
+    return {"awemes": [], "error": result.get("message") or "授权抖音号拉取失败"}
+
+
+@router.get("/existing-plan-products")
+def existing_plan_products(
+    advertiserId: str = Query(..., description="千川投放账户 ID"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """已投商品计划的商品 ID，新建计划选本店抖音号时提示「已存在计划内」。"""
+    _assert_scope(db, user, advertiserId)
+    return product_control_service.existing_plan_product_ids(db, advertiserId)
+
+
 @router.get("/live-plan")
 def live_plan(
     advertiserId: str = Query(..., description="千川投放账户 ID"),

@@ -55,6 +55,8 @@ class DimProduct(Base):
     sources: Mapped[str] = mapped_column(String(96), default="")
     stock_num: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sell_num: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 首次上架时间：product/available/get 的 sale_time（"YYYY-MM-DD HH:mm:ss"）
+    sale_time: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # 商品标签/推荐理由：uni_promotion/product/get 的 recommend_reasons，
     # 如「跑量优选」「搜索趋势品」「猜喜入池」「店铺新品」等，逗号分隔
     tags: Mapped[str] = mapped_column(String(256), default="")
@@ -215,6 +217,8 @@ class FactPlanProductDaily(Base):
     roi: Mapped[float] = mapped_column(Float, default=0)
     pay_roi: Mapped[float] = mapped_column(Float, default=0)
     source: Mapped[str] = mapped_column(String(32), default="ad_product_get")
+    # 是否已排除（is_del=true 表示商品被移出全店托管在投列表）
+    is_del: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow, nullable=False

@@ -291,7 +291,7 @@ def _validate(db: Session, payload) -> tuple[Advertiser, list[str], dict, str]:
 
     raw_duration = float(payload.duration or 0)
     duration = 0.0
-    needs_duration = mode == "scale" and control_type in ("live_boost", "product_boost")
+    needs_duration = mode == "scale" and control_type in ("live_boost", "product_boost", "product_oneclick")
     # 控成本/控ROI 为长期投放，平台不接受 duration，直接不下发
     if mode == "scale" and (needs_duration or raw_duration > 0):
         if abs(raw_duration * 2 - round(raw_duration * 2)) > 1e-6:
@@ -318,11 +318,10 @@ def _validate(db: Session, payload) -> tuple[Advertiser, list[str], dict, str]:
         if target < 0.01 or target > 100:
             return account, [], {}, "目标净成交ROI需在 0.01 ~ 100 之间"
 
-    # 一键起量：官方 create 接口要求「起量探索目标」，实测仅接受以下两个值
+    # 一键起量：千川后台只填预算+时长，探索目标由接口默认（直播间成交），不再要求用户选择
     external_action = (payload.externalAction or "").strip()
     if control_type == "product_oneclick":
-        if external_action not in EXTERNAL_ACTIONS:
-            return account, [], {}, "一键起量请选择起量探索目标（直播间成交/直播间人气）"
+        external_action = "AD_CONVERT_TYPE_LIVE_SUCCESSORDER_PAY"
     elif control_type == "live_boost" and mode in ("cost", "roi"):
         # 实测：控成本素材追投 external_action 必填，且 create 只接受直播间成交
         external_action = "AD_CONVERT_TYPE_LIVE_SUCCESSORDER_PAY"

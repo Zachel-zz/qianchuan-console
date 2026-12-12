@@ -1099,11 +1099,15 @@ def build_product_library(
     end_date: date | None,
     keyword: str = "",
     sort_by: str = "cost",
+    sort_order: str = "desc",
     only_with_data: bool = False,
     plan_type: str = "all",
     has_cost: str = "all",
     available_only: bool = False,
     run_good_only: bool = False,
+    include_excluded: bool = False,
+    tag: str = "",
+    plan_id: str = "",
     page: int = 1,
     page_size: int = 50,
 ) -> dict:
@@ -1170,9 +1174,11 @@ def build_product_library(
         .distinct()
     ).all()
     relation_plan_names: dict[str, str] = {}
-    for plan_id, plan_name in relation_plan_rows:
-        if plan_id and plan_name and not relation_plan_names.get(str(plan_id)):
-            relation_plan_names[str(plan_id)] = str(plan_name)
+    for relation_plan_id, relation_plan_name in relation_plan_rows:
+        if relation_plan_id and relation_plan_name and not relation_plan_names.get(
+            str(relation_plan_id)
+        ):
+            relation_plan_names[str(relation_plan_id)] = str(relation_plan_name)
     product_to_materials, material_to_products = _product_material_map(db, advertiser_ids)
 
     # 商品维度聚合：只把推商品计划（直接成交）的素材数据计入商品
@@ -1219,11 +1225,11 @@ def build_product_library(
         )
     ).all()
     material_plan_map: dict[tuple[str, str], set[str]] = {}
-    for advertiser_id, material_id, plan_id, product_ids in rel_plans:
-        if not plan_id or not (product_ids or "").strip():
+    for advertiser_id, material_id, rel_plan_material_id, product_ids in rel_plans:
+        if not rel_plan_material_id or not (product_ids or "").strip():
             continue
         material_plan_map.setdefault((str(advertiser_id), str(material_id)), set()).add(
-            str(plan_id)
+            str(rel_plan_material_id)
         )
     for (advertiser_id, product_id), bucket in product_buckets.items():
         plan_ids = set()
@@ -1231,10 +1237,99 @@ def build_product_library(
             plan_ids.update(material_plan_map.get((advertiser_id, material_id)) or set())
         plans_by_product[(advertiser_id, product_id)] = plan_ids
 
+    # 计划下钻：只看该计划下的商品，且指标按「本计划」口径重算。
+    # 商品视图是跨计划汇总；计划展开必须回到该计划的消耗/成交，否则收起行数字
+    # 会和计划行对不上（同一个商品可能同时跑多个计划）。
+    plan_buckets: dict[tuple[str, str], dict] = {}
+    plan_name_hint = ""
+    plan_source_hint = ""
+    if plan_id:
+        fact_rows = db.execute(
+            select(
+                FactPlanProductDaily.advertiser_id,
+                FactPlanProductDaily.product_id,
+                FactPlanProductDaily.plan_name,
+                FactPlanProductDaily.source,
+                FactPlanProductDaily.cost,
+                FactPlanProductDaily.gmv,
+                FactPlanProductDaily.order_count,
+                FactPlanProductDaily.settle_amount,
+                FactPlanProductDaily.settle_order_count,
+                FactPlanProductDaily.refund_amount,
+                FactPlanProductDaily.refund_order_count,
+            ).where(
+                FactPlanProductDaily.advertiser_id.in_(advertiser_ids),
+                FactPlanProductDaily.plan_id == str(plan_id),
+                FactPlanProductDaily.stat_date >= begin,
+                FactPlanProductDaily.stat_date <= finish,
+            )
+        ).all()
+        for fact in fact_rows:
+            key = (str(fact[0]), str(fact[1]))
+            if fact[2] and not plan_name_hint:
+                plan_name_hint = str(fact[2])
+            if fact[3] and not plan_source_hint:
+                plan_source_hint = str(fact[3])
+            _add_metrics(
+                plan_buckets.setdefault(key, empty_metrics()),
+                {
+                    "cost": fact[4],
+                    "gmv": fact[5],
+                    "order_count": fact[6],
+                    "settle_amount": fact[7],
+                    "settle_order_count": fact[8],
+                    "refund_amount": fact[9],
+                    "refund_order_count": fact[10],
+                },
+            )
     catalog_rows = db.scalars(
         select(DimProduct).where(DimProduct.advertiser_id.in_(advertiser_ids))
     ).all()
+    def _plan_bundle(key: tuple[str, str]) -> dict:
+        """计划范围内的商品指标：整体=本计划该商品，视频=本计划挂车素材，其余=差额。"""
+        overall_raw = plan_buckets.get(key) or empty_metrics()
+        video_raw = empty_metrics()
+        # 素材沿用商品视图口径（该商品已归属的挂车短视频）；全店托管由系统生成创意，
+        # 只能靠商品归属回捞，不能按计划关系表筛。
+        materials = set((product_buckets.get(key) or {}).get("materials") or set())
+        for material_id in materials:
+            metric = metrics.get((key[0], material_id)) or {}
+            _add_metrics(video_raw, metric.get("product") or empty_metrics())
+        video_capped = False
+        capped = {}
+        for field in METRIC_FIELDS:
+            value = float(video_raw.get(field) or 0)
+            ceiling = float(overall_raw.get(field) or 0)
+            if value > ceiling + 0.005:
+                video_capped = True
+            capped[field] = min(value, ceiling)
+        return {
+            "metrics": _finalize_metrics(overall_raw),
+            "videoMetrics": _finalize_metrics(capped),
+            "nonVideoMetrics": _residual_metrics(overall_raw, capped),
+            "planOverallAvailable": True,
+            "videoCapped": video_capped,
+            "basis": "plan_product",
+            "planIds": [str(plan_id)],
+            "plans": [
+                {
+                    "planId": str(plan_id),
+                    "planName": plan_name_hint
+                    or relation_plan_names.get(str(plan_id), ""),
+                    "source": plan_source_hint or "ad_product_get",
+                    "label": PLAN_SOURCE_LABELS.get(
+                        plan_source_hint or "ad_product_get", "来源未标注"
+                    ),
+                }
+            ],
+            "materialCount": len(materials),
+            "sharedMaterialCount": 0,
+            "materialKeys": sorted(materials),
+        }
+
     def _metric_bundle(key: tuple[str, str]) -> dict:
+        if plan_id:
+            return _plan_bundle(key)
         bucket = product_buckets.get(key)
         raw_video = (bucket or {}).get("bucket") or empty_metrics()
         overall_raw = plan_metrics.get(key)
@@ -1304,16 +1399,18 @@ def build_product_library(
             owner_ids = self_owned or list(all_ids)
         plan_ids = set(owner_ids)
         plans = []
-        for plan_id in sorted(plan_ids):
-            info = meta_map.get(plan_id) or {}
+        for owner_plan in sorted(plan_ids):
+            info = meta_map.get(owner_plan) or {}
             source = str(info.get("source") or "")
             # 只在关系表出现、没有计划商品快照的计划，必然是自选商品计划
             if not source:
                 source = "bridge_plan_material"
             plans.append(
                 {
-                    "planId": plan_id,
-                    "planName": str(info.get("planName") or relation_plan_names.get(plan_id) or ""),
+                    "planId": owner_plan,
+                    "planName": str(
+                        info.get("planName") or relation_plan_names.get(owner_plan) or ""
+                    ),
                     "source": source,
                     "label": PLAN_SOURCE_LABELS.get(source, "来源未标注"),
                 }
@@ -1351,6 +1448,7 @@ def build_product_library(
                 "categoryName": product.category_name or "",
                 "stockNum": product.stock_num,
                 "sellNum": product.sell_num,
+                "saleTime": product.sale_time or "",
                 "sources": product.sources or "",
                 "tags": product.tags or "",
                 "firstSeenAt": product.first_seen_at.isoformat() if product.first_seen_at else None,
@@ -1385,6 +1483,7 @@ def build_product_library(
                 "categoryName": "",
                 "stockNum": None,
                 "sellNum": None,
+                "saleTime": "",
                 "sources": "",
                 "tags": "",
                 "firstSeenAt": None,
@@ -1393,29 +1492,124 @@ def build_product_library(
             }
         )
 
+    # 当前在投商品集合：用最新快照日期的 is_del=false，商品列表不随所选日期变化。
+    # 商品视图固定展示「当前在投」的商品（自选在投 + 全店托管在投），已排除的不展示；
+    # 所选日期只影响指标（消耗/成交），不影响商品列表。
+    latest_date = db.scalar(
+        select(func.max(FactPlanProductDaily.stat_date)).where(
+            FactPlanProductDaily.advertiser_id.in_(advertiser_ids)
+        )
+    )
+    in_delivery_ids = set()
+    in_delivery_source: dict[str, set[str]] = {}
+    in_delivery_adv: dict[str, str] = {}
+    if latest_date:
+        src_rows = db.execute(
+            select(
+                FactPlanProductDaily.advertiser_id,
+                FactPlanProductDaily.product_id,
+                FactPlanProductDaily.source,
+            ).where(
+                FactPlanProductDaily.advertiser_id.in_(advertiser_ids),
+                FactPlanProductDaily.stat_date == latest_date,
+                FactPlanProductDaily.is_del.is_(False),
+            )
+        ).all()
+        for adv, pid, src in src_rows:
+            key = str(pid)
+            in_delivery_ids.add(key)
+            in_delivery_adv.setdefault(key, str(adv))
+            in_delivery_source.setdefault(key, set()).add(str(src))
+    # 补齐「在投但未落商品维度表」的商品：fact 快照 is_del=false（在投）但尚未 upsert 到
+    # dim_products 的商品（例如无 product_tag 的托管商品），也要在商品视图展示，
+    # 对齐千川后台「在投 296 = 自选 30 + 托管 266」口径，不漏掉零投放数据的在投商品。
+    if latest_date and not include_excluded and not plan_id:
+        dim_by_pid: dict[str, DimProduct] = {}
+        for p in catalog_rows:
+            dim_by_pid.setdefault(str(p.product_id), p)
+        existing_pids = {row["productId"] for row in rows}
+        for pid in sorted(in_delivery_ids - existing_pids):
+            dim = dim_by_pid.get(pid)
+            adv_id = (
+                str(dim.advertiser_id)
+                if dim
+                else in_delivery_adv.get(pid)
+                or (advertiser_ids[0] if advertiser_ids else "")
+            )
+            adv_meta = advertisers.get(adv_id) or {}
+            rows.append(
+                {
+                    "key": f"{adv_id}-{pid}",
+                    "advertiserId": adv_id,
+                    "advertiserName": adv_meta.get("advertiserName") or "",
+                    "shopId": (dim.shop_id if dim else "") or adv_meta.get("shopId") or "",
+                    "shopName": dim.shop_name if dim else "",
+                    "productId": pid,
+                    "name": dim.name if dim else "",
+                    "imageUrl": dim.image_url if dim else "",
+                    "categoryName": dim.category_name if dim else "",
+                    "stockNum": dim.stock_num if dim else None,
+                    "sellNum": dim.sell_num if dim else None,
+                    "saleTime": dim.sale_time if dim else "",
+                    "sources": dim.sources if dim else "",
+                    "tags": dim.tags if dim else "",
+                    "firstSeenAt": dim.first_seen_at.isoformat() if dim and dim.first_seen_at else None,
+                    "lastSeenAt": dim.last_seen_at.isoformat() if dim and dim.last_seen_at else None,
+                    **_metric_bundle((adv_id, pid)),
+                }
+            )
+    # 新建计划「选择商品」：include_excluded=true 时跳过「在投」过滤，展示全部可投商品
+    # （含全店托管系统排除但可投的商品），商品视图默认只在投。
+    # 计划下钻：只看所选区间内该计划出现过的商品（含已移出在投的历史商品），
+    # 不再套在投过滤，否则计划明细会和计划行对不上。
+    if plan_id:
+        rows = [
+            row
+            for row in rows
+            if (row["advertiserId"], row["productId"]) in plan_buckets
+        ]
+    elif not include_excluded:
+        rows = [row for row in rows if row["productId"] in in_delivery_ids]
     rows = [row for row in rows if _contains_product(row, keyword)]
     if only_with_data:
         rows = [row for row in rows if row["metrics"]["cost"] > 0 or row["metrics"]["gmv"] > 0]
     if plan_type in ("self", "full"):
-        rows = [row for row in rows if _match_plan_type(row, plan_type)]
+        rows = [
+            row
+            for row in rows
+            if plan_type == "self"
+            and "ad_product_get" in (in_delivery_source.get(row["productId"]) or set())
+            or plan_type == "full"
+            and "promshop_product_get" in (in_delivery_source.get(row["productId"]) or set())
+        ]
     if has_cost == "has_cost":
         rows = [row for row in rows if (row["metrics"]["cost"] or 0) > 0]
     elif has_cost == "no_cost":
         rows = [row for row in rows if not (row["metrics"]["cost"] or 0) > 0]
     # 可投商品 = 出现在 product/available/get 可售列表内（sources 含 available）；
-    # 跑量优选 = 千川 recommend_reasons 命中「跑量优选」标签
+    # 跑量优选 = 千川 product_tag 命中「破圈尖货/跑量优选」标签
     if available_only:
         rows = [row for row in rows if "available" in (row.get("sources") or "")]
     if run_good_only:
-        rows = [row for row in rows if "跑量优选" in (row.get("tags") or "")]
+        rows = [
+            row for row in rows
+            if "跑量优选" in (row.get("tags") or "") or "破圈尖货" in (row.get("tags") or "")
+        ]
+    # 标签筛选（选择商品弹窗按商品标签精确筛选）
+    if tag:
+        rows = [row for row in rows if tag in (row.get("tags") or "")]
 
     sort_key = {
         "cost": lambda row: row["metrics"]["cost"],
         "gmv": lambda row: row["metrics"]["gmv"],
         "settle": lambda row: row["metrics"]["settleAmount"],
         "roi": lambda row: row["metrics"]["roi"] or -1,
+        "sell_num": lambda row: row.get("sellNum") or 0,
+        "stock_num": lambda row: row.get("stockNum") or 0,
+        "sale_time": lambda row: row.get("saleTime") or "",
     }.get(sort_by, lambda row: row["metrics"]["cost"])
-    rows.sort(key=lambda row: (sort_key(row), row["metrics"]["cost"]), reverse=True)
+    reverse = sort_order != "asc"
+    rows.sort(key=lambda row: (sort_key(row), row["metrics"]["cost"]), reverse=reverse)
 
     total = len(rows)
     size = max(1, min(int(page_size or 50), MAX_PAGE_SIZE))

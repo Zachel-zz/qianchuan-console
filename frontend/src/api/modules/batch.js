@@ -27,6 +27,16 @@ export const fetchControlTasks = (params, config = {}) =>
 export const fetchLivePlan = (params) => request.get('/batch/live-plan', { params })
 // 商品计划视图：计划本体 + 本地 1h 指标 + 自选/托管来源
 export const fetchProductPlans = (params) => request.get('/batch/product-plans', { params })
+// 计划下钻：计划 → 商品（含指标）→ 挂车短视频
+export const fetchProductPlanProducts = (planId, params) =>
+  request.get(`/batch/product-plans/${planId}/products`, { params })
+// 删除商品计划：千川 uni_promotion/ad/status/update（opt_status=DELETE），仅推商品计划支持
+export const deleteProductPlan = (data) => request.post('/batch/product-plans/delete', data)
+// 千川账户下授权抖音号列表（本店 + 达人）
+export const fetchAwemes = (params) => request.get('/batch/awemes', { params })
+// 已投商品计划的商品 ID（新建计划选本店抖音号时提示冲突）
+export const fetchExistingPlanProducts = (params) =>
+  request.get('/batch/existing-plan-products', { params })
 // 商品素材追投候选：仅自选计划 + CUSTOM + DELIVERY_OK + 非 REJECT
 export const fetchProductBoostCandidates = (params) =>
   request.get('/batch/product-boost/candidates', { params })

@@ -359,7 +359,6 @@
       :initial-target-type="boostInitialTargetType"
       :initial-materials="boostInitialMaterials"
       :quick-product="quickProductBoost"
-      :plan-materials="boostPlanMaterials"
       @executed="handleBoostExecuted"
     />
 
@@ -501,7 +500,6 @@ const boardsVersion = ref(0)
 const boostInitialTargetType = ref('video')
 const boostInitialMaterials = ref([])
 const quickProductBoost = ref(false)
-const boostPlanMaterials = ref([])
 // 账户级指标行：与经营分析账户列表同源（/dashboard/overview，直播视图 · 今天）
 const accountOverview = ref(null)
 const accountOverviewLoading = ref(false)
@@ -615,7 +613,6 @@ const openBoost = (controlType, options = {}) => {
   boostInitialTargetType.value = options.targetType || 'video'
   boostInitialMaterials.value = options.materials || []
   quickProductBoost.value = Boolean(options.quickProduct)
-  boostPlanMaterials.value = options.planMaterials || []
   if (controlType === 'live_boost') {
     boostPlanId.value = livePlanId.value
     boostPlanName.value = livePlan.value?.plan?.name || currentAccount.value?.deliveryPlanName || ''
@@ -939,15 +936,13 @@ const handleProductPlanEdit = (row) => {
 
 const handleProductOneclick = (row) => {
   selectProductPlan({ ...row, roi: row.roiGoal })
-  openBoost('product_oneclick')
+  // 与素材追投共用「新建调控任务」弹窗：工具卡片可互相切换
+  openBoost('product_oneclick', { quickProduct: true })
 }
 
 const handleProductBoost = (row) => {
   selectProductPlan({ ...row, roi: row.roiGoal })
-  openBoost('product_boost', {
-    quickProduct: true,
-    planMaterials: row.materials || [],
-  })
+  openBoost('product_boost', { quickProduct: true })
 }
 
 const handleProductPlansLoaded = (data) => {

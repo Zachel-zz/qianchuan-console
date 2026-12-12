@@ -585,12 +585,25 @@ def _upsert_dim_product(
                 setattr(existing, field, int(value))
             except (TypeError, ValueError):
                 pass
-    # 商品标签/推荐理由：跑量优选、搜索趋势品、猜喜入池、店铺新品等，
-    # 千川返回字段为 recommend_reasons（列表），兼容 tags/labels 字符串
+    # available/get 用 inventory 表示库存（uni_promotion/product/get 用 stock_num）
+    inv = product.get("inventory")
+    if inv is not None:
+        try:
+            existing.stock_num = int(inv)
+        except (TypeError, ValueError):
+            pass
+    # 首次上架时间（available/get 的 sale_time）
+    sale_time = product.get("sale_time") or product.get("saleTime")
+    if sale_time:
+        existing.sale_time = str(sale_time)[:32]
+    # 商品标签（product_tag：破圈尖货/猜喜入选/店铺新品/搜索趋势品等），
+    # promshop 接口返回在 product_info.product_tag，兼容顶层 tags/labels/recommend_reasons
+    product_info = product.get("product_info") or {}
     reasons = (
-        product.get("recommend_reasons")
-        or product.get("tags")
+        product.get("tags")
+        or product.get("recommend_reasons")
         or product.get("labels")
+        or product_info.get("product_tag")
     )
     tag_text = ""
     if isinstance(reasons, (list, tuple)):
@@ -697,22 +710,46 @@ def sync_products(db, advertiser_ids: list[str] | None = None) -> dict:
         )
         if available_err:
             errors.append(f"店铺可售商品: {available_err}")
+        available_ids: set[str] = set()
         for item in available:
             pid = str(item.get("id") or "")
             if not pid:
                 continue
+            available_ids.add(pid)
             if pid in seen:
-                for key in ("name", "img", "category_name", "sell_num"):
+                for key in ("name", "img", "category_name", "sell_num", "inventory", "sale_time"):
                     if not seen[pid].get(key) and item.get(key):
                         seen[pid][key] = item[key]
+                # 该商品同时在可售列表（可投），额外记录 available 来源，避免丢失可投标记
+                seen[pid].setdefault("_extra_sources", []).append("available")
             else:
                 seen[pid] = {**item, "product_id": pid, "_source": "available"}
 
-        def _apply(product_map=seen, account_id=adv, sid=shop_id, sname=shop_name, ts=now):
+        def _apply(product_map=seen, account_id=adv, sid=shop_id, sname=shop_name, ts=now, avail_ids=available_ids):
             for product in product_map.values():
                 _upsert_dim_product(
                     db, account_id, sid, sname, product, product["_source"], ts
                 )
+                for extra in product.get("_extra_sources", []):
+                    _upsert_dim_product(
+                        db, account_id, sid, sname,
+                        {"product_id": product["product_id"], "id": product["product_id"]},
+                        extra, ts,
+                    )
+            # 重建可投标记：available 精确反映当前 product/available/get 结果，
+            # 清除已下架商品残留的 available 来源（对齐千川后台「可投商品」数量）。
+            if avail_ids:
+                stale = db.scalars(
+                    select(DimProduct).where(
+                        DimProduct.advertiser_id == account_id,
+                        DimProduct.sources.like("%available%"),
+                    )
+                ).all()
+                for p in stale:
+                    if p.product_id not in avail_ids:
+                        p.sources = ",".join(
+                            s for s in (p.sources or "").split(",") if s and s != "available"
+                        )
 
         ok = run_write(db, _apply, label=f"商品库落库 {adv}")
         count = len(seen) if ok else 0
@@ -1211,9 +1248,13 @@ def sync_plan_product_daily(
                 )
                 if not product_id:
                     continue
-                daily[(plan_id, product_id)] = _product_stats_bucket(
-                    item.get("stats_info") or {}
-                )
+                daily[(plan_id, product_id)] = {
+                    "stats": _product_stats_bucket(item.get("stats_info") or {}),
+                    "is_del": bool(item.get("is_del")),
+                    "tags": [str(t) for t in (product_info.get("product_tag") or [])],
+                    "name": str(product_info.get("product_name") or ""),
+                    "image": str(product_info.get("product_image") or ""),
+                }
 
         now = utcnow()
 
@@ -1233,7 +1274,7 @@ def sync_plan_product_daily(
                         FactPlanProductDaily.stat_date == day,
                     )
                 )
-            for (plan_id, product_id), bucket in daily_map.items():
+            for (plan_id, product_id), data in daily_map.items():
                 row = db.scalars(
                     select(FactPlanProductDaily).where(
                         FactPlanProductDaily.advertiser_id == account_id,
@@ -1251,10 +1292,24 @@ def sync_plan_product_daily(
                         created_at=ts,
                     )
                     db.add(row)
-                for field, value in bucket.items():
+                for field, value in data["stats"].items():
                     setattr(row, field, value)
+                row.is_del = bool(data.get("is_del"))
                 row.source = sources.get(plan_id, "ad_product_get")
                 row.plan_name = str(names.get(plan_id) or "")[:200]
+                # 商品维度库回填：无论有无标签都写入（含「在投但无 product_tag」的商品）。
+                # 之前只在有标签时 upsert，导致零投放数据、无标签的在投商品不落 dim_products，
+                # 商品视图因此漏掉它们（千川后台 296 = 自选 30 + 托管 266 口径下的 8 个）。
+                _upsert_dim_product(
+                    db, account_id, "", "",
+                    {
+                        "product_id": product_id,
+                        "name": data.get("name") or "",
+                        "img": data.get("image") or "",
+                        "tags": data.get("tags") or [],
+                    },
+                    sources.get(plan_id, "ad_product_get"), ts,
+                )
 
         ok = run_write(db, _apply, label=f"计划商品整体指标落库 {adv} {stat_date}")
         row_count = len(daily) if ok else 0

@@ -210,35 +210,58 @@
           </div>
         </template>
 
-        <!-- 商品素材追投：新建调控任务（只有放量，不出现控本/ROI 目标） -->
+        <!-- 商品调控任务：对齐千川「新建调控任务」——工具卡片可切换、预算默认空、任务名带工具+时间 -->
         <template v-else-if="isQuickProduct">
-          <div class="qi-tip">
-            从当前计划已挂车视频中选择素材，创建独立的放量追投任务；预算不占主计划日预算。
+          <div class="qt-tools">
+            <div class="qt-tools__title">调控工具</div>
+            <div class="qt-tools__grid">
+              <button
+                v-for="tool in QUICK_TOOLS"
+                :key="tool.key"
+                type="button"
+                class="qt-tool"
+                :class="{
+                  'is-active': productTool === tool.key,
+                  'is-disabled': tool.disabled,
+                }"
+                :disabled="tool.disabled"
+                @click="selectQuickTool(tool.key)"
+              >
+                <span class="qt-tool__head">
+                  <el-icon class="qt-tool__icon"><component :is="tool.icon" /></el-icon>
+                  <span class="qt-tool__name">{{ tool.title }}</span>
+                </span>
+                <span class="qt-tool__desc">{{ tool.desc }}</span>
+                <el-popover
+                  v-if="!tool.disabled"
+                  placement="bottom-start"
+                  :width="300"
+                  trigger="hover"
+                  :content="tool.principle"
+                >
+                  <template #reference>
+                    <span class="qt-tool__link" @click.stop>查看{{ tool.short }}原理</span>
+                  </template>
+                </el-popover>
+                <span v-else class="qt-tool__link is-disabled">查看{{ tool.short }}原理</span>
+              </button>
+            </div>
           </div>
 
-          <el-form label-position="top" class="qi-form">
-            <el-form-item label="调控工具">
-              <el-radio-group v-model="productTool">
-                <el-radio-button value="oneclick" disabled>一键起量</el-radio-button>
-                <el-radio-button value="material">素材追投</el-radio-button>
-                <el-radio-button value="search" disabled>搜索抢首屏</el-radio-button>
-              </el-radio-group>
-              <div class="qi-hint">
-                本次只创建素材追投；一键起量请在计划行单独操作，搜索抢首屏暂无千川开放接口。
-              </div>
-            </el-form-item>
-
-            <el-form-item class="qi-materials">
+          <el-form label-position="top" class="qi-form qt-form">
+            <el-form-item v-if="productTool === 'material'" class="qi-materials">
               <template #label>
-                <div class="qi-materials__head">
-                  <span>追投视频</span>
-                  <span class="qi-materials__count">已添加 {{ quickMaterials.length }}/{{ MAX_MATERIALS }}</span>
-                </div>
+                <span class="qt-label">追投素材</span>
               </template>
               <div class="qi-materials__bar">
-                <el-button size="small" :disabled="quickMaterials.length >= MAX_MATERIALS" @click="openProductPicker">
+                <el-button
+                  size="small"
+                  :disabled="quickMaterials.length >= MAX_MATERIALS"
+                  @click="productPickerVisible = true"
+                >
                   + 添加视频
                 </el-button>
+                <span class="qi-materials__count">已添加：{{ quickMaterials.length }}/{{ MAX_MATERIALS }}</span>
               </div>
               <div v-if="quickMaterials.length" class="qi-cards">
                 <div v-for="item in quickMaterials" :key="item.materialId" class="qi-card">
@@ -263,43 +286,59 @@
                   </el-button>
                 </div>
               </div>
-              <div v-else class="qi-materials__empty">暂无视频，点击上方按钮添加视频</div>
+              <div v-else class="qt-empty">
+                <el-icon class="qt-empty__icon"><VideoCamera /></el-icon>
+                <span>暂无视频，点击上方按钮添加视频</span>
+              </div>
             </el-form-item>
 
-            <el-form-item label="调控预算">
-              <div class="qi-inline">
+            <el-form-item label="调控预算(元)">
+              <div class="qt-field">
                 <el-input-number
                   v-model="budget"
                   :min="100"
                   :max="1000000"
                   :step="100"
                   :precision="2"
-                  controls-position="right"
-                  placeholder="100 元起"
+                  :controls="false"
+                  placeholder="请输入"
+                  class="qt-field__input"
                 />
-                <span class="qi-unit">元</span>
+                <span class="qt-field__unit">元</span>
               </div>
-              <div class="qi-hint">追投预算独立于主计划，不占主计划日预算；平台允许 100 元起。</div>
+              <div class="qi-hint">
+                调控预算为额外追加的独立预算，调控预算越高ROI下降风险越大，且不支持成本保障，请合理设置
+              </div>
             </el-form-item>
 
             <el-form-item label="调控时长">
-              <div class="qi-inline">
+              <div class="qt-field qt-field--stepper">
+                <button type="button" class="qt-step" @click="stepDuration(-0.5)">−</button>
                 <el-input-number
                   v-model="duration"
                   :min="0.5"
                   :max="24"
                   :step="0.5"
                   :precision="1"
-                  controls-position="right"
+                  :controls="false"
                   placeholder="请输入"
+                  class="qt-field__input"
                 />
-                <span class="qi-unit">小时</span>
+                <button type="button" class="qt-step" @click="stepDuration(0.5)">+</button>
+                <span class="qt-field__unit">小时</span>
               </div>
-              <div class="qi-hint">平台限制 0.5~24 小时，步进 0.5 小时。</div>
+              <div class="qi-hint">可设范围0.5-24小时。注意：有起量需求时，建议提前10分钟创建任务</div>
             </el-form-item>
 
             <el-form-item label="任务名称">
-              <el-input v-model="taskName" maxlength="50" show-word-limit />
+              <el-input
+                v-model="taskName"
+                maxlength="50"
+                show-word-limit
+                placeholder="请输入任务名称"
+                class="qt-field qt-field--name"
+                @input="taskNameTouched = true"
+              />
             </el-form-item>
           </el-form>
 
@@ -317,66 +356,15 @@
             </el-button>
           </div>
 
-          <el-dialog
+          <LiveVideoPicker
             v-model="productPickerVisible"
-            title="添加视频"
-            width="760px"
-            append-to-body
-          >
-            <div class="muted boost__hint">
-              仅展示该商品自选计划内、自提（CUSTOM）、全域在投且审核未拒绝的视频。
-            </div>
-            <el-alert
-              v-if="productCandidatesError"
-              type="warning"
-              :closable="false"
-              show-icon
-              :title="productCandidatesError"
-              class="boost__notice"
-            />
-            <el-table
-              v-loading="productCandidatesLoading"
-              :data="productCandidates"
-              size="small"
-              row-key="materialId"
-              max-height="420"
-              empty-text="没有可追投的视频"
-            >
-              <el-table-column width="48">
-                <template #default="{ row }">
-                  <el-checkbox
-                    :model-value="isProductPicked(row)"
-                    @change="toggleProductPick(row)"
-                  />
-                </template>
-              </el-table-column>
-              <el-table-column label="素材" min-width="300">
-                <template #default="{ row }">
-                  <div class="qi-card">
-                    <MaterialCover
-                      v-if="!row.coverUrl"
-                      :advertiser-id="account?.advertiserId"
-                      :material-id="row.materialId"
-                      :size="32"
-                      :radius="4"
-                    />
-                    <img v-else :src="row.coverUrl" class="qi-card__cover" alt="" />
-                    <div class="qi-card__text">
-                      <div class="qi-card__title">{{ row.title || '未命名素材' }}</div>
-                      <div class="qi-card__id">素材ID: {{ row.materialId }}</div>
-                    </div>
-                  </div>
-                </template>
-              </el-table-column>
-            </el-table>
-            <template #footer>
-              <span class="muted" style="margin-right: 12px">
-                已选 {{ productPickedIds.length }} / {{ MAX_MATERIALS }}
-              </span>
-              <el-button @click="productPickerVisible = false">取消</el-button>
-              <el-button type="primary" @click="confirmProductPick">确定</el-button>
-            </template>
-          </el-dialog>
+            scope="product"
+            :advertiser-id="account?.advertiserId"
+            :plan-id="planId"
+            :selected="quickMaterials"
+            :max="MAX_MATERIALS"
+            @confirm="applyPicked"
+          />
         </template>
 
         <!-- 商品侧：沿用原有素材表 / 计划级调控 -->
@@ -490,15 +478,8 @@
                 />
                 <div class="muted boost__hint boost__hint--block">平台限制 0.5~24 小时，步进 0.5 小时</div>
               </el-form-item>
-              <el-form-item v-if="isOneClick" label="起量探索目标">
-                <el-select v-model="externalAction" style="width: 200px">
-                  <el-option
-                    v-for="item in EXTERNAL_ACTIONS"
-                    :key="item.value"
-                    :label="item.label"
-                    :value="item.value"
-                  />
-                </el-select>
+              <el-form-item v-if="isOneClick" label="任务名称">
+                <el-input v-model="taskName" maxlength="50" show-word-limit />
               </el-form-item>
             </el-form>
           </div>
@@ -666,8 +647,9 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Lightning, Search, VideoCamera } from '@element-plus/icons-vue'
 
-import { executeBoost, fetchBoostRequest, fetchProductBoostCandidates, previewBoost } from '@/api/modules/batch'
+import { executeBoost, fetchBoostRequest, previewBoost } from '@/api/modules/batch'
 import { describeApiError } from '@/api/request'
 import { fetchMaterialRank, fetchSystemMeta } from '@/api/modules/ops'
 import MaterialCover from '@/components/common/MaterialCover.vue'
@@ -690,6 +672,37 @@ const CONTROL_TITLE = {
   product_search_first: '商品 · 搜索抢首屏',
 }
 
+// 千川「新建调控任务」三种工具；搜索抢首屏无开放平台写接口，卡片置灰不可选
+const QUICK_TOOLS = [
+  {
+    key: 'oneclick',
+    title: '一键起量',
+    short: '起量',
+    icon: Lightning,
+    desc: '对指定计划额外付出预算追加投放，系统将在指定时长及预算内，额外探索流量。',
+    principle:
+      '在计划原有预算之外追加一笔独立预算，由系统把预算集中投给更容易起量的时段与人群，加速跑量；不修改主计划预算与出价。',
+  },
+  {
+    key: 'material',
+    title: '素材追投',
+    short: '素材追投',
+    icon: VideoCamera,
+    desc: '对指定素材额外付出预算追加投放（支持多素材同时追投），系统将在指定时长及预算内，额外探索流量。',
+    principle:
+      '只对选中的挂车短视频追加独立预算，不改主计划的预算与出价，适合给已验证的爆量素材延长生命周期、放大成交。',
+  },
+  {
+    key: 'search',
+    title: '搜索抢首屏',
+    short: '抢首屏',
+    icon: Search,
+    desc: '开启抢首屏工具后，系统将为你探索更多搜索首屏曝光，获取更多优质流量。',
+    principle: '需在千川后台开启「搜索抢首屏」工具；开放平台暂未提供对应写接口，本系统暂不可用。',
+    disabled: true,
+  },
+]
+
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   account: { type: Object, default: null },
@@ -704,8 +717,6 @@ const props = defineProps({
   initialMaterials: { type: Array, default: () => [] },
   // 商品素材追投：新建任务弹窗，只有放量，不出现控本/ROI 目标
   quickProduct: { type: Boolean, default: false },
-  // 第③批临时候选：计划下已挂车视频；第④批换成计划域候选接口
-  planMaterials: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:modelValue', 'executed'])
 
@@ -818,13 +829,14 @@ const tableRef = ref(null)
 // 快速激活素材：已添加素材 + 任务名
 const quickMaterials = ref([])
 const taskName = ref('')
-// 商品素材追投：工具固定为素材追投，候选先取计划下已挂车视频
+// 商品调控任务：工具可在弹窗内切换（一键起量 / 素材追投），初始值来自点击的按钮
 const productTool = ref('material')
+const quickControlType = computed(() =>
+  productTool.value === 'oneclick' ? 'product_oneclick' : 'product_boost',
+)
+// 用户手动改过任务名后，切换工具不再覆盖
+const taskNameTouched = ref(false)
 const productPickerVisible = ref(false)
-const productPickedIds = ref([])
-const productCandidates = ref([])
-const productCandidatesLoading = ref(false)
-const productCandidatesError = ref('')
 
 // 添加视频选择器
 const pickerVisible = ref(false)
@@ -839,9 +851,13 @@ let elapsedTimer = null
 const isLiveBoost = computed(() => props.controlType === 'live_boost')
 const isProductBoost = computed(() => props.controlType === 'product_boost')
 const isOneClick = computed(() => props.controlType === 'product_oneclick')
-const isQuickProduct = computed(() => isProductBoost.value && props.quickProduct)
-const needsMaterial = computed(() => isProductBoost.value)
-const showDuration = computed(() => !isLiveBoost.value && isProductBoost.value)
+const isQuickProduct = computed(
+  () => props.quickProduct && (isProductBoost.value || isOneClick.value),
+)
+const needsMaterial = computed(() =>
+  isQuickProduct.value ? quickControlType.value === 'product_boost' : isProductBoost.value,
+)
+const showDuration = computed(() => !isLiveBoost.value && (isProductBoost.value || isOneClick.value))
 const paramsUnconfirmed = computed(
   () => ['product_oneclick', 'product_search_first'].includes(props.controlType),
 )
@@ -854,7 +870,9 @@ const executeLabel = computed(() => {
       : '确认执行（计划级调控）'
   return preview.value?.realExecute ? `${base} · 真实下单` : base
 })
-const dialogTitle = computed(() => CONTROL_TITLE[props.controlType] || '调控任务')
+const dialogTitle = computed(() =>
+  isQuickProduct.value ? '新建调控任务' : CONTROL_TITLE[props.controlType] || '调控任务',
+)
 const noticeText = computed(() =>
   [
     isLiveBoost.value ? '单次最多 20 个视频素材，或 1 个直播间画面' : '单次最多 20 个视频素材',
@@ -870,9 +888,11 @@ const executorLabel = computed(() =>
   realExecute.value ? '真实执行器（调用千川 control_task/create）' : '模拟执行器（不调用千川写接口）',
 )
 const productSubmitReason = computed(() => {
-  if (!quickMaterials.value.length) return '请先添加至少 1 个视频'
-  if (quickMaterials.value.length > MAX_MATERIALS) {
-    return `单次最多 ${MAX_MATERIALS} 个视频，请减少选择`
+  if (needsMaterial.value) {
+    if (!quickMaterials.value.length) return '请先添加至少 1 个视频'
+    if (quickMaterials.value.length > MAX_MATERIALS) {
+      return `单次最多 ${MAX_MATERIALS} 个视频，请减少选择`
+    }
   }
   if (budget.value === null || budget.value === undefined || budget.value === '') {
     return '请填写调控预算'
@@ -934,10 +954,29 @@ const handleSelection = (rows) => {
 }
 
 const pad2 = (value) => String(value).padStart(2, '0')
-// 平台默认任务名：20261121_素材追投_15:07:48
-const defaultTaskName = () => {
+// 千川默认任务名：20261212_一键起量_23:21:16（点击的按钮 + 点击时间）
+const defaultTaskName = (toolLabel = '素材追投') => {
   const now = new Date()
-  return `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_素材追投_${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
+  return `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${toolLabel}_${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
+}
+
+const QUICK_TOOL_LABELS = { oneclick: '一键起量', material: '素材追投' }
+const quickToolLabel = (key) => QUICK_TOOL_LABELS[key] || '素材追投'
+
+// 切换工具：任务名按「新工具 + 切换时间」重算，用户手改过则不覆盖
+const selectQuickTool = (key) => {
+  if (key === productTool.value) return
+  const tool = QUICK_TOOLS.find((item) => item.key === key)
+  if (!tool || tool.disabled) return
+  productTool.value = key
+  if (!taskNameTouched.value) taskName.value = defaultTaskName(quickToolLabel(key))
+}
+
+// 时长步进：千川用 − / 输入框 / + 三段式，空值点 + 直接落到 0.5
+const stepDuration = (delta) => {
+  const current = Number(duration.value) || 0
+  const next = Math.min(24, Math.max(0.5, Math.round((current + delta) * 2) / 2))
+  duration.value = next
 }
 
 const newRequestId = () => {
@@ -1015,21 +1054,18 @@ const handleOpen = async () => {
     duration.value = null
     taskName.value = defaultTaskName()
   } else if (isQuickProduct.value) {
-    // 商品素材追投：预算/时长必须手填，避免默认值掩盖漏填
+    // 商品调控任务：预算/时长必须手填，任务名按「点击的按钮 + 点击时间」生成
     budget.value = null
     duration.value = null
-    taskName.value = defaultTaskName()
-    productTool.value = 'material'
+    productTool.value = isOneClick.value ? 'oneclick' : 'material'
+    taskNameTouched.value = false
+    taskName.value = defaultTaskName(quickToolLabel(productTool.value))
     productPickerVisible.value = false
-    productPickedIds.value = []
-    productCandidates.value = []
-    productCandidatesError.value = ''
   } else {
     budget.value = 1000
     duration.value = null
   }
   loadMeta()
-  if (isQuickProduct.value) await loadProductCandidates()
   if (isLiveBoost.value && targetType.value === 'video') applyInitialMaterials()
   if (!isLiveBoost.value && needsMaterial.value && !isQuickProduct.value) await loadMaterials()
 }
@@ -1048,70 +1084,6 @@ const applyInitialMaterials = () => {
 
 const removeQuick = (item) => {
   quickMaterials.value = quickMaterials.value.filter((row) => row.materialId !== item.materialId)
-}
-
-const isProductPicked = (row) => productPickedIds.value.includes(String(row.materialId))
-
-const toggleProductPick = (row) => {
-  const materialId = String(row.materialId)
-  const picked = productPickedIds.value
-  if (picked.includes(materialId)) {
-    productPickedIds.value = picked.filter((item) => item !== materialId)
-    return
-  }
-  if (picked.length >= MAX_MATERIALS) {
-    ElMessage.warning(`单次最多 ${MAX_MATERIALS} 个视频`)
-    return
-  }
-  productPickedIds.value = [...picked, materialId]
-}
-
-const openProductPicker = async () => {
-  productPickedIds.value = quickMaterials.value.map((item) => String(item.materialId))
-  productPickerVisible.value = true
-  if (!productCandidates.value.length) await loadProductCandidates()
-}
-
-const loadProductCandidates = async () => {
-  if (!props.account?.advertiserId || !props.planId) return
-  productCandidatesLoading.value = true
-  productCandidatesError.value = ''
-  try {
-    const data = await fetchProductBoostCandidates({
-      advertiserId: props.account.advertiserId,
-      planId: props.planId,
-    })
-    productCandidates.value = data.items || []
-    productCandidatesError.value = data.error || ''
-  } catch (error) {
-    // 第③批的本地挂车清单作为兜底；第④批接口不可用时仍能看到已挂车视频
-    productCandidates.value = (props.planMaterials || []).map((item) => ({
-      materialId: String(item.materialId),
-      title: item.title || '',
-      coverUrl: item.coverUrl || '',
-    }))
-    productCandidatesError.value = `候选接口暂不可用，已回退计划挂车清单：${describeApiError(error)}`
-  } finally {
-    productCandidatesLoading.value = false
-  }
-}
-
-const confirmProductPick = () => {
-  const lookup = new Map(
-    [...productCandidates.value, ...(props.planMaterials || [])].map((item) => [
-      String(item.materialId),
-      item,
-    ]),
-  )
-  quickMaterials.value = productPickedIds.value.slice(0, MAX_MATERIALS).map((materialId) => {
-    const item = lookup.get(materialId) || {}
-    return {
-      materialId,
-      title: item.title || '',
-      coverUrl: item.coverUrl || '',
-    }
-  })
-  productPickerVisible.value = false
 }
 
 const openPicker = () => {
@@ -1215,13 +1187,16 @@ const payload = () => {
   if (isQuickProduct.value) {
     return {
       advertiserId: props.account.advertiserId,
-      materialIds: quickMaterials.value.map((item) => item.materialId).slice(0, MAX_MATERIALS),
+      materialIds:
+        quickControlType.value === 'product_boost'
+          ? quickMaterials.value.map((item) => item.materialId).slice(0, MAX_MATERIALS)
+          : [],
       mode: 'scale',
       targetType: 'video',
       budget: budget.value,
       duration: duration.value,
       targetValue: null,
-      controlType: 'product_boost',
+      controlType: quickControlType.value,
       planId: props.planId || '',
       planName: props.planName || '',
       taskName: taskName.value.trim(),
@@ -1382,7 +1357,9 @@ const submitLiveBoost = async () => {
 }
 
 const isPlanLevelMissing = () =>
-  ['product_oneclick', 'product_search_first'].includes(props.controlType) && !props.planId
+  ['product_oneclick', 'product_search_first'].includes(
+    isQuickProduct.value ? quickControlType.value : props.controlType,
+  ) && !props.planId
 
 const handleExecute = async () => {
   if (executing.value) return
@@ -1722,5 +1699,210 @@ const handleExecute = async () => {
   margin-left: 2px;
   font-size: 10px;
   color: var(--qc-ink-3);
+}
+
+/* 商品调控任务：对齐千川「新建调控任务」 */
+.qt-tools {
+  margin-bottom: 16px;
+}
+
+.qt-tools__title {
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--qc-ink-2);
+}
+
+.qt-tools__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.qt-tool {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--qc-line);
+  border-radius: 6px;
+  background: #f7f8fa;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.qt-tool:hover:not(.is-disabled) {
+  border-color: var(--el-color-primary-light-5);
+}
+
+.qt-tool.is-active {
+  border-color: var(--qc-primary);
+  background: #fff;
+}
+
+.qt-tool.is-disabled {
+  background: #f2f3f5;
+  cursor: not-allowed;
+}
+
+.qt-tool__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.qt-tool__icon {
+  font-size: 17px;
+  color: var(--qc-primary);
+}
+
+.qt-tool.is-disabled .qt-tool__icon {
+  color: var(--qc-ink-3);
+}
+
+.qt-tool__name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qc-ink);
+}
+
+.qt-tool.is-disabled .qt-tool__name {
+  color: var(--qc-ink-3);
+}
+
+.qt-tool__desc {
+  display: -webkit-box;
+  min-height: 42px;
+  margin: 0 0 6px;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qc-ink-3);
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.qt-tool__link {
+  font-size: 11.5px;
+  color: var(--qc-primary);
+  cursor: pointer;
+}
+
+.qt-tool__link.is-disabled {
+  color: var(--qc-ink-3);
+  cursor: default;
+}
+
+.qt-form :deep(.el-form-item) {
+  margin-bottom: 14px;
+}
+
+.qt-label {
+  font-size: 12.5px;
+}
+
+.qt-form .qi-materials__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.qt-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 26px 14px;
+  border: 1px dashed var(--qc-line);
+  border-radius: 6px;
+  background: #fafbfd;
+  font-size: 12px;
+  color: var(--qc-ink-3);
+}
+
+.qt-empty__icon {
+  font-size: 26px;
+  color: #c8d2dc;
+}
+
+.qt-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 320px;
+}
+
+.qt-field__input {
+  width: 100%;
+}
+
+/* 预算：单位「元」贴在输入框右侧内部 */
+.qt-field__input :deep(.el-input__inner) {
+  padding-right: 34px;
+}
+
+.qt-field__unit {
+  position: absolute;
+  right: 12px;
+  font-size: 12px;
+  color: var(--qc-ink-3);
+  pointer-events: none;
+}
+
+/* 时长：− / 输入 / + 三段式，与千川一致 */
+.qt-field--stepper {
+  width: 300px;
+}
+
+.qt-field--stepper .qt-field__input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.qt-field--stepper .qt-field__input :deep(.el-input__inner) {
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+  text-align: center;
+}
+
+.qt-field--stepper .qt-field__unit {
+  position: static;
+  flex: none;
+  margin-left: 8px;
+  white-space: nowrap;
+}
+
+.qt-step {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--el-border-color);
+  background: #fff;
+  color: var(--qc-ink-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.qt-step:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.qt-step:last-of-type {
+  border-radius: 0 4px 4px 0;
+}
+
+.qt-step:hover {
+  color: var(--qc-primary);
+  border-color: var(--el-color-primary-light-5);
+}
+
+.qt-field--name {
+  width: 320px;
 }
 </style>

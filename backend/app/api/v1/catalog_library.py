@@ -127,11 +127,14 @@ def product_library(
     endDate: date | None = None,
     keyword: str = "",
     sortBy: str = "cost",
+    sortOrder: str = "desc",
     onlyWithData: bool = False,
     planType: str = "all",
     hasCost: str = "all",
     availableOnly: bool = False,
     runGoodOnly: bool = False,
+    includeExcluded: bool = False,
+    tag: str = "",
     page: int = 1,
     pageSize: int = 20,
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
@@ -140,7 +143,8 @@ def product_library(
     """商品库：以商品为主体，展示商品信息与时间段内投放数据，并下钻到对应素材。
 
     planType：all=全部 / self=商品自选 / full=全店托管；hasCost：all / has_cost / no_cost；
-    availableOnly：只看可投商品（在 product/available/get 可售列表内）；runGoodOnly：只看跑量优选商品。
+    availableOnly：只看可投商品（在 product/available/get 可售列表内）；runGoodOnly：只看跑量优选商品；
+    tag：按商品标签精确筛选（店铺新品/猜喜入选/破圈尖货等）；sortOrder：desc/asc。
     """
     ids = _resolve(db, user, advertiserIds)
     try:
@@ -151,12 +155,15 @@ def product_library(
             start_date=startDate,
             end_date=endDate,
             keyword=keyword.strip(),
-            sort_by=sortBy if sortBy in ("cost", "gmv", "settle", "roi") else "cost",
+            sort_by=sortBy if sortBy in ("cost", "gmv", "settle", "roi", "sell_num", "stock_num", "sale_time") else "cost",
+            sort_order=sortOrder if sortOrder in ("asc", "desc") else "desc",
             only_with_data=onlyWithData,
             plan_type=planType if planType in ("self", "full") else "all",
             has_cost=hasCost if hasCost in ("has_cost", "no_cost") else "all",
             available_only=availableOnly,
             run_good_only=runGoodOnly,
+            include_excluded=includeExcluded,
+            tag=tag.strip(),
             page=page,
             page_size=pageSize,
         )
