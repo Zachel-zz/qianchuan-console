@@ -27,6 +27,7 @@ from app.schemas import (
     LiveSpeedStopRequest,
     MaterialTagBindRequest,
     MaterialTagCreateRequest,
+    ProductPlanUpdateRequest,
 )
 from app.services import (
     auto_boost_service,
@@ -166,6 +167,31 @@ def product_plan_products(
     return product_control_service.build_plan_products(
         db, advertiserId, plan_id, startDate, endDate, page=page, page_size=pageSize
     )
+
+
+@router.post("/product-plans/update")
+def update_product_plan(
+    payload: ProductPlanUpdateRequest,
+    request: Request,
+    user: User = Depends(require_permission(Perm.BATCH_EXECUTE)),
+    db: Session = Depends(get_db),
+):
+    """编辑商品计划本体：日预算 / 支付ROI目标 / 投放开关（全店托管同样支持）。"""
+    _assert_scope(db, user, payload.advertiserId)
+    try:
+        return product_control_service.update_product_plan(
+            db,
+            payload.advertiserId,
+            payload.planId,
+            budget=payload.budget,
+            roi2_goal=payload.roi2Goal,
+            opt_status=payload.optStatus or None,
+            confirmed=payload.confirmed,
+            user=user,
+            ip=client_ip(request),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/product-plans/delete")

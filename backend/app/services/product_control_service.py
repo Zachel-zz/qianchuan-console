@@ -1,12 +1,16 @@
-"""商品计划的只读视图与可调控判定。
+"""商品计划的只读视图、计划编辑与调控判定。
 
 数据口径：
-- 计划本体（名称/预算/ROI目标/状态）来自 uni_promotion/list，60s 读缓存。
+- 计划本体（名称/预算/ROI目标/状态）来自 uni_promotion/list，60s 读缓存；
+  全店托管不在 list 返回里，按 ad_id 走 uni_promotion/ad/detail 补名称/预算/ROI/状态，
+  素材数走 uni_promotion/ad/material/get 的 page_info.total_number（VIDEO）。
 - 计划级 1h 指标与「商品自选 / 全店托管」来源来自本地 fact_plan_product_daily。
-- 素材数来自本地 bridge_plan_material。
+- 商品自选的素材数来自本地 bridge_plan_material。
 
-写操作前统一调用 assert_controllable：只有能确认是「商品自选」的计划才放行，
-全店托管与来源未知的计划在接口层直接拒绝，不能只靠前端禁用。
+写操作分两类：
+- 调控任务（一键起量 / 素材追投）前调用 assert_controllable，只有「商品自选」放行；
+- 计划本体编辑（预算 / ROI目标 / 开关）对商品自选与全店托管都放行，
+  删除仍只对商品自选开放（平台 DELETE 仅支持推商品计划）。
 """
 from datetime import date, timedelta
 
@@ -199,7 +203,7 @@ def _plan_type(source: str) -> tuple[str, str, bool, str]:
             "full",
             "全店托管",
             False,
-            "全店托管计划仅支持只读查看，不提供调控入口",
+            "全店托管计划不提供一键起量 / 素材追投（预算 / ROI / 开关可在编辑中修改）",
         )
     if source in SELF_SOURCES:
         return "self", "商品自选", True, ""
@@ -222,6 +226,7 @@ def build_plan_view(
 
     live_plans: list[dict] = []
     plan_list_error = ""
+    source = None
     try:
         source = get_metrics_source(db)
         result = source.fetch_product_plans(
@@ -267,6 +272,8 @@ def build_plan_view(
                 "planType": plan_type,
                 "planTypeLabel": type_label,
                 "controllable": controllable,
+                "editable": True,
+                "deletable": controllable,
                 "blockedReason": blocked_reason,
                 "metrics": fact.get("metrics"),
                 # 接口未返回的字段显式给 None，前端展示未知，不猜
@@ -288,22 +295,46 @@ def build_plan_view(
         plan_type, type_label, controllable, blocked_reason = _plan_type(
             fact.get("source") or ""
         )
+        # 全店托管计划不在 uni_promotion/list 里：名称/预算/ROI目标/状态/素材数
+        # 只能按 ad_id 查详情与素材总数补齐，否则这几列恒为「未知 / 0」。
+        detail: dict = {}
+        if source is not None and hasattr(source, "fetch_plan_detail"):
+            detail_result = source.fetch_plan_detail(
+                advertiser_id, plan_id, refresh=refresh
+            )
+            if detail_result.get("status") == SourceStatus.OK:
+                detail = detail_result.get("data") or {}
+        status_code = str(detail.get("status") or "")
+        from app.datasource.qianchuan import PRODUCT_PLAN_STATUS
+
+        status_label, status_type = PRODUCT_PLAN_STATUS.get(
+            status_code, ("未知", "info")
+        )
+        material_count = material_counts.get(plan_id, 0)
+        if not material_count and detail and source is not None and hasattr(
+            source, "fetch_plan_material_total"
+        ):
+            material_result = source.fetch_plan_material_total(
+                advertiser_id, plan_id, refresh=refresh
+            )
+            if material_result.get("status") == SourceStatus.OK:
+                material_count = int((material_result.get("data") or {}).get("total") or 0)
         plans.append(
             {
                 "planId": plan_id,
-                "name": fact.get("planName") or (
-                    "全店托管计划" if plan_type == "full" else ""
-                ),
-                "budget": None,
-                "roiGoal": None,
-                "status": "",
-                "statusLabel": "未知",
-                "statusType": "info",
-                "inDelivery": False,
-                "optStatus": "",
+                "name": detail.get("name")
+                or fact.get("planName")
+                or ("全店托管计划" if plan_type == "full" else ""),
+                "budget": detail.get("budget"),
+                "roiGoal": detail.get("roiGoal"),
+                "status": status_code,
+                "statusLabel": status_label,
+                "statusType": status_type,
+                "inDelivery": status_code == "DELIVERY_OK",
+                "optStatus": detail.get("optStatus") or "",
                 "productCount": fact.get("productCount") or 0,
                 "productNames": [],
-                "materialCount": material_counts.get(plan_id, 0),
+                "materialCount": material_count,
                 "materials": plan_materials.get(plan_id, []),
                 "source": fact.get("source") or "",
                 "sourceLabel": SOURCE_LABELS.get(
@@ -312,6 +343,9 @@ def build_plan_view(
                 "planType": plan_type,
                 "planTypeLabel": type_label,
                 "controllable": controllable,
+                # 全店托管支持改预算/ROI/开关，但不支持一键起量/素材追投
+                "editable": True,
+                "deletable": controllable,
                 "blockedReason": blocked_reason,
                 "metrics": fact.get("metrics"),
                 "freeShipping": None,
@@ -405,6 +439,103 @@ def build_plan_products(
         "page": result.get("page") or page,
         "pageSize": result.get("pageSize") or page_size,
         "products": result.get("items") or [],
+    }
+
+
+def update_product_plan(
+    db: Session,
+    advertiser_id: str,
+    plan_id: str,
+    *,
+    budget: float | None = None,
+    roi2_goal: float | None = None,
+    opt_status: str | None = None,
+    confirmed: bool = False,
+    user=None,
+    ip: str = "",
+) -> dict:
+    """商品/全店托管计划本体编辑：日预算、支付ROI目标、投放开关。
+
+    与调控任务不同，全店托管计划允许改预算/ROI/开关（千川后台同样可改），
+    只是不支持一键起量与素材追投；删除仍只对商品自选开放。
+    """
+    if not confirmed:
+        raise ValueError("该操作会直接修改线上计划，请二次确认后再提交")
+    if budget is None and roi2_goal is None and not opt_status:
+        raise ValueError("没有需要修改的字段")
+    source_name = plan_source(db, advertiser_id, plan_id)
+    if not source_name:
+        raise ValueError("该计划不属于商品计划，无法在此编辑")
+    if opt_status and opt_status not in ("ENABLE", "DISABLE"):
+        raise ValueError("投放状态只支持 ENABLE / DISABLE")
+
+    def _normalize(label: str, value: float) -> float:
+        if value is None:
+            raise ValueError(f"请填写{label}")
+        number = float(value)
+        if number <= 0:
+            raise ValueError(f"{label}必须大于 0")
+        if round(number, 2) != number:
+            raise ValueError(f"{label}最多支持两位小数")
+        return number
+
+    from app.datasource.base import SourceStatus
+    from app.datasource.factory import get_metrics_source
+
+    source = get_metrics_source(db)
+    results: list[dict] = []
+    changes: dict = {}
+
+    if budget is not None:
+        value = _normalize("日预算", budget)
+        result = source.update_plan_budget(advertiser_id, plan_id, value)
+        results.append({"field": "budget", "value": value, **result})
+        changes["budget"] = value
+    if roi2_goal is not None:
+        value = _normalize("支付ROI目标", roi2_goal)
+        result = source.update_plan_roi2_goal(advertiser_id, plan_id, value)
+        results.append({"field": "roi2Goal", "value": value, **result})
+        changes["roi2Goal"] = value
+    if opt_status:
+        if not hasattr(source, "update_plan_status"):
+            raise ValueError("当前数据源不支持修改计划状态")
+        result = source.update_plan_status(advertiser_id, plan_id, opt_status)
+        results.append({"field": "optStatus", "value": opt_status, **result})
+        changes["optStatus"] = opt_status
+
+    failed = [item for item in results if item.get("status") != SourceStatus.OK]
+    try:
+        from app.services.audit_service import write_audit
+
+        write_audit(
+            db,
+            user,
+            action="product_plan.update",
+            resource_type="product_plan",
+            resource_id=str(plan_id),
+            detail={
+                "advertiserId": str(advertiser_id),
+                "planId": str(plan_id),
+                "changes": changes,
+                "results": [
+                    {"field": item.get("field"), "code": item.get("code"), "status": item.get("status")}
+                    for item in results
+                ],
+            },
+            result="failed" if failed else "success",
+            ip=ip,
+        )
+    except Exception:  # noqa: BLE001 - 审计失败不影响已生效的平台修改
+        pass
+
+    if failed:
+        first = failed[0]
+        raise ValueError(str(first.get("message") or "平台更新失败"))
+    return {
+        "advertiserId": str(advertiser_id),
+        "planId": str(plan_id),
+        "updated": changes,
+        "message": "计划已更新",
     }
 
 

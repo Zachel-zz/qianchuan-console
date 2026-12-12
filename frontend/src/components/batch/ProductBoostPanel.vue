@@ -113,9 +113,9 @@
         </span>
       </div>
 
-      <div class="product-control__filters">
+      <!-- 商品自选才有搜索/消耗/状态筛选；全店托管只有一条计划，整行删掉 -->
+      <div v-if="planSlice === 'self'" class="product-control__filters">
         <el-button
-          v-if="planSlice === 'self'"
           size="small"
           type="primary"
           class="pc-new-plan"
@@ -257,11 +257,9 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="营销服务" min-width="160">
+            <el-table-column v-if="planSlice === 'self'" label="营销服务" min-width="160">
               <template #default="{ row }">
-                <!-- 全店托管由系统托管：没有一键起量 / 素材追投，与千川后台一致 -->
-                <span v-if="planSlice === 'full'" class="muted pc-plan__unknown">全店托管不可调控</span>
-                <div v-else class="pc-plan__services">
+                <div class="pc-plan__services">
                   <el-button
                     link
                     type="primary"
@@ -288,9 +286,9 @@
                 <el-button
                   link
                   type="primary"
-                  :disabled="!row.controllable"
-                  :title="row.controllable ? '' : row.blockedReason"
-                  @click="emit('edit-plan', row)"
+                  :disabled="!row.editable"
+                  :title="row.editable ? '编辑日预算 / ROI目标 / 投放状态' : row.blockedReason"
+                  @click="openEditPlan(row)"
                 >
                   编辑
                 </el-button>
@@ -298,8 +296,8 @@
                 <el-button
                   link
                   type="danger"
-                  :disabled="!row.controllable"
-                  :title="row.controllable ? '' : row.blockedReason"
+                  :disabled="!row.deletable"
+                  :title="row.deletable ? '' : '全店托管计划不支持删除，可在千川后台关闭投放'"
                   @click="handleDeletePlan(row)"
                 >
                   删除
@@ -357,6 +355,59 @@
         :plan-id="logPlan.planId"
         marketing-goal="VIDEO_PROM_GOODS"
       />
+    </el-dialog>
+
+    <!-- 编辑计划：预算 / ROI目标 / 投放开关（全店托管同样可改，但不支持起量与追投） -->
+    <el-dialog v-model="editPlanVisible" title="编辑计划" width="520px">
+      <div v-if="editPlanRow" class="pc-edit">
+        <div class="pc-edit__head">
+          <span class="pc-edit__name" :title="editPlanRow.name">{{ editPlanRow.name || '未命名计划' }}</span>
+          <span class="mono muted">ID {{ editPlanRow.planId }}</span>
+        </div>
+        <p class="pc-edit__note">
+          <template v-if="editPlanRow.planType === 'full'">
+            全店托管计划：支持修改日预算 / 支付ROI目标 / 投放开关；不支持一键起量与素材追投。
+          </template>
+          <template v-else>
+            保存后会直接调用千川接口修改线上计划，请确认数值后再提交。
+          </template>
+        </p>
+        <el-form label-position="top">
+          <el-form-item label="日预算(元)">
+            <el-input-number
+              v-model="editForm.budget"
+              :min="0"
+              :precision="2"
+              :step="100"
+              :controls="false"
+              placeholder="留空表示不限"
+              class="pc-edit__input"
+            />
+          </el-form-item>
+          <el-form-item label="支付ROI目标">
+            <el-input-number
+              v-model="editForm.roi2Goal"
+              :min="0.01"
+              :precision="2"
+              :step="0.1"
+              :controls="false"
+              class="pc-edit__input"
+            />
+          </el-form-item>
+          <el-form-item label="投放状态">
+            <el-radio-group v-model="editForm.optStatus">
+              <el-radio-button value="ENABLE">开启投放</el-radio-button>
+              <el-radio-button value="DISABLE">暂停投放</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+        </el-form>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="editPlanVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="editSaving" @click="submitEditPlan">
+          保存
+        </el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="createPlanVisible" title="新建商品推广计划" width="720px" top="4vh">
@@ -632,7 +683,7 @@ import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
 import { useCatalogLibrary } from '@/composables/useCatalogLibrary'
 import { useAccountStore } from '@/stores/account'
 import { createProductPlan, fetchProductLibrary } from '@/api/modules/ops'
-import { deleteProductPlan, fetchAwemes, fetchExistingPlanProducts, fetchProductPlanProducts, fetchProductPlans } from '@/api/modules/batch'
+import { deleteProductPlan, fetchAwemes, fetchExistingPlanProducts, fetchProductPlanProducts, fetchProductPlans, updateProductPlan } from '@/api/modules/batch'
 import {
   addDays,
   formatDate,
@@ -1061,6 +1112,77 @@ const openLog = (row) => {
   logVisible.value = true
 }
 
+// 编辑计划：预算 / 支付ROI目标 / 投放开关；全店托管计划同样支持（不含起量/追投）
+const editPlanVisible = ref(false)
+const editPlanRow = ref(null)
+const editSaving = ref(false)
+const editForm = reactive({ budget: null, roi2Goal: null, optStatus: 'ENABLE' })
+
+const currentOptStatus = (row) => {
+  if (row?.optStatus === 'ENABLE' || row?.optStatus === 'DISABLE') return row.optStatus
+  return row?.inDelivery ? 'ENABLE' : 'DISABLE'
+}
+
+const openEditPlan = (row) => {
+  if (!row?.editable) return
+  // 同步把计划带入下方「调控任务」切片
+  emit('edit-plan', row)
+  editPlanRow.value = row
+  editForm.budget = row.budget ?? null
+  editForm.roi2Goal = row.roiGoal ?? null
+  editForm.optStatus = currentOptStatus(row)
+  editPlanVisible.value = true
+}
+
+const submitEditPlan = async () => {
+  const row = editPlanRow.value
+  if (!row) return
+  const payload = {
+    advertiserId: accountStore.currentAccountId,
+    planId: row.planId,
+    confirmed: true,
+  }
+  const changes = []
+  const budget = editForm.budget == null ? null : Number(editForm.budget)
+  const roiGoal = editForm.roi2Goal == null ? null : Number(editForm.roi2Goal)
+  if (budget != null && budget !== Number(row.budget ?? NaN)) {
+    payload.budget = budget
+    changes.push(`日预算 ¥${formatMoney(budget)}`)
+  }
+  if (roiGoal != null && roiGoal !== Number(row.roiGoal ?? NaN)) {
+    payload.roi2Goal = roiGoal
+    changes.push(`支付ROI目标 ${roiGoal}`)
+  }
+  if (editForm.optStatus !== currentOptStatus(row)) {
+    payload.optStatus = editForm.optStatus
+    changes.push(editForm.optStatus === 'ENABLE' ? '开启投放' : '暂停投放')
+  }
+  if (!changes.length) {
+    ElMessage.warning('没有修改任何字段')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将直接修改线上计划「${row.name || row.planId}」：\n${changes.join('、')}\n确认提交？`,
+      '修改线上计划确认',
+      { type: 'warning', confirmButtonText: '确认修改', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  editSaving.value = true
+  try {
+    const result = await updateProductPlan(payload)
+    ElMessage.success(result?.message || '计划已更新')
+    editPlanVisible.value = false
+    loadPlans(true)
+  } catch (error) {
+    ElMessage.error(describeApiError(error))
+  } finally {
+    editSaving.value = false
+  }
+}
+
 // 删除计划：调千川 uni_promotion/ad/status/update（opt_status=DELETE），仅推商品计划支持
 const handleDeletePlan = async (row) => {
   if (!row?.controllable) return
@@ -1328,6 +1450,35 @@ defineExpose({ reloadPlans: loadPlans })
   display: flex;
   justify-content: flex-end;
   padding-top: 8px;
+}
+
+.pc-edit__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.pc-edit__name {
+  max-width: 320px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qc-ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-edit__note {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--qc-ink-3);
+}
+
+.pc-edit__input {
+  width: 220px;
 }
 
 .pc-create {

@@ -64,6 +64,10 @@ PLAN_BUDGET_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/budget/upda
 PLAN_ROI2_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/roi2_goal/update/"
 # 更改乘方&全域投放计划状态（opt_status=DELETE 仅推商品计划支持）
 PLAN_STATUS_UPDATE_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/status/update/"
+# 全域推广计划详情：全店托管计划不在 uni_promotion/list 里，只能按 ad_id 查详情
+PLAN_DETAIL_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/detail/"
+# 计划下素材（按 material_type 过滤，page_size 只接受平台枚举值）
+PLAN_MATERIAL_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/material/get/"
 CONTROL_SCENES = ("MATERIAL_ADD_BUDGET", "SMART_BOOST")
 CONTROL_SCENE_LABELS = {"MATERIAL_ADD_BUDGET": "素材追投", "SMART_BOOST": "一键起量"}
 # 官方枚举：只有 PROCESSING 表示调控中，其余都是已结束/已关停
@@ -1352,6 +1356,92 @@ class QianchuanSource(MetricsSource):
             },
         )
         return _plan_update_result(result, "ROI 目标")
+
+    def update_plan_status(self, advertiser_id: str, ad_id: str, opt_status: str) -> dict:
+        """开启 / 暂停全域推广计划（opt_status=ENABLE / DISABLE）。
+
+        全店托管计划同样走该接口；DELETE 只对推商品计划开放，仍只在删除入口使用。
+        """
+        if opt_status not in ("ENABLE", "DISABLE"):
+            return {"status": SourceStatus.ERROR, "message": "opt_status 只支持 ENABLE / DISABLE"}
+        result = self._post_api(
+            PLAN_STATUS_UPDATE_PATH,
+            {
+                "advertiser_id": int(advertiser_id),
+                "ad_ids": [int(ad_id)],
+                "opt_status": opt_status,
+            },
+        )
+        return _plan_update_result(result, "计划状态")
+
+    def fetch_plan_detail(
+        self, advertiser_id: str, ad_id: str, refresh: bool = False
+    ) -> dict:
+        """按 ad_id 取全域推广计划详情。
+
+        全店托管计划不在 uni_promotion/list 返回里（list 只出商品自选），
+        名称/预算/ROI目标/状态只能从这里补，避免计划表的这几列恒为空。
+        """
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
+        result = self._get_api(
+            PLAN_DETAIL_PATH,
+            {"advertiser_id": advertiser_id, "ad_id": ad_id},
+            ttl=0 if refresh else 60,
+        )
+        if result.get("status") != SourceStatus.OK:
+            return result
+        data = result.get("data") or {}
+        delivery = data.get("delivery_setting") or {}
+        return {
+            "status": SourceStatus.OK,
+            "data": {
+                "planId": str(data.get("ad_id") or ad_id),
+                "name": str(data.get("name") or ""),
+                "budget": delivery.get("budget"),
+                "budgetMode": str(delivery.get("budget_mode") or ""),
+                "roiGoal": delivery.get("roi2_goal"),
+                "status": str(data.get("status") or ""),
+                "optStatus": str(data.get("opt_status") or ""),
+                "marketingGoal": str(data.get("marketing_goal") or ""),
+                "awemeId": str(data.get("aweme_id") or ""),
+                "createTime": str(data.get("create_time") or ""),
+            },
+        }
+
+    def fetch_plan_material_total(
+        self,
+        advertiser_id: str,
+        ad_id: str,
+        material_type: str = "VIDEO",
+        marketing_goal: str = "VIDEO_PROM_GOODS",
+        refresh: bool = False,
+    ) -> dict:
+        """计划下某类素材总数（只取 page_info.total_number，不拉素材明细）。
+
+        page_size 平台只接受枚举值（10/20/50/100），传 10 拿一页足够读总数。
+        """
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
+        result = self._get_api(
+            PLAN_MATERIAL_PATH,
+            {
+                "advertiser_id": advertiser_id,
+                "ad_id": ad_id,
+                "marketing_goal": marketing_goal,
+                "filtering": json.dumps({"material_type": material_type}),
+                "page": 1,
+                "page_size": 10,
+            },
+            ttl=0 if refresh else 60,
+        )
+        if result.get("status") != SourceStatus.OK:
+            return result
+        page_info = (result.get("data") or {}).get("page_info") or {}
+        return {
+            "status": SourceStatus.OK,
+            "data": {"total": int(page_info.get("total_number") or 0)},
+        }
 
     def delete_product_plan(self, advertiser_id: str, ad_ids: list[str]) -> dict:
         """删除推商品计划：uni_promotion/ad/status/update，opt_status=DELETE。

@@ -123,6 +123,20 @@ class LivePlanUpdateRequest(BaseModel):
     confirmed: bool = False
 
 
+class ProductPlanUpdateRequest(BaseModel):
+    """商品计划（含全店托管）本体编辑：日预算 / 支付ROI目标 / 投放开关。
+
+    一次可改多项；confirmed 由后端强制要求，防止绕过前端直接改线上计划。
+    """
+
+    advertiserId: str
+    planId: str
+    budget: float | None = None
+    roi2Goal: float | None = None
+    optStatus: Literal["", "ENABLE", "DISABLE"] = ""
+    confirmed: bool = False
+
+
 class ControlTaskStatusRequest(BaseModel):
     """批量改调控状态，一次最多 10 条。"""
 
