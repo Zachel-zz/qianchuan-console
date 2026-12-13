@@ -3084,6 +3084,13 @@ def build_material_ranking(
             }
         )
 
+    # 抖音主页视频链接（授权抖音号）：素材榜标题可直接跳转；本地素材没有链接
+    links = material_pool_service.aweme_link_map(
+        db, {(item["advertiserId"], item["materialId"]) for item in items}
+    )
+    for item in items:
+        item["awemeUrl"] = links.get((item["advertiserId"], item["materialId"]), "")
+
     return {
         "generatedAt": utcnow().isoformat(timespec="seconds"),
         "materialSort": sort,

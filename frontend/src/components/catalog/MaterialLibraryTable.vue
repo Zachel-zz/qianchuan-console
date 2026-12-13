@@ -179,7 +179,16 @@
             :radius="4"
           />
           <div class="mcell__text">
-            <div class="mcell__name" :title="row.name">{{ row.name || '未知素材' }}</div>
+            <a
+              v-if="row.awemeUrl"
+              class="mcell__name mcell__name--link"
+              :href="row.awemeUrl"
+              target="_blank"
+              rel="noopener noreferrer"
+              :title="`${row.name || '未知素材'}（点击打开抖音主页视频）`"
+              @click.stop
+            >{{ row.name || '未知素材' }}</a>
+            <div v-else class="mcell__name" :title="row.name">{{ row.name || '未知素材' }}</div>
             <div class="mcell__sub mono">ID {{ row.materialId }}</div>
           </div>
         </div>
@@ -313,6 +322,18 @@ const planTypeLabel = (value) =>
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--qc-ink);
+}
+
+/* 有抖音主页视频链接的标题：可点跳转，悬停下划线；其余素材保持纯文本 */
+.mcell__name--link {
+  display: block;
+  color: var(--el-color-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mcell__name--link:hover {
+  text-decoration: underline;
 }
 
 .mcell__sub {

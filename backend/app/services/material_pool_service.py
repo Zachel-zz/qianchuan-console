@@ -70,6 +70,100 @@ STATUS_LABELS = {
 
 _POOL_STATE: dict[str, dict] = {}
 
+# 抖音主页视频链接：`file/video/aweme/get` 返回的 url 就是这个格式（实测与
+# https://www.douyin.com/video/<aweme_item_id> 完全一致），因此拿到 aweme_item_id
+# 即可拼链接，不必为每张卡片额外打上游接口。
+DOUYIN_VIDEO_URL = "https://www.douyin.com/video/{item_id}"
+
+
+def douyin_video_url(aweme_item_id: str) -> str:
+    value = str(aweme_item_id or "").strip()
+    return DOUYIN_VIDEO_URL.format(item_id=value) if value else ""
+
+
+def aweme_link_map(
+    db: Session, keys: set[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """(advertiser_id, material_id) → 抖音主页视频链接。
+
+    只认「授权抖音号主页视频」的 aweme_item_id：先取计划素材关系表已记录的
+    aweme_item_id，缺失的再按 (账户, material_id) 回查主页素材池；池里也没有
+    （本地素材 / 素材库上传）就不给链接，界面保持纯文本。
+    """
+    from app.models.catalog import BridgePlanMaterial
+
+    pairs = {(str(adv), str(mid)) for adv, mid in (keys or set()) if adv and mid}
+    if not pairs:
+        return {}
+    advertisers = {adv for adv, _ in pairs}
+    material_ids = {mid for _, mid in pairs}
+
+    item_by_pair: dict[tuple[str, str], str] = {}
+    rows = db.execute(
+        select(
+            BridgePlanMaterial.advertiser_id,
+            BridgePlanMaterial.material_id,
+            BridgePlanMaterial.aweme_item_id,
+        ).where(
+            BridgePlanMaterial.advertiser_id.in_(advertisers),
+            BridgePlanMaterial.material_id.in_(material_ids),
+        )
+    ).all()
+    for advertiser_id, material_id, aweme_item_id in rows:
+        key = (str(advertiser_id), str(material_id))
+        value = str(aweme_item_id or "").strip()
+        # 商品计划行优先（它的 aweme 关联最完整），同 key 只取第一个非空
+        if value and not item_by_pair.get(key):
+            item_by_pair[key] = value
+
+    missing = {pair for pair in pairs if not item_by_pair.get(pair)}
+    if missing:
+        missing_ids = {mid for _, mid in missing}
+        aweme_rows = db.execute(
+            select(
+                LiveAwemeMaterial.advertiser_id,
+                LiveAwemeMaterial.material_id,
+                LiveAwemeMaterial.aweme_item_id,
+            ).where(
+                LiveAwemeMaterial.advertiser_id.in_(advertisers),
+                LiveAwemeMaterial.material_id.in_(missing_ids),
+                LiveAwemeMaterial.aweme_item_id != "",
+            )
+        ).all()
+        for advertiser_id, material_id, aweme_item_id in aweme_rows:
+            pair = (str(advertiser_id), str(material_id))
+            if pair in missing and not item_by_pair.get(pair):
+                item_by_pair[pair] = str(aweme_item_id)
+
+    # 兜底：同一素材只在另一个账户的主页池里登记过（跨店共用的视频），唯一才采用
+    still_missing = {pair for pair in missing if not item_by_pair.get(pair)}
+    if still_missing:
+        cross_rows = db.execute(
+            select(
+                LiveAwemeMaterial.material_id,
+                LiveAwemeMaterial.aweme_item_id,
+            ).where(
+                LiveAwemeMaterial.material_id.in_(
+                    {mid for _, mid in still_missing}
+                ),
+                LiveAwemeMaterial.aweme_item_id != "",
+            )
+        ).all()
+        candidates: dict[str, set[str]] = {}
+        for material_id, aweme_item_id in cross_rows:
+            candidates.setdefault(str(material_id), set()).add(str(aweme_item_id))
+        for pair in still_missing:
+            values = candidates.get(pair[1]) or set()
+            if len(values) == 1:
+                item_by_pair[pair] = next(iter(values))
+
+    return {
+        pair: douyin_video_url(item_id)
+        for pair, item_id in item_by_pair.items()
+        if item_id
+    }
+
+
 
 def active_account_ids(db: Session) -> list[str]:
     """当前需要采集素材池的账户（启用 + 在播），最多 MAX_POOL_ACCOUNTS 个。"""

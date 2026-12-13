@@ -34,7 +34,7 @@ from app.core.metric_fields import (
     OVERALL_COST_FIELD,
 )
 from app.models.m0 import BridgeMaterialSession
-from app.services import baseline_service
+from app.services import baseline_service, material_pool_service
 from app.services.dashboard_service import resolve_period
 from app.services.manual_backend_service import summarize as summarize_manual_backend
 
@@ -521,6 +521,12 @@ def _relation_meta(
         item["plans"] = sorted(
             item["plans"].values(), key=lambda plan: (plan["planType"], plan["planId"])
         )
+
+    # 抖音主页视频链接：计划素材/主页池里有 aweme_item_id 才能拼
+    # https://www.douyin.com/video/<aweme_item_id>；本地素材保持空。
+    links = material_pool_service.aweme_link_map(db, set(raw))
+    for key, item in raw.items():
+        item["awemeUrl"] = links.get(key, "")
     return raw
 
 
@@ -700,6 +706,7 @@ def build_material_library(
             "materialStatus": meta.get("materialStatus") or "",
             "auditStatus": meta.get("auditStatus") or "",
             "awemeItemId": meta.get("awemeItemId") or "",
+            "awemeUrl": meta.get("awemeUrl") or "",
             "awemeIds": meta.get("awemeIds") or "",
             "hasProduct": bool(products) or row["isDirectDeal"],
             "products": products,

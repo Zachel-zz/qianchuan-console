@@ -40,7 +40,16 @@
               />
               <div class="lb-top__mate-text">
                 <div class="lb-top__name-text">
-                  {{ material.name }}
+                  <a
+                    v-if="material.awemeUrl"
+                    class="lb-top__name-link"
+                    :href="material.awemeUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    :title="`${material.name || ''}（点击打开抖音主页视频）`"
+                    @click.stop
+                  >{{ material.name }}</a>
+                  <template v-else>{{ material.name }}</template>
                   <span v-if="materialLockLabel(material)" class="lb-top__lock">
                     {{ materialLockLabel(material) }}
                   </span>
@@ -259,6 +268,16 @@ defineProps({
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 授权抖音号的主页视频：标题可点跳转 */
+.lb-top__name-link {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+
+.lb-top__name-link:hover {
+  text-decoration: underline;
 }
 
 .lb-top__mid {
