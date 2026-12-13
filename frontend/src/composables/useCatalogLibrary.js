@@ -8,7 +8,7 @@ import { formatUtcDateTime } from '@/utils/format'
 const FRESHNESS_LABELS = { fresh: '数据新鲜', stale: '数据已过期', empty: '无数据' }
 
 // 商品库 / 素材库共用：日期口径、搜索、排序、分页与请求竞态处理
-export function useCatalogLibrary(fetcher) {
+export function useCatalogLibrary(fetcher, options = {}) {
   const accountStore = useAccountStore()
 
   // 与经营分析一致的默认口径；DateRangePicker 负责下发快捷口径或自定义区间
@@ -26,7 +26,7 @@ export function useCatalogLibrary(fetcher) {
   const availableOnly = ref(false)
   const runGoodOnly = ref(false)
   const page = ref(1)
-  const pageSize = ref(20)
+  const pageSize = ref(Number(options.pageSize) || 20)
 
   const data = ref({ window: {}, summary: {}, items: [], total: 0 })
   const loading = ref(false)

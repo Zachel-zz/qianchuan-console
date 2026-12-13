@@ -268,7 +268,7 @@
           :current-page="page"
           :page-size="pageSize"
           :total="total"
-          :page-sizes="[20, 50, 100, 200]"
+          :page-sizes="[10, 20, 50, 100, 200]"
           layout="total, sizes, prev, pager, next"
           background
           @current-change="onPageChange"
@@ -321,7 +321,7 @@ const {
   onPageChange,
   onSizeChange,
   onDateRangeChange,
-} = useCatalogLibrary(fetchProductLibrary)
+} = useCatalogLibrary(fetchProductLibrary, { pageSize: 10 })
 
 const summary = computed(() => data.value.summary || {})
 const windowInfo = computed(() => data.value.window || {})
