@@ -5,6 +5,8 @@
     row-key="key"
     size="small"
     border
+    :max-height="maxHeight"
+    scrollbar-always-on
     class="catalog-table"
     @selection-change="onSelectionChange"
   >
@@ -126,6 +128,7 @@
             :data="row.materials || []"
             size="small"
             border
+            scrollbar-always-on
             class="pmaterial-table"
             empty-text="该商品在所选周期内没有已归属的视频素材"
           >
@@ -302,10 +305,10 @@
         </div>
       </template>
     </el-table-column>
-    <el-table-column label="商品计划" width="100" align="center">
+    <el-table-column v-if="!hideTailColumns" label="商品计划" width="100" align="center">
       <template #default="{ row }">{{ row.planIds?.length || 0 }}</template>
     </el-table-column>
-    <el-table-column label="库存 / 销量" width="110" align="center">
+    <el-table-column v-if="!hideTailColumns" label="库存 / 销量" width="110" align="center">
       <template #default="{ row }">{{ row.stockNum ?? '—' }} / {{ row.sellNum ?? '—' }}</template>
     </el-table-column>
   </el-table>
@@ -331,6 +334,10 @@ defineProps({
   loading: { type: Boolean, default: false },
   // 可选多选列：商品追投「新建计划」需要勾选商品，商品库保持原样不传
   selectable: { type: Boolean, default: false },
+  // 计划下钻：不展示「商品计划数 / 库存·销量」这两个收尾列
+  hideTailColumns: { type: Boolean, default: false },
+  // 表格最大高度：固定后横向滚动条常驻在表格底部，不用先滚到表格最底部
+  maxHeight: { type: [Number, String], default: undefined },
 })
 
 const emit = defineEmits(['selection-change'])
