@@ -2,6 +2,8 @@
 backend/.venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+backend/.pytest_cache/
 
 # 本地数据目录：整体为运行时数据，仅显式纳入 3 个业务配置文件
 backend/data/*

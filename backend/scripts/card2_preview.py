@@ -30,6 +30,13 @@ JSON_PATH = DOCS_DIR / "飞书卡片2.0.json"
 HTML_PATH = DOCS_DIR / "飞书卡片2.0预览.html"
 TASK_INDENT = "\u3000"
 
+# 飞书卡片 2.0 单卡最多 200 个元素/组件（plain_text 等文本元素也算），
+# 超限时飞书返回 230099 / ErrCode 11310 "element exceeds the limit"。
+# 按 190 拆卡，留 10 个余量，避免与客户端计数口径的细微差异撞线；
+# 达到 150 就在发送前打 WARNING，作为「快到上限」的早期信号。
+CARD2_ELEMENT_BUDGET = 190
+CARD2_WARN_ELEMENTS = 150
+
 # 头像：卡片 2.0 的 img 只认 img_key（要先调 im/v1/images 上传）。
 # 本版只做预览，JSON 里写占位 key，预览页用占位 key → 抖音号头像 URL 的映射直接展示。
 AVATAR_KEY_PREFIX = "preview_avatar_"
@@ -325,8 +332,13 @@ def build_card(
     task_map: dict[str, dict],
     include_avatar: bool = True,
     avatar_keys: dict[str, str] | None = None,
+    live_total: int | None = None,
+    room_total: int | None = None,
 ) -> tuple[dict, dict[str, str]]:
-    live_count = sum(1 for room in rooms if room.get("isLive"))
+    # 拆卡时每张只放部分直播间，但头部仍要显示全局「在播 X / 共 Y」，
+    # 所以允许调用方把总数传进来
+    live_count = live_total if live_total is not None else sum(1 for room in rooms if room.get("isLive"))
+    total_rooms = room_total if room_total is not None else len(rooms)
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     now_short = datetime.now().strftime("%m-%d %H:%M")
     images = (
@@ -351,7 +363,7 @@ def build_card(
             "subtitle": {
                 "tag": "plain_text",
                 # 手机宽度有限：副标题压到一行，完整时间放 summary
-                "content": f"在播 {live_count} / 共 {len(rooms)} 个直播间 · {now_short}",
+                "content": f"在播 {live_count} / 共 {total_rooms} 个直播间 · {now_short}",
             },
             "template": "blue",
         },
@@ -370,7 +382,124 @@ def build_card(
             ],
         },
     }
+    if not card["body"]["elements"]:
+        # 没有在播直播间时 body 不能为空（空卡片会被飞书拒收）
+        card["body"]["elements"] = [
+            {"tag": "markdown", "content": "当前没有在播的直播间。"}
+        ]
     return card, images
+
+
+def count_elements(node) -> int:
+    """按飞书口径数元素/组件：凡带 tag 的节点都算 1 个（plain_text 文本元素也算）。"""
+    if isinstance(node, dict):
+        return (1 if "tag" in node else 0) + sum(count_elements(v) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return sum(count_elements(item) for item in node)
+    return 0
+
+
+def _fits(card: dict) -> bool:
+    return count_elements(card) <= CARD2_ELEMENT_BUDGET
+
+
+def _page_note(index: int, total: int) -> dict:
+    return {
+        "tag": "markdown",
+        "content": f"<font color='grey'>分 {total} 条发送，本条为第 {index} 条</font>",
+    }
+
+
+def build_cards(
+    rooms: list[dict],
+    task_map: dict[str, dict],
+    include_avatar: bool = True,
+    avatar_keys: dict[str, str] | None = None,
+) -> list[dict]:
+    """按卡片 2.0 的 200 元素上限自动拆卡，版式与按钮不降级。
+
+    优先一张卡放全部直播间；放不下就按直播间顺延到下一张；单间任务太多、
+    自己一张仍超限时，再把这间店的任务按顺序分页，任务一律不丢。
+    """
+    live_total = sum(1 for room in rooms if room.get("isLive"))
+    room_total = len(rooms)
+    cards: list[dict] = []
+    pending_rooms: list[dict] = []
+    pending_map: dict[str, dict] = {}
+
+    def render(sub_rooms: list[dict], sub_map: dict[str, dict]) -> dict:
+        return build_card(
+            sub_rooms, sub_map, include_avatar, avatar_keys, live_total, room_total
+        )[0]
+
+    def flush() -> None:
+        nonlocal pending_rooms, pending_map
+        if pending_rooms:
+            cards.append(render(pending_rooms, pending_map))
+        pending_rooms, pending_map = [], {}
+
+    for room in rooms:
+        advertiser_id = str(room.get("advertiserId") or "")
+        detail = task_map.get(advertiser_id)
+        if _fits(render(pending_rooms + [room], {**pending_map, advertiser_id: detail})):
+            pending_rooms = pending_rooms + [room]
+            pending_map = {**pending_map, advertiser_id: detail}
+            continue
+        if pending_rooms:
+            flush()
+            if _fits(render([room], {advertiser_id: detail})):
+                pending_rooms, pending_map = [room], {advertiser_id: detail}
+                continue
+        cards.extend(
+            _split_room_cards(
+                room, detail, include_avatar, avatar_keys, live_total, room_total
+            )
+        )
+
+    flush()
+    if not cards:
+        cards.append(render([], {}))
+    if len(cards) > 1:
+        for index, card in enumerate(cards, start=1):
+            card["body"]["elements"].append(_page_note(index, len(cards)))
+    return cards
+
+
+def _split_room_cards(
+    room: dict,
+    detail: dict | None,
+    include_avatar: bool,
+    avatar_keys: dict[str, str] | None,
+    live_total: int,
+    room_total: int,
+) -> list[dict]:
+    """单个直播间自己就超限时，把它的任务按顺序分页，每页一张完整卡片。"""
+    advertiser_id = str(room.get("advertiserId") or "")
+    items = list((detail or {}).get("items") or [])
+    if not items:
+        return [
+            build_card(
+                [room], {advertiser_id: detail}, include_avatar, avatar_keys, live_total, room_total
+            )[0]
+        ]
+
+    def render(subset: list[dict]) -> dict:
+        page_detail = {**(detail or {}), "items": subset}
+        return build_card(
+            [room], {advertiser_id: page_detail}, include_avatar, avatar_keys, live_total, room_total
+        )[0]
+
+    pages: list[list[dict]] = []
+    current: list[dict] = []
+    for item in items:
+        trial = current + [item]
+        if current and not _fits(render(trial)):
+            pages.append(current)
+            current = [item]
+        else:
+            current = trial
+    pages.append(current)
+    return [render(page) for page in pages]
 
 
 HTML_TEMPLATE = """<!DOCTYPE html>
@@ -581,7 +710,13 @@ def main() -> None:
         reverse=True,
     )
 
-    card, images = build_card(rooms, task_map)
+    cards = build_cards(rooms, task_map)
+    card = cards[0]
+    images = {
+        f"{AVATAR_KEY_PREFIX}{room.get('advertiserId')}": str(room.get("roomAvatar") or "")
+        for room in rooms
+        if room.get("roomAvatar")
+    }
     raw = json.dumps(card, ensure_ascii=False, indent=2)
     payload = json.dumps(card, ensure_ascii=False).encode("utf-8")
 
@@ -595,9 +730,14 @@ def main() -> None:
     )
 
     print(
-        f"cards: 1  bytes={len(payload)}  top_elements={len(card['body']['elements'])}  "
-        f"buttons={raw.count('\"tag\": \"button\"')}"
+        f"cards: {len(cards)}  preview=第 1 条  bytes={len(payload)}  "
+        f"elements={count_elements(card)}  buttons={raw.count('\"tag\": \"button\"')}"
     )
+    for index, item in enumerate(cards, start=1):
+        print(
+            f"  - 第 {index}/{len(cards)} 条  elements={count_elements(item)}  "
+            f"bytes={len(json.dumps(item, ensure_ascii=False).encode('utf-8'))}"
+        )
     for room in rooms:
         detail = task_map.get(str(room.get("advertiserId") or "")) or {}
         print(

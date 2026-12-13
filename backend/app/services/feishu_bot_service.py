@@ -68,12 +68,6 @@ _MENTION_PATTERN = re.compile(r"@_user_\d+")
 _SEEN_TTL_SECONDS = 600
 _SEEN_MAX = 2000
 
-# 飞书卡片 JSON 上限 30KB、单卡元素数也有上限；超限就按直播间拆成多条卡片，任务不截断
-CARD_MAX_BYTES = 28000
-CARD_MAX_ELEMENTS = 40
-# 任务块第 2、3 行的缩进：全角空格不会被飞书 markdown 折叠掉
-TASK_INDENT = "\u3000"
-
 # 卡片按钮：先点一次记状态，30 秒内再点一次才真正调千川（二次确认）
 CONFIRM_TTL_SECONDS = 30
 ACTION_LABELS = {"pause": "暂停", "end": "结束"}
@@ -491,6 +485,13 @@ def _worker_loop() -> None:
             _state["errors"] += 1
             _state["lastError"] = f"{type(exc).__name__}: {exc}"[:300]
             logger.exception("飞书指令处理失败")
+            # 兜底：任何未预期异常都要在群里给一句话，不能只写日志让用户看不到
+            chat_id = job.get("chat_id") or ""
+            if chat_id:
+                _send_text(
+                    chat_id,
+                    "⚠️ 这条指令处理失败，已记录后台错误日志，请稍后重试或联系管理员。",
+                )
         finally:
             _queue.task_done()
 
@@ -530,37 +531,109 @@ def _handle_job(job: dict) -> None:
 
 
 def _reply_live_board(chat_id: str) -> None:
-    db = SessionLocal()
     try:
-        board = live_board_service.build_board(db, None, "cost", live_board_service.DEFAULT_MATERIAL_LIMIT)
-    finally:
-        db.close()
-    base_rooms = board.get("rooms") or []
-    task_map = _load_task_details(base_rooms)
-    # 排序：调控中任务数从多到少（0 个的自然排在最后），任务数相同再按本场消耗降序
-    rooms = sorted(
-        base_rooms,
-        key=lambda room: (_task_count(room, task_map), room.get("sessionCost") or 0),
-        reverse=True,
-    )
+        db = SessionLocal()
+        try:
+            board = live_board_service.build_board(
+                db, None, "cost", live_board_service.DEFAULT_MATERIAL_LIMIT
+            )
+        finally:
+            db.close()
+        base_rooms = board.get("rooms") or []
+        task_map = _load_task_details(base_rooms)
+        # 排序：调控中任务数从多到少（0 个的自然排在最后），任务数相同再按本场消耗降序
+        rooms = sorted(
+            base_rooms,
+            key=lambda room: (_task_count(room, task_map), room.get("sessionCost") or 0),
+            reverse=True,
+        )
+    except Exception as exc:
+        _state["errors"] += 1
+        _state["lastError"] = f"直播间实时数据取数失败：{type(exc).__name__}: {exc}"[:300]
+        logger.exception("直播间实时数据取数失败，本条指令未发送")
+        _send_text(chat_id, "⚠️ 直播间实时数据取数失败，已记录后台日志，本条未发送。")
+        return
     # 头像：抖音头像要先经飞书上传换 img_key，卡片 2.0 的 img 只认 img_key。
     avatar_keys: dict[str, str] = {}
+    avatar_failed = 0
     for room in rooms:
         advertiser_id = str(room.get("advertiserId") or "")
         key = _ensure_avatar_key(str(room.get("roomAvatar") or ""))
         if advertiser_id and key:
             avatar_keys[advertiser_id] = key
+        elif str(room.get("roomAvatar") or ""):
+            avatar_failed += 1
+    if avatar_failed:
+        logger.error("直播间实时数据卡片头像获取失败：%d 个直播间本次不显示头像", avatar_failed)
     try:
-        card, _ = _card2_module().build_card(
-            rooms, task_map, include_avatar=True, avatar_keys=avatar_keys
-        )
+        builder = _card2_module()
+        cards = builder.build_cards(rooms, task_map, include_avatar=True, avatar_keys=avatar_keys)
+        if avatar_failed:
+            # 头像缺失属可见降级，必须在群里留痕，不能只写日志
+            cards[-1]["body"]["elements"].append(
+                {
+                    "tag": "markdown",
+                    "content": (
+                        f"<font color='grey'>{avatar_failed} 个直播间头像加载失败，"
+                        "已记录后台错误日志</font>"
+                    ),
+                }
+            )
+        skipped = board.get("skipped") or []
+        if skipped:
+            cards[-1]["body"]["elements"].append(
+                {
+                    "tag": "markdown",
+                    "content": (
+                        f"<font color='grey'>另有 {len(skipped)} 个账户未展示"
+                        f"（大屏单次最多返回 {live_board_service.MAX_BOARD_ACCOUNTS} 个直播间）</font>"
+                    ),
+                }
+            )
+    except Exception as exc:
+        _state["errors"] += 1
+        _state["lastError"] = f"直播间实时数据卡片构建失败：{type(exc).__name__}: {exc}"[:300]
+        logger.exception("直播间实时数据卡片构建失败，本条指令未发送")
+        _send_text(chat_id, "⚠️ 直播间实时数据卡片构建失败，已记录后台日志，本条未发送。")
+        return
+
+    failed = 0
+    task_total = sum(_task_count(room, task_map) for room in rooms)
+    for index, card in enumerate(cards, start=1):
+        elements = builder.count_elements(card)
+        if elements >= builder.CARD2_WARN_ELEMENTS:
+            # 预警线：还没到 190 的拆卡阈值，但离飞书 200 上限已经很近
+            logger.warning(
+                "直播间实时数据卡片元素数偏高：elements=%d（预警线 %d / 飞书上限 200）"
+                " chat_id=%s 共 %d 张卡片，第 %d 张 直播间=%d 任务=%d",
+                elements,
+                builder.CARD2_WARN_ELEMENTS,
+                chat_id,
+                len(cards),
+                index,
+                len(rooms),
+                task_total,
+            )
         if _send_card(chat_id, card):
-            return
-        logger.warning("卡片 2.0 发送失败，回退到 1.0 卡片")
-    except Exception:
-        logger.exception("构建卡片 2.0 失败，回退到 1.0 卡片")
-    for card in _build_board_cards(board, rooms, task_map):
-        _send_card(chat_id, card)
+            continue
+        failed += 1
+        logger.error(
+            "直播间实时数据卡片发送失败：chat_id=%s 第 %d/%d 条 elements=%d",
+            chat_id,
+            index,
+            len(cards),
+            elements,
+        )
+    if not failed:
+        return
+    _state["lastError"] = f"直播间实时数据卡片发送失败 {failed}/{len(cards)} 条"[:300]
+    # 卡片发不出去必须显式告警，不能静默换成一条纯文本数据糊过去
+    logger.error("直播间实时数据卡片发送失败：%d/%d 条，chat_id=%s", failed, len(cards), chat_id)
+    _send_text(
+        chat_id,
+        f"⚠️ 直播间实时数据卡片有 {failed}/{len(cards)} 条未发出（飞书拒收或接口异常），"
+        "已记录后台错误日志，请联系管理员查看。",
+    )
 
 
 def _card2_module():
@@ -613,230 +686,6 @@ def _load_task_details(rooms: list[dict]) -> dict[str, dict]:
         return {advertiser_id: detail for advertiser_id, detail in pool.map(_one, rooms)}
 
 
-def _build_board_cards(board: dict, rooms: list[dict], task_map: dict[str, dict]) -> list[dict]:
-    """优先一张卡片放全部直播间；放不下就拆卡：1 张汇总 + 每间有任务的直播间各一张。
-
-    任务一律不截断：单间任务太多导致单卡超限时，同一间继续拆成（1/2）（2/2）… 连续编号。
-    """
-    single = _render_board_card(board, rooms, task_map)
-    if _card_fits(single):
-        return [single]
-    logger.info("飞书卡片超限，按直播间拆卡：%s 个直播间", len(rooms))
-    cards = [_render_summary_card(board, rooms, task_map)]
-    for room in rooms:
-        detail = task_map.get(str(room.get("advertiserId") or ""))
-        if not (detail or {}).get("items"):
-            continue  # 0 个任务的直播间已在汇总卡里列出，不再单发空卡
-        cards.extend(_render_room_cards(room, detail))
-    return cards
-
-
-def _render_board_card(board: dict, rooms: list[dict], task_map: dict[str, dict]) -> dict:
-    live_count = sum(1 for room in rooms if room.get("isLive"))
-    elements: list[dict] = [
-        {
-            "tag": "div",
-            "text": {
-                "tag": "lark_md",
-                "content": (
-                    f"**在播 {live_count} 个 / 共 {len(rooms)} 个直播间**\n"
-                    f"统计时间 {_beijing_now()}（按调控中任务数排序，本场口径）"
-                ),
-            },
-        }
-    ]
-    if not rooms:
-        elements.append(
-            {"tag": "div", "text": {"tag": "lark_md", "content": "当前没有在播的直播间。"}}
-        )
-    for room in rooms:
-        detail = task_map.get(str(room.get("advertiserId") or ""))
-        content = _room_markdown(room) + "\n" + _room_tasks_markdown(detail)
-        elements.append({"tag": "hr"})
-        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": content}})
-
-    note = _skipped_note(board)
-    if note:
-        elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": note}]})
-    return _card("直播间实时数据", elements)
-
-
-def _render_summary_card(board: dict, rooms: list[dict], task_map: dict[str, dict]) -> dict:
-    live_count = sum(1 for room in rooms if room.get("isLive"))
-    lines = [
-        f"**在播 {live_count} 个 / 共 {len(rooms)} 个直播间**",
-        f"统计时间 {_beijing_now()}（按调控中任务数排序，本场口径）",
-    ]
-    for index, room in enumerate(rooms, start=1):
-        status = "在播" if room.get("isLive") else (room.get("deliveryStatusLabel") or "未在播")
-        lines.append(
-            f"{index}. {_room_name(room)} · {status} ｜ 调控中 {_task_count(room, task_map)} 个任务"
-        )
-    elements = [
-        {"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}},
-        {
-            "tag": "note",
-            "elements": [
-                {
-                    "tag": "plain_text",
-                    "content": "内容较多，任务明细从下一条起按直播间逐条发送，每间一张；0 个任务的直播间只在上面的汇总里",
-                }
-            ],
-        },
-    ]
-    note = _skipped_note(board)
-    if note:
-        elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": note}]})
-    return _card("直播间实时数据 · 汇总", elements)
-
-
-def _render_room_cards(room: dict, detail: dict) -> list[dict]:
-    head = _room_markdown(room) + "\n" + _room_tasks_header(detail)
-    blocks = [
-        _task_markdown(index, task)
-        for index, task in enumerate(detail.get("items") or [], start=1)
-    ]
-    chunks = _pack_task_blocks(room, head, blocks)
-    total = len(chunks)
-    return [
-        _render_room_card(room, head, "\n".join(chunk), index, total)
-        for index, chunk in enumerate(chunks, start=1)
-    ]
-
-
-def _pack_task_blocks(room: dict, head: str, blocks: list[str]) -> list[list[str]]:
-    """按字节贪心装箱：一张卡放不下的任务顺延到下一张，绝不丢任务。"""
-    chunks: list[list[str]] = []
-    current: list[str] = []
-    for block in blocks:
-        trial = current + [block]
-        if current and not _card_fits(_render_room_card(room, head, "\n".join(trial), 1, 1)):
-            chunks.append(current)
-            current = [block]
-        else:
-            current = trial
-    if current:
-        chunks.append(current)
-    return chunks
-
-
-def _render_room_card(room: dict, head: str, tasks_text: str, page: int, pages: int) -> dict:
-    title = f"直播间实时数据 · {_room_name(room)}"
-    if pages > 1:
-        title += f"（{page}/{pages}）"
-    content = head + ("\n" + tasks_text if tasks_text else "")
-    elements = [
-        {"tag": "div", "text": {"tag": "lark_md", "content": content}},
-        {
-            "tag": "note",
-            "elements": [{"tag": "plain_text", "content": f"统计时间 {_beijing_now()} ｜ 本场口径"}],
-        },
-    ]
-    return _card(title, elements)
-
-
-def _card(title: str, elements: list[dict]) -> dict:
-    return {
-        "config": {"wide_screen_mode": True},
-        "header": {"template": "blue", "title": {"tag": "plain_text", "content": title}},
-        "elements": elements,
-    }
-
-
-def _skipped_note(board: dict) -> str:
-    skipped = board.get("skipped") or []
-    if not skipped:
-        return ""
-    return (
-        f"另有 {len(skipped)} 个账户未展示"
-        f"（大屏单次最多返回 {live_board_service.MAX_BOARD_ACCOUNTS} 个直播间）"
-    )
-
-
-def _room_name(room: dict) -> str:
-    return room.get("advertiserName") or room.get("advertiserId") or "未命名账户"
-
-
-def _room_markdown(room: dict) -> str:
-    status = "在播" if room.get("isLive") else (room.get("deliveryStatusLabel") or "未在播")
-    lines = [
-        f"**{room.get('advertiserName') or room.get('advertiserId') or '未命名账户'}** · {status}"
-        f" · 在线时长 {_duration_text(room.get('liveDurationSeconds'))}",
-        f"本场消耗 {_money(room.get('sessionCost'))} ｜ "
-        f"1h净成交 {_money(room.get('sessionSettleAmount'))}",
-        f"净ROI {_ratio_text(room.get('sessionRoi'))} ｜ "
-        f"日预算使用率 {_budget_text(room)}",
-    ]
-    return "\n".join(lines)
-
-
-def _room_tasks_markdown(detail: dict | None) -> str:
-    if not detail:
-        return "**调控中任务**：—（任务数据未取到）"
-    header = _room_tasks_header(detail)
-    items = detail.get("items") or []
-    if detail.get("available") is False or not items:
-        return header
-    # 编号按直播间独立、从 1 起连续，任务全部展示，不截断
-    blocks = [_task_markdown(index, task) for index, task in enumerate(items, start=1)]
-    return "\n".join([header] + blocks)
-
-
-def _room_tasks_header(detail: dict) -> str:
-    items = detail.get("items") or []
-    if detail.get("available") is False:
-        reason = detail.get("reason") or "任务数据暂不可用"
-        return f"**调控中任务**：—（{reason}）"
-    if not items:
-        return "**调控中任务**：0 个"
-    total_cost = sum(float(item.get("cost") or 0) for item in items)
-    return f"**调控中任务 {len(items)} 个** ｜ 合计消耗 {_money(total_cost)}"
-
-
-def _task_markdown(index: int, task: dict) -> str:
-    """单个任务固定三行，字段不存则整段省略，不用「—」占位：
-
-    1. 序号 + ID + 调控方式（直播间画面追投用「序号 + 直播间画面追投 + 调控方式」）
-    2. 预算 + 时长（控本追投改为 ROI目标 / 出价）
-    3. 消耗 + ROI + 成交单数（无成交时用极短标记）
-    """
-    mode = _boost_mode_label(task)
-    # 直播间画面追投没有可读的视频素材 ID，首行改用固定名称；普通素材追投仍显示任务 ID
-    if task.get("isRoomMaterial"):
-        lines = [f"{index}. 直播间画面追投 ｜ {mode}"]
-    else:
-        lines = [f"{index}. ID:{task.get('taskId') or '—'} ｜ {mode}"]
-
-    second: list[str] = []
-    if task.get("budget") is not None:
-        second.append(f"预算 {_money(task.get('budget'))}")
-    if mode == "控本追投":
-        if task.get("roi2Goal") is not None:
-            second.append(f"ROI目标 {float(task['roi2Goal']):.2f}")
-        if task.get("bid") is not None:
-            second.append(f"出价 {_money(task.get('bid'))}")
-    else:
-        duration = _task_duration_label(task)
-        if duration:
-            second.append(duration)
-    if second:
-        lines.append(TASK_INDENT + " ｜ ".join(second))
-
-    third: list[str] = []
-    if task.get("cost") is not None:
-        third.append(f"消耗 {_money(task.get('cost'))}")
-    pay_orders = int(task.get("payOrderCount") or 0)
-    if pay_orders > 0:
-        if task.get("roi") is not None:
-            third.append(f"ROI {_ratio_text(task.get('roi'))}")
-        third.append(f"成交 {pay_orders}单")
-    else:
-        third.append("成交 0单")
-        third.append("零成交")
-    lines.append(TASK_INDENT + " ｜ ".join(third))
-    return "\n".join(lines)
-
-
 def _boost_mode_label(task: dict) -> str:
     """与批量调控页 boostModeLabel 同一口径。"""
     if task.get("scene") == "SMART_BOOST":
@@ -862,17 +711,6 @@ def _task_duration_label(task: dict) -> str:
         return f"{float(hours):g}小时"
     except (TypeError, ValueError):
         return ""
-
-
-def _card_fits(card: dict) -> bool:
-    return (
-        len(card.get("elements") or []) <= CARD_MAX_ELEMENTS
-        and _card_bytes(card) <= CARD_MAX_BYTES
-    )
-
-
-def _card_bytes(card: dict) -> int:
-    return len(json.dumps(card, ensure_ascii=False).encode("utf-8"))
 
 
 # ---------------- 发送 ----------------
@@ -968,14 +806,16 @@ def _ensure_avatar_key(url: str) -> str:
         )
         result = _get_api_client(lark).im.v1.image.create(request)
         if not result.success():
-            logger.warning("头像上传失败 code=%s msg=%s", result.code, result.msg)
+            _state["errors"] += 1
+            logger.error("头像上传失败 code=%s msg=%s（卡片本次不带头像）", result.code, result.msg)
             return ""
         key = (result.data.image_key if result.data else "") or ""
         if key:
             _AVATAR_KEYS[url] = (key, now)
         return key
     except Exception:
-        logger.warning("头像上传异常，卡片暂不带头像", exc_info=True)
+        _state["errors"] += 1
+        logger.error("头像上传异常，卡片本次不带头像", exc_info=True)
         return ""
 
 
@@ -1095,15 +935,6 @@ def _ratio_text(value) -> str:
     return f"{float(value):.2f}"
 
 
-def _budget_text(room: dict) -> str:
-    if room.get("budgetUnlimited"):
-        return "不限"
-    usage = room.get("budgetUsage")
-    if usage is None:
-        return "—"
-    return f"{float(usage) * 100:.1f}%"
-
-
 def _mask(value: str) -> str:
     if not value:
         return ""
@@ -1116,10 +947,6 @@ def _now() -> str:
 
 def _now_ts() -> float:
     return datetime.now().timestamp()
-
-
-def _beijing_now() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
 __all__ = ["start", "stop", "snapshot"]

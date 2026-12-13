@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# 仅开发/发布前自检需要，生产部署不用装
+pytest==9.2.0

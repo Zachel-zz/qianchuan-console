@@ -65,6 +65,16 @@ npm run dev
 > 注意：上面这段只用于本地开发调试。本机正式服务请用隐藏方式托管，不要直接跑 `python -m uvicorn`——前台启动会弹出一个可见的控制台窗口，并且绕过守护脚本。
 > 重启正式服务：`powershell -ExecutionPolicy Bypass -File scripts\restart-hidden.ps1`（停服务后由计划任务 `QianchuanOps-Web` 隐藏拉起）。
 
+## 发布前自检（飞书卡片改动必跑）
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt   # 首次
+.\.venv\Scripts\python.exe -m pytest tests -q                      # 发布前跑一次
+```
+
+覆盖：卡片 2.0 元素数悬崖（4 间房 11 条任务=191 元素可发、12 条=202 元素必超飞书 200 上限）、拆卡后每张 ≤190 元素、控本追投只有「暂停」、头部「在播 X / 共 Y」用全局总数、每日预算提醒卡。
+
 ## 演示账号
 
 | 账号 | 密码 | 角色 | 能看到什么 |
