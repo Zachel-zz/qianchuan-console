@@ -247,14 +247,79 @@
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="投放设置" min-width="150">
+            <el-table-column label="投放设置" min-width="210">
               <template #default="{ row }">
-                <div class="pc-plan__setting">
-                  日预算 <b>¥{{ formatMoney(row.budget) }}</b>
-                </div>
-                <div class="pc-plan__setting">
-                  综合ROI目标 <b>{{ row.roiGoal == null ? '未知' : row.roiGoal }}</b>
-                </div>
+                <el-popover
+                  :visible="isCellEditing(row, 'budget')"
+                  placement="bottom-start"
+                  :width="300"
+                  @update:visible="(visible) => onCellPopoverToggle(visible)"
+                >
+                  <template #reference>
+                    <div
+                      class="pc-plan__setting pc-plan__setting--editable"
+                      :title="row.editable ? '点击修改日预算' : row.blockedReason"
+                      @click="beginCellEdit(row, 'budget')"
+                    >
+                      日预算
+                      <b>{{ row.budget == null ? '不限' : `¥${formatMoney(row.budget)}` }}</b>
+                      <el-icon v-if="row.editable" class="pc-plan__pencil"><EditPen /></el-icon>
+                    </div>
+                  </template>
+                  <div class="pc-cell-edit">
+                    <div class="pc-cell-edit__label">日预算 <b class="pc-cell-edit__req">*</b></div>
+                    <el-input v-model="cellEdit.value" class="pc-cell-edit__input" placeholder="请输入">
+                      <template #suffix>元</template>
+                    </el-input>
+                    <p class="pc-cell-edit__hint">预算需要在 300~999999999.99 之间</p>
+                    <div class="pc-cell-edit__actions">
+                      <el-button size="small" @click="closeCellEdit">取消</el-button>
+                      <el-button
+                        size="small"
+                        type="primary"
+                        :loading="cellEdit.saving"
+                        @click="saveCellEdit(row)"
+                      >
+                        确定
+                      </el-button>
+                    </div>
+                  </div>
+                </el-popover>
+
+                <el-popover
+                  :visible="isCellEditing(row, 'roiGoal')"
+                  placement="bottom-start"
+                  :width="300"
+                  @update:visible="(visible) => onCellPopoverToggle(visible)"
+                >
+                  <template #reference>
+                    <div
+                      class="pc-plan__setting pc-plan__setting--editable"
+                      :title="row.editable ? '点击修改综合ROI目标' : row.blockedReason"
+                      @click="beginCellEdit(row, 'roiGoal')"
+                    >
+                      综合ROI目标
+                      <b>{{ row.roiGoal == null ? '未知' : row.roiGoal }}</b>
+                      <el-icon v-if="row.editable" class="pc-plan__pencil"><EditPen /></el-icon>
+                    </div>
+                  </template>
+                  <div class="pc-cell-edit">
+                    <div class="pc-cell-edit__label">综合ROI目标 <b class="pc-cell-edit__req">*</b></div>
+                    <el-input v-model="cellEdit.value" class="pc-cell-edit__input" placeholder="请输入" />
+                    <p class="pc-cell-edit__hint">ROI目标需在 0.01~100 之间，最多两位小数</p>
+                    <div class="pc-cell-edit__actions">
+                      <el-button size="small" @click="closeCellEdit">取消</el-button>
+                      <el-button
+                        size="small"
+                        type="primary"
+                        :loading="cellEdit.saving"
+                        @click="saveCellEdit(row)"
+                      >
+                        确定
+                      </el-button>
+                    </div>
+                  </div>
+                </el-popover>
               </template>
             </el-table-column>
             <el-table-column v-if="planSlice === 'self'" label="营销服务" min-width="160">
@@ -281,7 +346,7 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="调控工具" width="176" align="center">
+            <el-table-column label="调控工具" width="204" align="center">
               <template #default="{ row }">
                 <el-button
                   link
@@ -680,6 +745,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { EditPen } from '@element-plus/icons-vue'
 
 import CatalogSummary from '@/components/catalog/CatalogSummary.vue'
 import ProductLibraryTable from '@/components/catalog/ProductLibraryTable.vue'
@@ -1132,6 +1198,76 @@ const currentOptStatus = (row) => {
   return row?.inDelivery ? 'ENABLE' : 'DISABLE'
 }
 
+// 投放设置列内联编辑：点日预算 / 综合ROI目标 → 小弹层改完直接提交平台
+const cellEdit = reactive({ planId: '', field: '', value: '', saving: false })
+
+const isCellEditing = (row, field) =>
+  cellEdit.planId === String(row.planId) && cellEdit.field === field
+
+const beginCellEdit = (row, field) => {
+  if (!row?.editable) return
+  if (isCellEditing(row, field)) return
+  cellEdit.planId = String(row.planId)
+  cellEdit.field = field
+  cellEdit.value = field === 'budget' ? row.budget ?? '' : row.roiGoal ?? ''
+  cellEdit.saving = false
+}
+
+const closeCellEdit = () => {
+  cellEdit.planId = ''
+  cellEdit.field = ''
+  cellEdit.value = ''
+  cellEdit.saving = false
+}
+
+const onCellPopoverToggle = (visible) => {
+  if (!visible) closeCellEdit()
+}
+
+const saveCellEdit = async (row) => {
+  const field = cellEdit.field
+  const raw = String(cellEdit.value ?? '').trim()
+  const label = field === 'budget' ? '日预算' : '综合ROI目标'
+  if (!raw) {
+    ElMessage.warning(`请填写${label}`)
+    return
+  }
+  if (!/^\d+(\.\d{1,2})?$/.test(raw)) {
+    ElMessage.warning(`${label}需为数字，最多两位小数`)
+    return
+  }
+  const value = Number(raw)
+  if (field === 'budget' && (value < 300 || value > 999999999.99)) {
+    ElMessage.warning('日预算需要在 300~999999999.99 之间')
+    return
+  }
+  if (field === 'roiGoal' && (value < 0.01 || value > 100)) {
+    ElMessage.warning('ROI目标需在 0.01~100 之间')
+    return
+  }
+  const before = field === 'budget' ? row.budget : row.roiGoal
+  if (before != null && Math.abs(Number(before) - value) < 0.005) {
+    ElMessage.warning(`${label}与当前值相同，无需修改`)
+    return
+  }
+  cellEdit.saving = true
+  try {
+    await updateProductPlan({
+      advertiserId: accountStore.currentAccountId,
+      planId: row.planId,
+      [field]: value,
+      confirmed: true,
+    })
+    ElMessage.success(`${label}已更新`)
+    closeCellEdit()
+    loadPlans(true)
+  } catch (error) {
+    ElMessage.error(describeApiError(error))
+  } finally {
+    cellEdit.saving = false
+  }
+}
+
 const openEditPlan = (row) => {
   if (!row?.editable) return
   // 同步把计划带入下方「调控任务」切片
@@ -1414,6 +1550,58 @@ defineExpose({ reloadPlans: loadPlans })
   font-size: 11.5px;
   line-height: 1.7;
   color: var(--qc-ink-2);
+}
+
+/* 投放设置：点数字直接改预算 / ROI */
+.pc-plan__setting--editable {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  cursor: pointer;
+  border-radius: 3px;
+}
+
+.pc-plan__setting--editable:hover {
+  color: var(--qc-primary);
+}
+
+.pc-plan__pencil {
+  font-size: 12px;
+  color: var(--qc-ink-3);
+  opacity: 0.8;
+}
+
+.pc-plan__setting--editable:hover .pc-plan__pencil {
+  color: var(--qc-primary);
+  opacity: 1;
+}
+
+.pc-cell-edit__label {
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--qc-ink-2);
+}
+
+.pc-cell-edit__req {
+  color: var(--qc-danger, #f56c6c);
+}
+
+.pc-cell-edit__input {
+  width: 100%;
+}
+
+.pc-cell-edit__hint {
+  margin: 6px 0 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--qc-ink-3);
+}
+
+.pc-cell-edit__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .pc-plan__setting b {
