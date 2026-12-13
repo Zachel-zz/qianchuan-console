@@ -2,6 +2,7 @@ from datetime import date, datetime
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -19,6 +20,7 @@ from app.services import (
     dashboard_service,
     material_board_service,
     material_pool_service,
+    material_video_service,
     polling_service,
 )
 from app.services.scope_service import get_visible_advertiser_ids
@@ -273,6 +275,74 @@ def material_cover(
             "Cache-Control": f"private, max-age={int(result.get('maxAge') or 0)}",
             "ETag": f'"{result.get("hash") or ""}"',
             "X-Cover-Cache": result.get("cache") or "",
+        },
+    )
+
+
+@router.get("/dashboard/materials/video/meta")
+def material_video_meta(
+    advertiserId: str,
+    materialIds: str = "",
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """素材原片本地缓存状态：只读，不触发拉流。"""
+    if advertiserId not in get_visible_advertiser_ids(db, user):
+        raise HTTPException(status_code=403, detail="无该账户数据权限")
+    ids = [item.strip() for item in materialIds.split(",") if item.strip()][:100]
+    return material_video_service.video_meta(db, advertiserId, ids)
+
+
+@router.get("/dashboard/materials/video")
+def material_video(
+    advertiserId: str,
+    materialId: str,
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """素材原片：优先返回本地缓存 mp4，未缓存时按直链拉一次并落盘。
+
+    千川素材直链带签名、约 1 小时过期，所以不能把地址直接交给前端；
+    本地缓存同时也给诊断线复用，不必每次重下。
+    """
+    if advertiserId not in get_visible_advertiser_ids(db, user):
+        raise HTTPException(status_code=403, detail="无该账户数据权限")
+    result = material_video_service.ensure_cached(db, advertiserId, materialId)
+    if not result.get("ok"):
+        # 抖音主页链接可作兜底：前端弹窗在无权限时提供「打开抖音视频」入口
+        try:
+            aweme_url = next(
+                iter(
+                    material_pool_service.aweme_link_map(
+                        db, {(str(advertiserId), str(materialId))}
+                    ).values()
+                ),
+                "",
+            )
+        except Exception:  # noqa: BLE001 - 兜底字段失败不影响错误返回
+            aweme_url = ""
+        detail = {
+            "code": (
+                "MATERIAL_VIDEO_NO_PERMISSION"
+                if result.get("code") == "no_permission"
+                else "MATERIAL_VIDEO_NOT_FOUND"
+            ),
+            "message": result.get("error") or "未取到原片",
+            "hint": result.get("hint") or "",
+            "awemeUrl": aweme_url,
+        }
+        raise HTTPException(
+            status_code=424 if result.get("code") == "no_permission" else 404,
+            detail=detail,
+        )
+    path = result["path"]
+    return FileResponse(
+        path,
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Video-Cache": "hit" if result.get("fromCache") else "miss",
+            "X-Video-Bytes": str(result.get("bytes") or 0),
         },
     )
 

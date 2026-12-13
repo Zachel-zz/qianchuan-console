@@ -61,6 +61,14 @@ class Settings(BaseSettings):
     qc_access_token: str = ""
     qc_token_file: str = ""
 
+    # 素材原片直链代理（用户自有中转服务，可选）：
+    # 支持 {advertiserId} / {materialId} / {videoId} 三个占位符，
+    # 返回 JSON 里任意层级出现 http 视频地址即可被解析；留空则只走千川官方接口。
+    material_video_proxy_url: str = ""
+    # 代理需要的额外请求头，格式 "Key: Value"，多条用 | 分隔
+    material_video_proxy_headers: str = ""
+    material_video_proxy_timeout: float = 15.0
+
     # 飞书群机器人（只读 MVP）：长连接事件订阅，跟随后端进程启动
     feishu_bot_enabled: bool = True
     feishu_app_id: str = ""

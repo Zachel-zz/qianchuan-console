@@ -53,6 +53,17 @@ export const fetchMaterialCover = (params, config = {}) =>
     silent: true,
     ...config,
   })
+// 原片：后端按千川素材接口解析直链并落盘缓存，前端按 blob 播放
+export const fetchMaterialVideo = (params, config = {}) =>
+  request.get('/dashboard/materials/video', {
+    params,
+    responseType: 'blob',
+    silent: true,
+    ...config,
+  })
+// 原片缓存状态（是否已落盘、直链过期时间），列表侧只读查询
+export const fetchMaterialVideoMeta = (params, config = {}) =>
+  request.get('/dashboard/materials/video/meta', { params, silent: true, ...config })
 export const fetchAdvertisers = () => request.get('/advertisers')
 // 只刷余额（后端 5 分钟 TTL 节流，不触发报表/整页数据刷新）
 export const fetchAdvertiserBalances = () =>

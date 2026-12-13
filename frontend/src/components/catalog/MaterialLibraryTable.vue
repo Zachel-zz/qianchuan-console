@@ -189,7 +189,10 @@
               @click.stop
             >{{ row.name || '未知素材' }}</a>
             <div v-else class="mcell__name" :title="row.name">{{ row.name || '未知素材' }}</div>
-            <div class="mcell__sub mono">ID {{ row.materialId }}</div>
+            <div class="mcell__sub mono">
+              ID {{ row.materialId }}
+              <el-button link type="primary" size="small" @click="openVideo(row)">原片</el-button>
+            </div>
           </div>
         </div>
       </template>
@@ -260,11 +263,21 @@
     </el-table-column>
     <el-table-column label="投放天数" width="90" align="center" prop="days" />
   </el-table>
+
+  <MaterialVideoDialog
+    v-model="videoOpen"
+    :advertiser-id="videoRow?.advertiserId || ''"
+    :material-id="String(videoRow?.materialId || '')"
+    :name="videoRow?.name || ''"
+  />
 </template>
 
 <script setup>
+import { ref } from 'vue'
+
 import HScrollBox from '@/components/common/HScrollBox.vue'
 import MaterialCover from '@/components/common/MaterialCover.vue'
+import MaterialVideoDialog from '@/components/common/MaterialVideoDialog.vue'
 import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
@@ -276,6 +289,14 @@ defineProps({
   loading: { type: Boolean, default: false },
   attached: { type: String, default: 'attached' },
 })
+
+// 原片播放：直链是带签名的短时地址，统一走后端代理并落盘，前端只吃 blob
+const videoOpen = ref(false)
+const videoRow = ref(null)
+const openVideo = (row) => {
+  videoRow.value = row
+  videoOpen.value = true
+}
 
 const metricParts = (row) => [
   { label: '合计（全部视频素材）', metrics: row.total || {} },
