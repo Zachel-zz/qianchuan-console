@@ -192,7 +192,6 @@
             row-key="planId"
             size="small"
             border
-            max-height="720"
             scrollbar-always-on
             empty-text="所选周期内没有计划"
             @expand-change="onPlanExpand"
@@ -206,7 +205,6 @@
                     :rows="planProductsCache[row.planId]?.products || []"
                     :loading="Boolean(planProductsCache[row.planId]?.loading)"
                     hide-tail-columns
-                    :max-height="600"
                   />
                   <p
                     v-if="!planProductsCache[row.planId]?.loading && !planProductsCache[row.planId]?.products?.length"
