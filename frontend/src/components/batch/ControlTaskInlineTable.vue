@@ -38,7 +38,14 @@
           展开素材行为 1h 净成交口径
         </template>
       </span>
-      <el-button size="small" :loading="loading" @click="load(true)">刷新</el-button>
+      <el-button
+        size="small"
+        :loading="loading"
+        :disabled="refreshLeft > 0"
+        @click="onManualRefresh"
+      >
+        {{ refreshLeft > 0 ? `刷新（${refreshLeft}s）` : '刷新' }}
+      </el-button>
     </div>
 
     <el-alert v-if="error" type="error" :closable="false" show-icon :title="error" />
@@ -816,7 +823,30 @@ const nowTs = ref(Date.now())
 const clockTimer = setInterval(() => {
   nowTs.value = Date.now()
 }, 60_000)
-onUnmounted(() => clearInterval(clockTimer))
+// 手动刷新冷却：按钮 30 秒内不可再点，避免连点把 control_task/list 打成 40100
+const REFRESH_COOLDOWN_SECONDS = 30
+const refreshLeft = ref(0)
+let refreshCdTimer = null
+const startRefreshCooldown = () => {
+  refreshLeft.value = REFRESH_COOLDOWN_SECONDS
+  if (refreshCdTimer) return
+  refreshCdTimer = setInterval(() => {
+    refreshLeft.value = Math.max(0, refreshLeft.value - 1)
+    if (!refreshLeft.value) {
+      clearInterval(refreshCdTimer)
+      refreshCdTimer = null
+    }
+  }, 1000)
+}
+const onManualRefresh = () => {
+  if (refreshLeft.value > 0) return
+  startRefreshCooldown()
+  load(true)
+}
+onUnmounted(() => {
+  clearInterval(clockTimer)
+  if (refreshCdTimer) clearInterval(refreshCdTimer)
+})
 
 const parseIso = (value) => {
   if (!value) return 0
@@ -1279,6 +1309,10 @@ const load = async (force = false, quiet = false) => {
     // 「刷新」按钮强制回源：调控中任务绕过 5 分钟快照缓存；可恢复任务回源平台清理已删除任务
     if (force) params.refresh = true
     const result = await fetcher(params, { silent: true })
+    // 后端发现距上次回源不足 20 秒：返回的是快照而不是新请求，明确提示避免误以为刷新了
+    if (force && !quiet && result?.refreshThrottled) {
+      ElMessage.info(result.refreshNotice || '距上次回源过近，本次直接复用快照')
+    }
     if (result?.available === false) {
       rows.value = []
       error.value = result.reason || (isRecoverable.value ? '可恢复任务拉取失败' : '调控任务拉取失败')
@@ -1379,6 +1413,7 @@ onUnmounted(() => {
 // 平台写后读有 1s 左右延迟，延迟回读避免把旧值写进 5 分钟缓存。
 const refreshAfterMutation = () => {
   collapseEdit()
+  startRefreshCooldown()
   if (refreshTimer) clearTimeout(refreshTimer)
   refreshTimer = window.setTimeout(async () => {
     refreshTimer = null
@@ -1467,7 +1502,14 @@ const openEdit = async (row) => {
   }
   try {
     const result = await fetchLiveBoardTaskEditOptions(
-      { advertiser_id: props.advertiserId, ad_id: adId, task_id: row.taskId },
+      {
+        advertiser_id: props.advertiserId,
+        ad_id: adId,
+        task_id: row.taskId,
+        // 展开行已知 scene 且在投：后端只查该 scene 的 PROCESSING（1 条），不再翻三段历史
+        scene: row.scene || '',
+        active_only: row.active ? 1 : 0,
+      },
       { silent: true },
     )
     edit.options = result

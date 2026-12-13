@@ -79,6 +79,8 @@ READ_FAILURE_NOTE = (
 )
 
 CONTROL_TASK_DETAIL_TTL_SECONDS = 300
+# 手动刷新最小回源间隔：20 秒内重复点「刷新」直接复用快照，避免连点打爆接口
+CONTROL_TASK_FORCE_MIN_INTERVAL_SECONDS = 20
 # 在投调控任务是「点开就看」的交互页：给上游等待设硬预算，超过就先出上次结果，
 # 不允许为了等 40100 的 45 秒接口暂停把前端 30 秒超时打满。
 CONTROL_TASK_PANEL_WAIT_BUDGET_SECONDS = 15
@@ -163,6 +165,13 @@ def cached_task_items(
         "cacheAgeSeconds": age,
         "stale": age >= TASK_CACHE_TTL_SECONDS,
     }
+
+
+def task_items_cache_key(
+    advertiser_id: str, ad_id: str, include_inactive: bool = True, only_disabled: bool = False
+) -> str:
+    """编辑面板任务快照的缓存 key（key 定义放这里，面板与编辑共用一份）。"""
+    return f"{advertiser_id}:{ad_id}:tasks:{int(include_inactive)}:{int(only_disabled)}"
 
 
 def cache_task_items(cache_key: str, items: list[dict], generated_at: str) -> None:
@@ -1763,6 +1772,10 @@ def _task_item(
         "bid": raw.get("bid"),
         "roi2Goal": raw.get("roi2Goal"),
         "smartBidType": raw.get("smartBidType"),
+        # 编辑面板靠这两个字段判断控成本目标是「净成交ROI」还是「成交出价」，
+        # 面板快照被编辑面板复用时必须带上，否则会判错目标类型
+        "externalActionName": raw.get("externalActionName") or "",
+        "deepExternalActionName": raw.get("deepExternalActionName") or "",
         "isLongTerm": is_long_term,
         "durationHours": raw.get("durationHours"),
         "createTime": raw.get("createTime"),
@@ -1781,6 +1794,8 @@ def _task_item(
         else _ratio(settle_amount or 0, cost or 0),
         "hasDeal": has_deal,
         "materialCount": len(materials),
+        # 编辑面板的素材清单以 materialIds 为准；面板快照被复用时必须一并带上
+        "materialIds": task_material_ids,
         "materials": materials,
         # 素材类型为直播间画面的追投任务：前端据此显示头像 +「直播间画面追投」。
         # screenMaterialId = 该计划唯一的直播画面素材 ID，前端用它识别编辑态素材行。
@@ -1801,6 +1816,16 @@ def _control_task_details(
     """
     now = time.time()
     cached = _TASK_DETAIL_CACHE.get(advertiser_id)
+    # 连点「刷新」：距上次回源不足 20 秒直接复用快照，不去打 control_task/list
+    if force and cached and 0 <= now - cached["at"] < CONTROL_TASK_FORCE_MIN_INTERVAL_SECONDS:
+        value = dict(cached["value"])
+        value["cacheHit"] = True
+        value["cacheAgeSeconds"] = int(now - cached["at"])
+        value["refreshThrottled"] = True
+        value["refreshNotice"] = (
+            f"距上次回源仅 {int(now - cached['at'])} 秒，本次直接复用快照"
+        )
+        return value
     if not force and cached and now - cached["at"] < CONTROL_TASK_DETAIL_TTL_SECONDS:
         # 缓存命中时保留原始 generatedAt，并把命中状态与缓存年龄带给前端
         value = dict(cached["value"])
@@ -2174,6 +2199,22 @@ def _control_task_details(
             "zero": "「无成交」判定 = 任务/素材的 1h 净成交单数为 0 且 1h 净成交金额为 0（ROI 为 0 或空同样标注）。",
         },
     }
+    # 面板结果与「展开任务」共用同一份数据：按 ad 摊平写入编辑面板任务快照缓存，
+    # 这样 5 分钟内展开任意任务都是缓存命中，不再重复 control_task/list 六连查。
+    # 只在没有分段失败时写入，避免把不完整列表当成完整快照（会把任务误判成不存在）。
+    if not errors:
+        items_by_ad: dict[str, list[dict]] = {}
+        for item in items:
+            item_ad = str(item.get("adId") or "")
+            if item_ad:
+                items_by_ad.setdefault(item_ad, []).append(item)
+        for item_ad, ad_items in items_by_ad.items():
+            cache_task_items(
+                task_items_cache_key(advertiser_id, item_ad, True, False),
+                ad_items,
+                value["generatedAt"],
+            )
+
     _TASK_DETAIL_CACHE[advertiser_id] = {"at": now, "value": value}
     return value
 

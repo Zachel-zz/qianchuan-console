@@ -261,13 +261,15 @@ def get_task_edit_options(
     advertiser_id: str = Query(..., description="账户 ID"),
     ad_id: str = Query(..., description="全域计划 ID"),
     task_id: str = Query(..., description="调控任务 ID"),
+    scene: str = Query("", description="任务所属 scene，展开时用于窄查（只查该 scene 的在投任务）"),
+    active_only: bool = Query(False, description="已知任务是调控中，只查 PROCESSING"),
     user: User = Depends(require_permission(Perm.LIVE_TASK_EDIT)),
     db: Session = Depends(get_db),
 ):
     """返回任务当前值、可改字段与约束，供弹窗直接渲染。"""
     try:
         return control_task_edit_service.get_edit_options(
-            db, user, advertiser_id, ad_id, task_id
+            db, user, advertiser_id, ad_id, task_id, scene=scene, active_only=active_only
         )
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)

@@ -63,7 +63,10 @@ SCENE_LABELS = {
 def _task_items_cache_key(
     advertiser_id: str, ad_id: str, include_inactive: bool, only_disabled: bool
 ) -> str:
-    return f"{advertiser_id}:{ad_id}:tasks:{int(include_inactive)}:{int(only_disabled)}"
+    # key 定义收敛到 live_board_service：面板写快照与编辑读快照必须完全同一把 key
+    return live_board_service.task_items_cache_key(
+        advertiser_id, ad_id, include_inactive, only_disabled
+    )
 
 
 # 编辑面板读路径：最多等 12 秒接口冷却，超过就直接降级/报错，不把前端 30 秒超时打满。
@@ -231,6 +234,7 @@ def _fetch_task_items(
     include_inactive: bool,
     only_disabled: bool,
     max_wait: float | None = None,
+    scene: str = "",
 ) -> list[dict]:
     source = get_metrics_source(db)
     if not hasattr(source, "fetch_control_tasks"):
@@ -243,6 +247,10 @@ def _fetch_task_items(
         kwargs["max_wait"] = max_wait
     if only_disabled:
         kwargs["only_disabled"] = True
+    # 展开任务时已知所属 scene 且仍为调控中：只查该 scene 的 PROCESSING（1 条查询），
+    # 不再为「近 7 天 + DISABLE + PROCESSING」翻三段历史
+    if scene:
+        kwargs["scene"] = scene
     result = source.fetch_control_tasks(
         advertiser_id, ad_id, MARKETING_GOAL, **kwargs
     )
@@ -384,6 +392,49 @@ def _load_tasks(
     return items
 
 
+def _try_narrowed_active_task(
+    db: Session,
+    advertiser_id: str,
+    ad_id: str,
+    task_id: str,
+    scene: str,
+    meta: dict | None = None,
+) -> dict | None:
+    """展开行已知 scene 且任务是调控中：只查该 scene 的 PROCESSING（1 条上游查询）。
+
+    不写缓存（只覆盖单个 scene / 在投状态，不能当成完整近 7 天快照）；
+    查不到或撞冷却时返回 None，由调用方回退完整查询。
+    """
+    try:
+        items = _fetch_task_items(
+            db,
+            advertiser_id,
+            ad_id,
+            include_inactive=False,
+            only_disabled=False,
+            max_wait=EDIT_OPTIONS_WAIT_BUDGET_SECONDS,
+            scene=scene,
+        )
+    except ControlTaskEditError:
+        return None
+    for item in items:
+        if str(item.get("taskId")) == str(task_id):
+            _inject_screen_material(db, advertiser_id, ad_id, items)
+            if meta is not None:
+                meta.update(
+                    {
+                        "cacheHit": False,
+                        "cacheAgeSeconds": 0,
+                        "generatedAt": utcnow().isoformat(timespec="seconds"),
+                        "stale": False,
+                        "staleReason": "",
+                        "dataSource": "live",
+                    }
+                )
+            return item
+    return None
+
+
 def _find_task(
     db: Session,
     advertiser_id: str,
@@ -391,14 +442,39 @@ def _find_task(
     task_id: str,
     use_cache: bool = False,
     meta: dict | None = None,
+    scene: str = "",
+    active_only: bool = False,
 ) -> dict:
-    items = _load_tasks(db, advertiser_id, ad_id, use_cache=use_cache, meta=meta)
-    for item in items:
-        if str(item.get("taskId")) == str(task_id):
-            return item
     if use_cache:
-        # 缓存/降级快照里没有该任务（例如刚在千川后台新建、尚未触发本系统缓存失效）：
-        # 在同一 12 秒预算内回源一次并回填缓存；冷却中则明确报错，不无限等。
+        # ① 先读任务快照：面板刚回源时已按同一 key 写入，展开直接命中（0 条上游请求）
+        cache_key = _task_items_cache_key(advertiser_id, ad_id, True, False)
+        cached = live_board_service.cached_task_items(cache_key)
+        if cached is not None:
+            cached_items = cached["items"]
+            _inject_screen_material(db, advertiser_id, ad_id, cached_items)
+            for item in cached_items:
+                if str(item.get("taskId")) == str(task_id):
+                    if meta is not None:
+                        meta.update(
+                            {
+                                "cacheHit": True,
+                                "cacheAgeSeconds": cached["cacheAgeSeconds"],
+                                "generatedAt": cached["generatedAt"],
+                                "stale": False,
+                                "staleReason": "",
+                                "dataSource": "cache",
+                            }
+                        )
+                    return item
+        # ② 快照里没有（例如刚在千川后台新建）：先按展开提示窄查 1 条，
+        #    仍找不到才回退完整「近 7 天 + DISABLE + PROCESSING」查询
+        if scene and active_only:
+            narrowed = _try_narrowed_active_task(
+                db, advertiser_id, ad_id, task_id, scene, meta=meta
+            )
+            if narrowed is not None:
+                return narrowed
+        # ③ 完整回源一次并回填缓存；冷却中则明确报错，不无限等
         items = _load_tasks(
             db, advertiser_id, ad_id, use_cache=True, force_refresh=True, meta=meta
         )
@@ -410,15 +486,37 @@ def _find_task(
                 f"接口冷却中，当前快照未包含该任务：{meta.get('staleReason') or '请稍后重试'}",
                 503,
             )
+    else:
+        items = _load_tasks(db, advertiser_id, ad_id, use_cache=False)
+        for item in items:
+            if str(item.get("taskId")) == str(task_id):
+                return item
     raise ControlTaskEditError("未找到该调控任务（可能已删除或不在近 7 天范围）", 404)
 
 
-def get_edit_options(db: Session, user: User, advertiser_id: str, ad_id: str, task_id: str) -> dict:
+def get_edit_options(
+    db: Session,
+    user: User,
+    advertiser_id: str,
+    ad_id: str,
+    task_id: str,
+    scene: str = "",
+    active_only: bool = False,
+) -> dict:
     _ensure_visible(db, user, advertiser_id)
     # 读路径复用任务列表的 300 秒缓存：打开面板不再每次回源。
     # 写操作仍强制回源（见 update_task / update_status），缓存只影响展示。
     meta: dict = {}
-    task = _find_task(db, advertiser_id, ad_id, task_id, use_cache=True, meta=meta)
+    task = _find_task(
+        db,
+        advertiser_id,
+        ad_id,
+        task_id,
+        use_cache=True,
+        meta=meta,
+        scene=scene,
+        active_only=active_only,
+    )
     target = _target_type(task)
     return {
         "task": _task_view(task),
