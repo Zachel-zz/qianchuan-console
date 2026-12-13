@@ -59,13 +59,26 @@ def plan_source(db: Session, advertiser_id: str, plan_id: str) -> str:
 
 
 def assert_controllable(db: Session, advertiser_id: str, plan_id: str) -> None:
-    """商品计划可调控校验；不满足时抛 ValueError，由上层转成 400。"""
+    """商品计划可调控校验（一键起量/素材追投）；不满足时抛 ValueError。"""
     source = plan_source(db, advertiser_id, plan_id)
     if source == FULL_SHOP_SOURCE:
         raise ValueError("全店托管计划仅支持只读查看，不提供调控入口")
     if source not in SELF_SOURCES:
         raise ValueError("无法确认该计划属于商品自选，暂不允许调控")
     return None
+
+
+def assert_product_plan(db: Session, advertiser_id: str, plan_id: str) -> str:
+    """计划本体可写校验（删除/开关/预算/ROI）。
+
+    千川 status/update 文档：opt_status=DELETE「当且仅当 ad_ids 为推商品计划时支持」，
+    商品全域下的「商品自选」和「全店托管」都属于推商品计划，千川后台也提供删除与
+    开启/关闭开关，因此这里对两类计划都放行；来源无法确认的计划才拒绝。
+    """
+    source = plan_source(db, advertiser_id, plan_id)
+    if source in SELF_SOURCES or source == FULL_SHOP_SOURCE:
+        return source
+    raise ValueError("无法确认该计划属于商品计划，暂不允许操作")
 
 
 def ensure_plan_cache(
@@ -273,7 +286,8 @@ def build_plan_view(
                 "planTypeLabel": type_label,
                 "controllable": controllable,
                 "editable": True,
-                "deletable": controllable,
+                # 商品自选与全店托管都属于推商品计划，删除接口对两者开放
+                "deletable": plan_type in ("self", "full"),
                 "blockedReason": blocked_reason,
                 "metrics": fact.get("metrics"),
                 # 接口未返回的字段显式给 None，前端展示未知，不猜
@@ -345,7 +359,8 @@ def build_plan_view(
                 "controllable": controllable,
                 # 全店托管支持改预算/ROI/开关，但不支持一键起量/素材追投
                 "editable": True,
-                "deletable": controllable,
+                # 商品自选与全店托管都属于推商品计划，删除接口对两者开放
+                "deletable": plan_type in ("self", "full"),
                 "blockedReason": blocked_reason,
                 "metrics": fact.get("metrics"),
                 "freeShipping": None,
@@ -542,12 +557,13 @@ def update_product_plan(
 def delete_product_plan(db: Session, advertiser_id: str, plan_id: str) -> dict:
     """删除推商品计划：调千川 uni_promotion/ad/status/update（opt_status=DELETE）。
 
-    官方说明 opt_status=DELETE 当且仅当 ad_ids 为推商品计划时支持；全店托管等不可控计划会被拦截。
+    商品自选与全店托管都属于推商品计划，官方文档明确 DELETE 对该类计划开放；
+    千川后台全店托管计划同样提供删除入口，因此这里不再拦截全店托管。
     """
     from app.datasource.base import SourceStatus
     from app.datasource.factory import get_metrics_source
 
-    assert_controllable(db, advertiser_id, str(plan_id))
+    assert_product_plan(db, advertiser_id, str(plan_id))
     source = get_metrics_source(db)
     if not hasattr(source, "delete_product_plan"):
         raise ValueError("当前数据源（mock）不支持删除计划")

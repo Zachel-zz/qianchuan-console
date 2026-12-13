@@ -281,7 +281,7 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="调控工具" width="128" align="center">
+            <el-table-column label="调控工具" width="176" align="center">
               <template #default="{ row }">
                 <el-button
                   link
@@ -292,12 +292,21 @@
                 >
                   编辑
                 </el-button>
+                <el-button
+                  link
+                  :type="row.inDelivery ? 'warning' : 'success'"
+                  :disabled="!row.editable"
+                  :title="row.inDelivery ? '关闭后计划立即停止投放' : '开启后计划恢复投放'"
+                  @click="togglePlanStatus(row)"
+                >
+                  {{ row.inDelivery ? '关闭' : '开启' }}
+                </el-button>
                 <el-button link @click="openLog(row)">日志</el-button>
                 <el-button
                   link
                   type="danger"
                   :disabled="!row.deletable"
-                  :title="row.deletable ? '' : '全店托管计划不支持删除，可在千川后台关闭投放'"
+                  :title="row.deletable ? '删除计划（不可恢复）' : '该计划来源未知，暂不支持删除'"
                   @click="handleDeletePlan(row)"
                 >
                   删除
@@ -1134,6 +1143,36 @@ const openEditPlan = (row) => {
   editPlanVisible.value = true
 }
 
+// 快速开启 / 关闭计划：商品自选与全店托管都走 uni_promotion/ad/status/update
+const togglePlanStatus = async (row) => {
+  if (!row?.editable) return
+  const enable = !row.inDelivery
+  const action = enable ? '开启' : '关闭'
+  try {
+    await ElMessageBox.confirm(
+      enable
+        ? `将开启计划「${row.name || row.planId}」，开启后立即恢复投放。确认开启？`
+        : `将关闭计划「${row.name || row.planId}」，关闭后立即停止投放（计划保留，可再次开启）。确认关闭？`,
+      `${action}计划确认`,
+      { type: 'warning', confirmButtonText: `确认${action}`, cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await updateProductPlan({
+      advertiserId: accountStore.currentAccountId,
+      planId: row.planId,
+      optStatus: enable ? 'ENABLE' : 'DISABLE',
+      confirmed: true,
+    })
+    ElMessage.success(`计划已${action}`)
+    loadPlans(true)
+  } catch (error) {
+    ElMessage.error(describeApiError(error))
+  }
+}
+
 const submitEditPlan = async () => {
   const row = editPlanRow.value
   if (!row) return
@@ -1185,7 +1224,7 @@ const submitEditPlan = async () => {
 
 // 删除计划：调千川 uni_promotion/ad/status/update（opt_status=DELETE），仅推商品计划支持
 const handleDeletePlan = async (row) => {
-  if (!row?.controllable) return
+  if (!row?.deletable) return
   try {
     await ElMessageBox.confirm(
       `将删除计划「${row.name || row.planId}」（ID ${row.planId}）。\n删除后不可恢复，确认继续？`,
