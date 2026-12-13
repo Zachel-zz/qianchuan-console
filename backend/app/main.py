@@ -19,6 +19,7 @@ from app.services import (
     feishu_bot_service,
     live_scheduler,
     product_catalog_service,
+    rate_limit_watchdog_service,
     stock_boost_service,
 )
 
@@ -55,12 +56,15 @@ async def lifespan(app: FastAPI):
     baseline_monitor_service.start()
     # 每日 08:00 渠道预算提醒卡片（同一天只发一次）
     daily_report_service.start()
+    # 千川限流巡检：每分钟评估接口冷却/连续撞线/峰值，状态变化时写日志
+    rate_limit_watchdog_service.start()
     # 飞书群机器人（只读）：长连接事件订阅；凭证缺失或开关关闭时自动跳过
     try:
         feishu_bot_service.start()
     except Exception:  # 机器人异常不能影响后端主链路
         logging.getLogger("app").exception("飞书机器人启动失败，已跳过")
     yield
+    rate_limit_watchdog_service.stop()
     feishu_bot_service.stop()
 
 

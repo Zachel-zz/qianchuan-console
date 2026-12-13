@@ -22,6 +22,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.core.clock import utcnow
+from app.core import singleflight
 from app.core.config import settings
 from app.datasource import limiter
 from app.datasource.base import SourceStatus
@@ -1808,6 +1809,44 @@ def _task_item(
 
 
 def _control_task_details(
+    db, advertiser_id: str, plan_id: str = "", force: bool = False
+) -> dict:
+    """面板读路径：同账户并发合并为一次回源（single-flight）。
+
+    第二个并发请求拿到锁后会重读 5 分钟快照，直接复用第一个刚写好的结果，
+    不再各打一轮 control_task/list。
+    """
+    lock = singleflight.lock_for(f"live-board:tasks:{advertiser_id}")
+    if not lock.acquire(timeout=CONTROL_TASK_PANEL_WAIT_BUDGET_SECONDS):
+        # 等锁超预算：再给 5 秒轮询快照，等第一个请求把结果写进来，避免并发直接报错
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            entry = _TASK_DETAIL_CACHE.get(advertiser_id)
+            if entry and entry.get("value"):
+                value = dict(entry["value"])
+                value["cacheHit"] = True
+                value["cacheAgeSeconds"] = int(time.time() - entry["at"])
+                return value
+            time.sleep(0.25)
+        stale = _stale_task_detail(
+            advertiser_id, "同一账户的面板请求正在回源，先展示上次成功结果"
+        )
+        if stale is not None:
+            return stale
+        return {
+            "available": False,
+            "reason": "同一账户的面板请求正在回源，请稍后重试",
+            "items": [],
+            "activeCount": 0,
+            "materialCount": 0,
+        }
+    try:
+        return _build_control_task_details(db, advertiser_id, plan_id, force)
+    finally:
+        lock.release()
+
+
+def _build_control_task_details(
     db, advertiser_id: str, plan_id: str = "", force: bool = False
 ) -> dict:
     """在投调控任务 + 任务级调控指标 + 素材级近似归属（缓存 5 分钟）。

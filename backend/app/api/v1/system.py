@@ -129,6 +129,7 @@ def rate_limit_status():
         **limiter.snapshot(),
         **limiter.usage_snapshot(30),
         "localP95": limiter.p95_snapshot(3600),
+        "alerts": limiter.alerts(),
     }
 
 

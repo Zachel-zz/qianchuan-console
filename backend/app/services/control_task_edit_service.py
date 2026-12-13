@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from app.core import singleflight
 from app.core.clock import utcnow
 from app.datasource import limiter
 from app.datasource.base import SourceStatus
@@ -334,43 +335,78 @@ def _load_tasks(
                 error_message=f"千川接口 control_task/list 冷却中（约 {int(cooling)} 秒），请稍后重试",
                 meta=meta,
             )
-        try:
-            generated_at = utcnow().isoformat(timespec="seconds")
-            items = _fetch_task_items(
+        # 同一计划并发展开多个任务：合并成一次回源，后到者拿到锁后直接读快照
+        lock = singleflight.lock_for(f"control-task-items:{cache_key}")
+        if not lock.acquire(timeout=EDIT_OPTIONS_WAIT_BUDGET_SECONDS):
+            return _stale_or_error(
                 db,
                 advertiser_id,
                 ad_id,
-                include_inactive,
-                only_disabled,
-                max_wait=EDIT_OPTIONS_WAIT_BUDGET_SECONDS,
+                cache_key,
+                stale_reason="同一计划的任务快照正在回源，先展示上次成功快照",
+                error_message="同一计划的任务快照正在回源，请稍后重试",
+                meta=meta,
             )
-        except ControlTaskEditError as exc:
-            if exc.status_code == 503 or _is_cooldown_message(exc.message):
-                return _stale_or_error(
+        try:
+            # force_refresh 表示上一份快照里没有目标任务，必须重新回源；
+            # 并发合并时也不能拿同一份旧快照糊弄，只对普通读路径复用。
+            cached = (
+                None if force_refresh else live_board_service.cached_task_items(cache_key)
+            )
+            if cached is not None:
+                items = cached["items"]
+                _inject_screen_material(db, advertiser_id, ad_id, items)
+                if meta is not None:
+                    meta.update(
+                        {
+                            "cacheHit": True,
+                            "cacheAgeSeconds": cached["cacheAgeSeconds"],
+                            "generatedAt": cached["generatedAt"],
+                            "stale": False,
+                            "staleReason": "",
+                            "dataSource": "cache",
+                        }
+                    )
+                return items
+            try:
+                generated_at = utcnow().isoformat(timespec="seconds")
+                items = _fetch_task_items(
                     db,
                     advertiser_id,
                     ad_id,
-                    cache_key,
-                    stale_reason="千川接口等待超预算，展示上次成功快照",
-                    error_message=exc.message,
-                    meta=meta,
+                    include_inactive,
+                    only_disabled,
+                    max_wait=EDIT_OPTIONS_WAIT_BUDGET_SECONDS,
                 )
-            raise
-        # 只存平台原始字段；画面素材 ID 单独按 600 秒缓存注入，避免缓存里再嵌一层陈旧值
-        live_board_service.cache_task_items(cache_key, items, generated_at)
-        _inject_screen_material(db, advertiser_id, ad_id, items)
-        if meta is not None:
-            meta.update(
-                {
-                    "cacheHit": False,
-                    "cacheAgeSeconds": 0,
-                    "generatedAt": generated_at,
-                    "stale": False,
-                    "staleReason": "",
-                    "dataSource": "live",
-                }
-            )
-        return items
+            except ControlTaskEditError as exc:
+                if exc.status_code == 503 or _is_cooldown_message(exc.message):
+                    return _stale_or_error(
+                        db,
+                        advertiser_id,
+                        ad_id,
+                        cache_key,
+                        stale_reason="千川接口等待超预算，展示上次成功快照",
+                        error_message=exc.message,
+                        meta=meta,
+                    )
+                raise
+            # 只存平台原始字段；画面素材 ID 单独按 600 秒缓存注入，避免缓存里再嵌一层陈旧值
+            live_board_service.cache_task_items(cache_key, items, generated_at)
+            _inject_screen_material(db, advertiser_id, ad_id, items)
+            if meta is not None:
+                meta.update(
+                    {
+                        "cacheHit": False,
+                        "cacheAgeSeconds": 0,
+                        "generatedAt": generated_at,
+                        "stale": False,
+                        "staleReason": "",
+                        "dataSource": "live",
+                    }
+                )
+            return items
+        finally:
+            lock.release()
 
     # 写路径：必须实时回源，不允许任何缓存/快照降级。
     generated_at = utcnow().isoformat(timespec="seconds")

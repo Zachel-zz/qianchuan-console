@@ -25,6 +25,7 @@
    匹配不到显示「未追投」，任务已过投放结束时间显示「调控结束」。
 7. 报表 material_id 可能返回 "-"（未匹配素材），按「未知素材」单独展示，不并入任何素材。
 """
+import hashlib
 import json
 import logging
 import threading
@@ -522,6 +523,47 @@ def _report_rows_with_filters(
     return _dedupe_rows(rows), error
 
 
+# 任务内消耗归属报表短缓存：数据按小时桶更新，同一组素材/窗口 3 分钟内结果一致。
+# 面板强制刷新（force）时不再重复打 data/get；写操作后由 invalidate_day_cache 一并清理。
+ASSIST_CACHE_TTL_SECONDS = int(getattr(settings, "qc_assist_cache_seconds", 180) or 180)
+ASSIST_CACHE_MAX_ENTRIES = 400
+_ASSIST_CACHE: dict[str, dict] = {}
+_ASSIST_CACHE_LOCK = threading.Lock()
+
+
+def _assist_cache_key(advertiser_id: str, kind: str, start: str, end: str, ids: list[str]) -> str:
+    raw = f"{advertiser_id}|{kind}|{start}|{end}|" + ",".join(ids)
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
+    return f"{advertiser_id}:{kind}:{digest}"
+
+
+def _assist_cache_get(key: str) -> dict | None:
+    entry = _ASSIST_CACHE.get(key)
+    if not entry:
+        return None
+    if time.time() - entry["at"] > ASSIST_CACHE_TTL_SECONDS:
+        _ASSIST_CACHE.pop(key, None)
+        return None
+    entry["hits"] = entry.get("hits", 0) + 1
+    return entry["value"]
+
+
+def _assist_cache_set(key: str, value: dict) -> None:
+    with _ASSIST_CACHE_LOCK:
+        if len(_ASSIST_CACHE) >= ASSIST_CACHE_MAX_ENTRIES:
+            # 简单 FIFO 淘汰，避免进程常驻字典无界增长
+            for stale_key in list(_ASSIST_CACHE)[: ASSIST_CACHE_MAX_ENTRIES // 4]:
+                _ASSIST_CACHE.pop(stale_key, None)
+        _ASSIST_CACHE[key] = {"at": time.time(), "value": value}
+
+
+def invalidate_assist_cache(advertiser_id: str) -> None:
+    prefix = f"{advertiser_id}:"
+    with _ASSIST_CACHE_LOCK:
+        for key in [item for item in _ASSIST_CACHE if item.startswith(prefix)]:
+            _ASSIST_CACHE.pop(key, None)
+
+
 def video_assist_hourly(
     db,
     advertiser_id: str,
@@ -541,6 +583,10 @@ def video_assist_hourly(
     result = {"costs": {}, "hours": [], "error": ""}
     if not ids:
         return result
+    cache_key = _assist_cache_key(advertiser_id, "video", window_start, window_end, ids)
+    cached = _assist_cache_get(cache_key)
+    if cached is not None:
+        return cached
     rows, error = _report_rows_with_filters(
         db,
         advertiser_id,
@@ -571,6 +617,9 @@ def video_assist_hourly(
     result["costs"] = costs
     result["hours"] = sorted({key for _, key in costs})
     result["error"] = error
+    # 只缓存成功结果：error 时下次仍要重试，不能把失败缓存 3 分钟
+    if not error:
+        _assist_cache_set(cache_key, result)
     return result
 
 
@@ -582,6 +631,10 @@ def screen_assist_hourly(
     max_wait: float | None = None,
 ) -> dict:
     """直播间画面主题在显式窗口内的逐小时追投消耗（16 位画面素材的交叉校验口径）。"""
+    cache_key = _assist_cache_key(advertiser_id, "screen", window_start, window_end, [])
+    cached = _assist_cache_get(cache_key)
+    if cached is not None:
+        return cached
     rows, error = _report_rows_with_filters(
         db,
         advertiser_id,
@@ -603,7 +656,10 @@ def screen_assist_hourly(
             continue
         key = hour.strftime("%Y-%m-%d %H:00")
         costs[key] = costs.get(key, 0.0) + _num(_gv(metrics.get(ASSIST_COST_FIELD)))
-    return {"costs": costs, "hours": sorted(costs), "error": error}
+    value = {"costs": costs, "hours": sorted(costs), "error": error}
+    if not error:
+        _assist_cache_set(cache_key, value)
+    return value
 
 
 def _accumulate(
@@ -910,6 +966,8 @@ def day_rows(
 def invalidate_day_cache(advertiser_id: str) -> None:
     """任务写操作后失效该账户的素材小时行缓存，下一次读取立即回源。"""
     _DAY_CACHE.pop(str(advertiser_id), None)
+    # 任务内消耗归属报表与任务写入相关，一起失效，避免编辑后 3 分钟内看旧归属
+    invalidate_assist_cache(str(advertiser_id))
 
 
 def _cache_key(

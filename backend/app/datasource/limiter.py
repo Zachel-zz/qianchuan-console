@@ -668,6 +668,62 @@ def snapshot() -> dict:
         }
 
 
+def alerts() -> list[dict]:
+    """当前限流健康告警，供监控/巡检直接消费。
+
+    - critical：某接口正在 40100 冷却（含 45 秒接口暂停）；
+    - warning：连续撞线接近阈值、或今日 1 秒峰值逼近该接口目标 QPS。
+    """
+    now = time.monotonic()
+    items: list[dict] = []
+    with _LOCK:
+        cooldowns = {
+            label: round(until - now, 1)
+            for label, until in _INTERFACE_COOLDOWN.items()
+            if until > now
+        }
+        streaks = dict(_INTERFACE_STREAK)
+        usage_today = dict((_USAGE.get("days") or {}).get(date.today().isoformat()) or {})
+    for label, remaining in sorted(cooldowns.items()):
+        items.append(
+            {
+                "level": "critical",
+                "kind": "cooldown",
+                "interface": label,
+                "remainingSeconds": remaining,
+                "message": f"{label} 冷却中，剩余 {remaining:.0f} 秒",
+            }
+        )
+    for label, streak in sorted(streaks.items()):
+        if label in cooldowns or streak < max(1, _STREAK_LIMIT - 1):
+            continue
+        items.append(
+            {
+                "level": "warning",
+                "kind": "streak",
+                "interface": label,
+                "streak": int(streak),
+                "message": f"{label} 连续撞 40100 {streak} 次（{_STREAK_LIMIT} 次将暂停接口 {_INTERFACE_PAUSE_SECONDS:.0f} 秒）",
+            }
+        )
+    for label, stat in sorted(usage_today.items()):
+        peak = int(stat.get("peak1s") or 0)
+        interval = _interface_interval(label)
+        target = round(1.0 / interval, 1) if interval > 0 else 0
+        if target and peak >= max(2.0, target * 0.8):
+            items.append(
+                {
+                    "level": "warning",
+                    "kind": "peak",
+                    "interface": label,
+                    "peak1s": peak,
+                    "targetQps": target,
+                    "message": f"{label} 今日 1 秒峰值 {peak}，已接近目标 {target} QPS",
+                }
+            )
+    return items
+
+
 def usage_snapshot(days: int = 30) -> dict:
     """每接口：平台配额 QPS、本地滚动 1 秒峰值、近 N 天调用数与用量占比。"""
     global _USAGE

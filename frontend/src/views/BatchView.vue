@@ -131,7 +131,12 @@
             @locate-task="handleLocateTask"
           />
 
-          <section v-if="liveSlice === 'tasks'" class="panel batch__tasks">
+          <!-- 切片保活：首次打开后常驻，来回切换不重复挂载回源 -->
+          <section
+            v-if="visitedSlices.has('tasks')"
+            v-show="liveSlice === 'tasks'"
+            class="panel batch__tasks"
+          >
             <div class="panel__head">
               <h2 class="panel__title">调控中任务</h2>
               <span class="muted" style="font-size: 12px">
@@ -147,7 +152,11 @@
             </div>
           </section>
 
-          <section v-if="liveSlice === 'recoverable'" class="panel batch__tasks">
+          <section
+            v-if="visitedSlices.has('recoverable')"
+            v-show="liveSlice === 'recoverable'"
+            class="panel batch__tasks"
+          >
             <div class="panel__head">
               <h2 class="panel__title">可恢复任务</h2>
               <span class="muted" style="font-size: 12px">
@@ -479,6 +488,12 @@ const activePane = ref(
 )
 // 切片状态放在账户维度之外：切换店铺不重置当前切片
 const liveSlice = ref('screen')
+// 已打开过的切片：v-if 只做首次挂载，之后用 v-show 保活，切回来不重新请求
+const visitedSlices = ref(new Set([liveSlice.value]))
+watch(liveSlice, (value) => {
+  if (visitedSlices.value.has(value)) return
+  visitedSlices.value = new Set([...visitedSlices.value, value])
+})
 const history = ref([])
 const systemMeta = ref({})
 const boostVisible = ref(false)
