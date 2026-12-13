@@ -59,6 +59,21 @@ _MAX_CONCURRENCY = max(1, int(getattr(settings, "qc_request_max_concurrency", 8)
 _SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENCY)
 
 _BASE_INTERVAL = 1.0 / max(0.1, float(getattr(settings, "qc_request_qps", 20.0)))
+
+# 前后台分通道（P1）：
+# 后台补采 / 整点快照 / 任务对账在独立线程里调 mark_background() 标记，
+# 它们额外受「后台 QPS 上限」与「后台并发上限」约束，前台（交互式读/写）不受这层限制，
+# 从而在后台成批回源时仍保留至少 (全局 - 后台上限) 的配额与并发给页面。
+_BACKGROUND_QPS_RATIO = min(
+    0.9, max(0.1, float(getattr(settings, "qc_background_qps_ratio", 0.6)))
+)
+_BACKGROUND_INTERVAL = _BASE_INTERVAL / _BACKGROUND_QPS_RATIO
+_BACKGROUND_MAX_CONCURRENCY = max(
+    1, min(_MAX_CONCURRENCY, int(getattr(settings, "qc_background_max_concurrency", 4)))
+)
+_BG_SEMAPHORE = threading.BoundedSemaphore(_BACKGROUND_MAX_CONCURRENCY)
+_BG_NEXT = 0.0
+
 # 同一接口（跨账户）最小发车间隔；0 表示关闭接口级错峰
 _INTERFACE_MIN_INTERVAL = max(
     0.0, float(getattr(settings, "qc_interface_min_interval_seconds", 0.05))
@@ -120,7 +135,10 @@ _METRICS = {
     "requestSeconds": 0.0,
     "retrySleepSeconds": 0.0,
     "cooldownSeconds": 0.0,
+    "backgroundGateSeconds": 0.0,
     "calls": 0,
+    "foregroundCalls": 0,
+    "backgroundCalls": 0,
     "rateLimited": 0,
 }
 
@@ -339,11 +357,43 @@ def set_label(label: str) -> None:
     _THREAD.label = str(label or "")
 
 
+def mark_background(flag: bool = True) -> None:
+    """把当前线程标记为后台通道（补采/快照/对账等批量回源）。
+
+    后台通道多一层 QPS 与并发闸门，确保成批回源时前台页面仍有配额可用。
+    只作用于当前线程；线程池 worker 需要在 worker 内部（或 initializer）调用。
+    """
+    _THREAD.background = bool(flag)
+
+
+def is_background() -> bool:
+    return bool(getattr(_THREAD, "background", False))
+
+
+def _wait_background_gate(deadline: float | None = None) -> None:
+    """后台通道限速：后台请求按 ratio 分到的 QPS 排队，不占用前台预留额度。"""
+    global _BG_NEXT
+    while True:
+        with _LOCK:
+            now = time.monotonic()
+            if _BG_NEXT <= now:
+                _BG_NEXT = now + _BACKGROUND_INTERVAL
+                return
+            delay = _BG_NEXT - now
+        if deadline is not None and now + delay > deadline:
+            raise WaitBudgetExceeded("后台通道排队已超出本次请求的等待预算")
+        time.sleep(min(delay, 0.2))
+        with _LOCK:
+            _METRICS["backgroundGateSeconds"] += min(delay, 0.2)
+
+
 def _record_call(account: str, interface: str) -> None:
     """记录一次真实发车（已通过冷却、全局 QPS 与接口间隔），供统计与撞线还原。"""
     now = time.monotonic()
     _THREAD.account = account
+    background = is_background()
     with _LOCK:
+        _METRICS["backgroundCalls" if background else "foregroundCalls"] += 1
         _CALL_TIMES.append(now)
         queue = _ACCOUNT_TIMES.setdefault(account or "-", collections.deque(maxlen=5000))
         queue.append(now)
@@ -481,6 +531,9 @@ class slot:
         self.essential = essential
         self.label = _canonical_interface(getattr(_THREAD, "label", "") or "")
         self._unknown_locked = False
+        self._bg_slot = False
+        # 后台线程（补采/快照/对账）走额外闸门；前台交互式请求只受全局 + 接口闸门约束
+        self.background = is_background()
         # 交互式读路径的等待预算：排队/冷却会超过预算时直接抛错，不再阻塞请求线程
         self.deadline = (
             time.monotonic() + max(0.0, float(max_wait)) if max_wait is not None else None
@@ -488,6 +541,11 @@ class slot:
 
     def __enter__(self):
         started = time.perf_counter()
+        if self.background:
+            # 后台先过后台闸门与后台并发上限，再抢全局并发：前台永远有 4 个名额可用
+            _wait_background_gate(self.deadline)
+            _BG_SEMAPHORE.acquire()
+            self._bg_slot = True
         if self.account and self.account not in _KNOWN_ACCOUNTS:
             _UNKNOWN_ACCOUNT_LOCK.acquire()
             self._unknown_locked = True
@@ -503,6 +561,9 @@ class slot:
         except BaseException:
             if self._unknown_locked:
                 _UNKNOWN_ACCOUNT_LOCK.release()
+            if self._bg_slot:
+                _BG_SEMAPHORE.release()
+                self._bg_slot = False
             raise
         waited = time.perf_counter() - started
         with _LOCK:
@@ -513,6 +574,9 @@ class slot:
         _SEMAPHORE.release()
         if self._unknown_locked:
             _UNKNOWN_ACCOUNT_LOCK.release()
+        if self._bg_slot:
+            _BG_SEMAPHORE.release()
+            self._bg_slot = False
         return False
 
 
@@ -641,6 +705,8 @@ def snapshot() -> dict:
             "circuitOpen": _STATE["circuit_until"] > now,
             "circuitRemainingSeconds": round(max(0.0, _STATE["circuit_until"] - now), 1),
             "maxConcurrency": _MAX_CONCURRENCY,
+            "backgroundQpsCap": round(1.0 / _BACKGROUND_INTERVAL, 2),
+            "backgroundMaxConcurrency": _BACKGROUND_MAX_CONCURRENCY,
             "baseQps": round(1.0 / _BASE_INTERVAL, 2),
             "qps": round(1.0 / _STATE["interval"], 2),
             "interfaceMinIntervalSeconds": _INTERFACE_MIN_INTERVAL,
@@ -663,7 +729,10 @@ def snapshot() -> dict:
                 "requestSeconds": round(_METRICS["requestSeconds"], 1),
                 "retrySleepSeconds": round(_METRICS["retrySleepSeconds"], 1),
                 "cooldownSeconds": round(_METRICS["cooldownSeconds"], 1),
+                "backgroundGateSeconds": round(_METRICS["backgroundGateSeconds"], 1),
                 "calls": _METRICS["calls"],
+                "foregroundCalls": _METRICS["foregroundCalls"],
+                "backgroundCalls": _METRICS["backgroundCalls"],
             },
         }
 

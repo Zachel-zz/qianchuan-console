@@ -2414,7 +2414,11 @@ def _build_room(
     account: Advertiser,
     material_sort: str = "cost",
     material_limit: int = DEFAULT_MATERIAL_LIMIT,
+    stagger_seconds: float = 0.0,
 ) -> dict:
+    """构建单个直播间卡片；stagger_seconds 用于多房间冷启动错峰发车。"""
+    if stagger_seconds > 0:
+        time.sleep(stagger_seconds)
     missing: dict[str, str] = {}
     errors: list[str] = []
 
@@ -2921,11 +2925,15 @@ def _build_board_uncached(
     skipped: list[dict] = []
     targets = accounts[:MAX_BOARD_ACCOUNTS]
 
-    def _build_one(account: Advertiser):
+    def _build_one(account: Advertiser, index: int = 0):
         # 每个账户独立会话：SQLAlchemy Session 非线程安全，不能跨线程复用
         thread_db = SessionLocal()
         try:
-            return _build_room(thread_db, account, sort, limit), None
+            # 冷启动错峰：4 个直播间同时拉任务/素材会在 1 秒内堆出 8~10 条请求，
+            # 直接顶到接口 10 QPS 目标；按房间顺序各延后 180ms 摊开发车。
+            return _build_room(
+                thread_db, account, sort, limit, stagger_seconds=index * 0.18
+            ), None
         except Exception as exc:  # 单账户失败不影响其它直播间
             logger.exception("构建账户 %s 大屏失败", account.advertiser_id)
             thread_db.rollback()
@@ -2940,8 +2948,10 @@ def _build_board_uncached(
 
     if targets:
         with ThreadPoolExecutor(max_workers=min(len(targets), MAX_BOARD_ACCOUNTS)) as pool:
-            # map 保序：rooms 顺序与账户查询顺序一致
-            for room, skipped_item in pool.map(_build_one, targets):
+            # map 保序：rooms 顺序与账户查询顺序一致；索引用于错峰发车
+            for room, skipped_item in pool.map(
+                _build_one, targets, range(len(targets))
+            ):
                 if room is not None:
                     rooms.append(room)
                 else:

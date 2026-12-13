@@ -37,6 +37,8 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+
+from app.datasource import limiter
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -194,7 +196,11 @@ def _plan_material_ids(
 
     pages: dict[int, list[dict]] = {1: first_infos}
     if total_page > 1:
-        with ThreadPoolExecutor(max_workers=PLAN_MATERIAL_WORKERS) as pool:
+        background = limiter.is_background()
+        with ThreadPoolExecutor(
+            max_workers=PLAN_MATERIAL_WORKERS,
+            initializer=(lambda: limiter.mark_background()) if background else None,
+        ) as pool:
             for page_no, (_, infos, page_error) in zip(
                 range(2, total_page + 1), pool.map(_page, range(2, total_page + 1))
             ):

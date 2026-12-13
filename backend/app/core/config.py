@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     product_catalog_backfill_days: int = 3
     # 定时检查间隔：素材日报按日补，商品库/计划关系每天刷新一次
     product_catalog_interval_seconds: int = 1800
+    # 3~11 天历史补采的滚动刷新间隔：每 2 小时轮到一个日期，避免每轮重拉 11 天
+    # 把全局 20 QPS 打满（今天/昨天仍然每轮必刷）。
+    product_catalog_rolling_seconds: int = 7200
     # 任务级并行：账户之间并行，单账户串行（同账户同接口不跨日期/跨计划并发）。
     # 4 个 worker 对应 5 个账户，留 1 个请求槽给手动刷新/余额/状态探测。
     product_catalog_parallel_workers: int = 4
@@ -100,6 +103,10 @@ class Settings(BaseSettings):
     # 反而放大 40100 风险，因此回到 20 QPS / 8 并发；接口 ratio 配置保持不变。
     qc_request_max_concurrency: int = 8
     qc_request_qps: float = 20.0
+    # 前后台分通道：后台补采/快照/对账最多用 60% 全局 QPS（12 QPS）与 4 个并发，
+    # 前台（大屏轮询、批量面板、写操作）始终保留剩余配额与并发。
+    qc_background_qps_ratio: float = 0.6
+    qc_background_max_concurrency: int = 4
     # 同一接口跨账户最小发车间隔：只是下限，实际间隔 = max(0.02, 1/接口目标QPS)。
     # 20 QPS 全局间隔 0.05 秒，因此 0.02 秒不会被触发成瓶颈，也不会放开突发。
     qc_interface_min_interval_seconds: float = 0.02

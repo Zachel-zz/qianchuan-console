@@ -171,6 +171,19 @@ MATERIAL_STATUS_LABELS = {
     "DELETED": "已删除",
 }
 
+def _page_pool(max_workers: int) -> ThreadPoolExecutor:
+    """分页线程池：继承调用方的前后台通道标记。
+
+    大屏前台取数保持原速度；快照/补采等后台链路的分页 worker 也标记为后台，
+    受后台 QPS 与并发闸门约束，不会因为一次多页拉取把前台配额挤没。
+    """
+    background = limiter.is_background()
+    return ThreadPoolExecutor(
+        max_workers=max_workers,
+        initializer=(lambda: limiter.mark_background()) if background else None,
+    )
+
+
 _DATA_CACHE: dict[str, dict] = {}
 _META_CACHE: dict[str, dict] = {}
 # 每个账户按「起点 + 来源组合」保留多份当日行缓存：
@@ -450,7 +463,7 @@ def _fetch_source_rows(
 
     pages = range(2, min(total_page, max_pages) + 1)
     rows = list(first_rows)
-    with ThreadPoolExecutor(max_workers=PAGE_WORKERS) as pool:
+    with _page_pool(PAGE_WORKERS) as pool:
         for batch, _, err in pool.map(_page, pages):
             if err:
                 error = err
@@ -514,7 +527,7 @@ def _report_rows_with_filters(
     rows = list(first_rows)
     pages = range(2, min(total_page, max_pages) + 1)
     if pages:
-        with ThreadPoolExecutor(max_workers=PAGE_WORKERS) as pool:
+        with _page_pool(PAGE_WORKERS) as pool:
             for batch, _, err in pool.map(_page, pages):
                 if err:
                     error = err
@@ -841,7 +854,7 @@ def _fetch_day_rows(
     start_time = f"{start_local:%Y-%m-%d %H:%M:%S}"
     end_time = end_local.strftime("%Y-%m-%d %H:%M:%S")
     # 各 topic 相互独立，并发拉取，缩短等待
-    with ThreadPoolExecutor(max_workers=len(wanted)) as pool:
+    with _page_pool(len(wanted)) as pool:
         results = list(
             pool.map(
                 lambda src: _fetch_source_rows(

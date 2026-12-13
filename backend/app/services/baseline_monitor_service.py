@@ -17,6 +17,8 @@ import json
 import logging
 import threading
 import time
+
+from app.datasource import limiter
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
@@ -582,6 +584,8 @@ def _run_due() -> None:
 
 
 def _loop() -> None:
+    # 基准监控属于后台链路：走后台通道，不与前台抢配额
+    limiter.mark_background()
     interval = max(300, int(settings.baseline_monitor_interval_seconds))
     while True:
         try:

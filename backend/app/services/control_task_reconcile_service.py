@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.core.config import settings
+from app.datasource import limiter
 from app.datasource.base import SourceStatus
 from app.datasource.factory import get_metrics_source
 from app.db.session import SessionLocal
@@ -462,6 +463,8 @@ def _run_one(advertiser_id: str) -> dict:
 
 
 def _loop() -> None:
+    # 对账是后台链路：走后台通道，避免与前台面板同时抢 control_task/list
+    limiter.mark_background()
     interval = max(180, int(getattr(settings, "qc_control_task_reconcile_seconds", 300) or 300))
     time.sleep(30)
     while True:

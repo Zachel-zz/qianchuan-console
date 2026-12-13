@@ -11,6 +11,8 @@ import json
 import logging
 import re
 import threading
+
+from app.datasource import limiter
 import time
 import urllib.error
 import urllib.request
@@ -227,6 +229,7 @@ def _now_text() -> str:
 
 
 def _loop() -> None:
+    limiter.mark_background()
     while True:
         try:
             now = datetime.now(TZ_CN)

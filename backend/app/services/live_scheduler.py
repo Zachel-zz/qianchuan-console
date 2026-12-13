@@ -257,6 +257,7 @@ def _automation_cycle() -> None:
 
 def _automation_loop() -> None:
     """自动化线程：等快照落库信号后执行一轮，轮间至少留 30 秒，不抢快照的节奏。"""
+    limiter.mark_background()
     while True:
         _automation_pending.wait()
         _automation_pending.clear()
@@ -317,6 +318,7 @@ def _baseline_cycle() -> dict:
 
 def _baseline_loop() -> None:
     """低优先级日切基线线程：先等首轮快照，再逐账户补基线。"""
+    limiter.mark_background()
     _first_snapshot_done.wait(timeout=180)
     while True:
         try:
@@ -366,6 +368,8 @@ def _sleep_to_boundary(interval_seconds: int) -> None:
 
 
 def _status_loop(interval_seconds: int) -> None:
+    # 状态探测是后台链路：走后台通道，成批回源时给前台留配额
+    limiter.mark_background()
     _status_cycle()
     while True:
         _sleep_to_boundary(interval_seconds)
@@ -378,6 +382,7 @@ def _snapshot_loop(interval_seconds: int) -> None:
     整点采样必须用 force=True：否则「开机补采」后紧跟着的整点会被去重逻辑跳过，
     两张快照间隔变成 5 分钟以上，5 分钟差分的窗口就不准了。
     """
+    limiter.mark_background()
     db = SessionLocal()
     try:
         last = live_snapshot_service.latest_any_capture_at(db)

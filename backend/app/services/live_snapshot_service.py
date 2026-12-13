@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import date, datetime, timedelta
 
 from sqlalchemy import delete, select
@@ -48,6 +49,9 @@ SAMPLE_FRESH_SECONDS = 60  # 采样时允许复用的当日行缓存年龄
 SNAPSHOT_RETENTION_DAYS = 3
 ACCOUNT_SNAPSHOT_RETENTION_DAYS = 7
 MAX_SAMPLE_ACCOUNTS = 5
+# 账户间错峰：自动采样时每账户之间停 1.2 秒，把「5 账户 × 12 页 = 60 条」的
+# 整点突发摊到 ~6 秒里，1 秒峰值从 19 降到个位数；手动强制刷新不延迟。
+ACCOUNT_STAGGER_SECONDS = 1.2
 # 差分窗口容差：快照不会严格落在 5/60 分钟前，允许 ±2 分钟误差
 WINDOW_TOLERANCE_SECONDS = 120
 
@@ -211,7 +215,10 @@ def capture(
     # 先把要落库的行攒起来，最后统一提交；锁冲突重试时按原数据重新落，避免重复
     pending: list[tuple[str, str, list[dict]]] = []
     prune_ids: list[str] = []
-    for account in accounts:
+    for index, account in enumerate(accounts):
+        if index and not force:
+            # 整点自动采样：账户错峰，避免与前台大屏抢同一秒配额
+            time.sleep(ACCOUNT_STAGGER_SECONDS)
         previous = last_capture_at(db, account.advertiser_id)
         if (
             not force

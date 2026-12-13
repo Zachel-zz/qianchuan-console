@@ -2302,6 +2302,8 @@ def _run_account_due(
     account_id: str, today: date, fresh_days: list[date], old_days: list[date], night: bool
 ) -> dict:
     """一个账户的定时补采循环；账户之间并行，账户内部保持串行。"""
+    # 补采 worker 属于后台通道：QPS 与并发都受后台闸门约束，不与前台抢
+    limiter.mark_background()
     result = {
         "planProduct": [],
         "material": [],
@@ -2350,6 +2352,8 @@ def _run_due() -> dict:
 
     并发数由 `product_catalog_parallel_workers` 控制（默认 4）；
     同账户同接口不跨日期/跨计划并发，计划内分页仍保留 4 并发。
+    0~1 天每轮必刷；2~10 天按 `product_catalog_rolling_seconds`（默认 2 小时）轮转，
+    一轮只补 1 天（滚动窗口，降低单轮 data/get 突发）。
     11~50 天档只在 03:00~06:00 执行，窗口没跑完顺延到下一晚。
     """
     today = _beijing_today()
@@ -2374,7 +2378,14 @@ def _run_due() -> dict:
     if not account_ids:
         return summary
 
-    fresh_days = [today - timedelta(days=offset) for offset in range(0, 11)]
+    # 滚动窗口（P1）：今天/昨天每轮必刷；3~11 天按 2 小时轮转，一轮只补 1 天。
+    # 原来每轮把 11 天全部重拉，5 账户 × 11 天 × 多页 = 上百条 data/get 集中爆发，
+    # 直接顶满全局 20 QPS 把前台大屏挤成 40100；滚动后单轮降到 3 天口径，
+    # 每天仍会被覆盖多次（数据仍是小时级新鲜），后台突发下降约 70%。
+    rolling_pool = [today - timedelta(days=offset) for offset in range(2, 11)]
+    rolling_seconds = max(1800, int(getattr(settings, "product_catalog_rolling_seconds", 7200) or 7200))
+    rolling_day = rolling_pool[int(time.time() // rolling_seconds) % len(rolling_pool)]
+    fresh_days = [today, today - timedelta(days=1), rolling_day]
     old_days = [
         today - timedelta(days=offset)
         for offset in range(11, BACKFILL_WINDOW_DAYS + 1)
@@ -2430,6 +2441,9 @@ def _has_sync_failure(result: dict) -> bool:
 
 
 def _loop() -> None:
+    # 主循环里的商品/关系同步也在本线程执行，必须同样标记后台通道，
+    # 否则它们会以前台身份和页面抢配额（实测空载 62 秒仍有 88 条前台调用）。
+    limiter.mark_background()
     interval = max(300, int(settings.product_catalog_interval_seconds))
     while True:
         result: dict = {}
