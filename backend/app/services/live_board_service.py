@@ -55,11 +55,18 @@ BOARD_STATUSES = ("DELIVERY_OK", BUDGET_EXHAUSTED)
 BUDGET_EXHAUSTED_LABEL = "日预算已耗尽"
 MAX_BOARD_ACCOUNTS = 5
 TASK_CACHE_TTL_SECONDS = 300
-SESSION_TOTALS_TTL_SECONDS = 45
+# 任务列表失败负缓存：一次 40100 只压 30 秒，随后重试；不能沿用 5 分钟成功 TTL，
+# 否则大屏会「限流已恢复但任务数还挂着 40100」。
+TASK_CACHE_FAILURE_TTL_SECONDS = 30
+# 本场汇总 TTL 必须 ≥ 大屏轮询间隔（60s），否则每轮轮询都必然过期去打 data/get。
+# 90s 让「隔轮刷新」：60s 轮询时命中缓存，第二轮再回源。
+SESSION_TOTALS_TTL_SECONDS = 90
 # 失败负缓存：账户暂无数据（接口正常但当天无汇总行）90 秒内不再打上游；
-# 接口报错/超时退避更久，避免故障时页面每次轮询都触发重试、把频控额度耗光
+# 接口报错/超时 30 秒后重试（原 180s 会把一次 40100 放大成 3 分钟「汇总不可用」）。
 SESSION_TOTALS_EMPTY_TTL_SECONDS = 90
-SESSION_TOTALS_ERROR_TTL_SECONDS = 180
+SESSION_TOTALS_ERROR_TTL_SECONDS = 30
+# 整份大屏响应短缓存：多标签页 / 多人同时看盘时同一参数只算一次
+BOARD_CACHE_TTL_SECONDS = 45
 NEW_MATERIAL_NOTE = (
     "当天新增素材 = 北京时间当天 00:00 起、平台素材创建时间（material_create_time_v2）落在当天的去重素材数，"
     "分「已加入投放」与「未加入投放」两档。创建时间是平台原值，与素材何时加入计划无关；"
@@ -100,6 +107,8 @@ CONTROL_TASK_METRIC_MAP = {
 _TASK_CACHE: dict[str, dict] = {}
 _TASK_DETAIL_CACHE: dict[str, dict] = {}
 _SESSION_TOTALS_CACHE: dict[str, dict] = {}
+# 整份大屏响应短缓存（45s）：多标签页/多人同参数看盘只算一次
+_BOARD_CACHE: dict[str, dict] = {}
 # 计划级直播画面素材 ID 缓存：control_task/list 里的 room_info.material_id 不是
 # 任务实际使用的 LIVE_ROOM 素材 ID（实测两者不同），必须按计划查 /ad/material/get。
 _ROOM_MATERIAL_CACHE: dict[str, dict] = {}
@@ -143,6 +152,8 @@ def invalidate_task_cache(advertiser_id: str) -> None:
     _TASK_DETAIL_CACHE.pop(advertiser_id, None)
     for key in [item for item in _TASK_CACHE if item.startswith(f"{advertiser_id}:")]:
         _TASK_CACHE.pop(key, None)
+    # 整份大屏响应缓存一并清掉：写操作后下一轮轮询必须重新算，不能拿 45 秒前的旧卡片
+    _BOARD_CACHE.clear()
 
 
 def cached_task_items(
@@ -295,8 +306,13 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
     cache_key = f"{advertiser_id}:{plan_id}"
     now = time.time()
     cached = _TASK_CACHE.get(cache_key)
-    if cached and now - cached["at"] < TASK_CACHE_TTL_SECONDS:
-        return cached["value"]
+    if cached:
+        ttl = float(cached.get("ttl") or TASK_CACHE_TTL_SECONDS)
+        if now - cached["at"] < ttl:
+            return cached["value"]
+        # 成功快照过期后仍留作 stale 兜底（最多 30 分钟），供失败时回退展示
+        if now - cached["at"] > TASK_CACHE_TTL_SECONDS * 6:
+            _TASK_CACHE.pop(cache_key, None)
 
     source = get_metrics_source(db)
     if not hasattr(source, "fetch_control_tasks"):
@@ -308,17 +324,41 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
             "activeMaterialIds": [],
         }
     result = source.fetch_control_tasks(advertiser_id, plan_id, "LIVE_PROM_GOODS")
+    data = result.get("data") or {}
     if result.get("status") not in (SourceStatus.OK, SourceStatus.EMPTY):
+        reason = result.get("message") or "调控任务拉取失败"
+        last_ok = cached.get("value") if cached and cached.get("value", {}).get("available") else None
+        if last_ok:
+            # 失败不把大屏打成「任务不可用」：先展示上次成功快照并标明陈旧与原因，
+            # 只压 30 秒就重试，接口一恢复任务数立刻刷新。
+            value = {
+                **last_ok,
+                "stale": True,
+                "staleReason": reason,
+                "cacheAgeSeconds": int(now - cached["at"]),
+                "staleNote": f"调控任务暂用 {int(now - cached['at'])} 秒前快照：{reason}",
+            }
+            _TASK_CACHE[cache_key] = {
+                "at": now,
+                "ttl": TASK_CACHE_FAILURE_TTL_SECONDS,
+                "value": value,
+            }
+            return value
         value = {
             "available": False,
-            "reason": result.get("message") or "调控任务拉取失败",
+            "reason": reason,
             "items": [],
             "activeCount": None,
             "activeMaterialIds": [],
+            "stale": False,
         }
-        _TASK_CACHE[cache_key] = {"at": now, "value": value}
+        _TASK_CACHE[cache_key] = {
+            "at": now,
+            "ttl": TASK_CACHE_FAILURE_TTL_SECONDS,
+            "value": value,
+        }
         return value
-    items = (result.get("data") or {}).get("items") or []
+    items = data.get("items") or []
     active_ids: set[str] = set()
     for item in items:
         if item.get("active"):
@@ -329,8 +369,17 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
         "items": items,
         "activeCount": sum(1 for item in items if item.get("active")),
         "activeMaterialIds": sorted(active_ids),
+        "stale": False,
     }
-    _TASK_CACHE[cache_key] = {"at": now, "value": value}
+    _TASK_CACHE[cache_key] = {"at": now, "ttl": TASK_CACHE_TTL_SECONDS, "value": value}
+    # 同一批任务顺手写成编辑面板的「在投任务」快照（include_inactive=False 语义一致），
+    # 大屏点开「在投调控任务」弹窗时直接命中，不再重复打 control_task/list。
+    if not data.get("partial"):
+        cache_task_items(
+            task_items_cache_key(advertiser_id, plan_id, False, False),
+            items,
+            utcnow().isoformat(timespec="seconds"),
+        )
     return value
 
 
@@ -2816,12 +2865,41 @@ def build_board(
     advertiser_ids: list[str] | None = None,
     material_sort: str = "cost",
     material_limit: int = DEFAULT_MATERIAL_LIMIT,
+    refresh: bool = False,
 ) -> dict:
     """当前所有在播账户的大屏数据（一次性返回）。
 
     material_sort / material_limit 由接口透传：素材排行在后端排序后截断，
     不把当日几千行素材拉回前端再排。
+
+    refresh=False 时整份响应缓存 45 秒：同一参数（同一切片、多个标签页/多个用户）
+    在缓存期内只算一次，避免重复触发账户汇总与任务列表回源。
     """
+    board_key = "|".join(
+        [
+            ",".join(sorted(str(item) for item in (advertiser_ids or []))),
+            str(material_sort or ""),
+            str(material_limit or ""),
+        ]
+    )
+    if not refresh:
+        cached_board = _BOARD_CACHE.get(board_key)
+        if cached_board and time.time() - cached_board["at"] < BOARD_CACHE_TTL_SECONDS:
+            value = dict(cached_board["value"])
+            value["cacheHit"] = True
+            value["cacheAgeSeconds"] = int(time.time() - cached_board["at"])
+            return value
+    value = _build_board_uncached(db, advertiser_ids, material_sort, material_limit)
+    _BOARD_CACHE[board_key] = {"at": time.time(), "value": value}
+    return {**value, "cacheHit": False, "cacheAgeSeconds": 0}
+
+
+def _build_board_uncached(
+    db,
+    advertiser_ids: list[str] | None = None,
+    material_sort: str = "cost",
+    material_limit: int = DEFAULT_MATERIAL_LIMIT,
+) -> dict:
     sort = material_sort if material_sort in material_board_service.SORT_FIELDS else "cost"
     limit = max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT))
     query = select(Advertiser).where(Advertiser.status == "active")

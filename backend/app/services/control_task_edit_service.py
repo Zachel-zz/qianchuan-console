@@ -502,6 +502,27 @@ def _find_task(
                             }
                         )
                     return item
+        # ①.5 大屏轮询刚拉的「仅调控中」快照（同一份 key，由 live_board_service 写入）：
+        #      在投任务能直接命中，不必为了一个在投任务再打 control_task/list。
+        active_key = live_board_service.task_items_cache_key(advertiser_id, ad_id, False, False)
+        active_cached = live_board_service.cached_task_items(active_key)
+        if active_cached is not None:
+            active_items = active_cached["items"]
+            _inject_screen_material(db, advertiser_id, ad_id, active_items)
+            for item in active_items:
+                if str(item.get("taskId")) == str(task_id):
+                    if meta is not None:
+                        meta.update(
+                            {
+                                "cacheHit": True,
+                                "cacheAgeSeconds": active_cached["cacheAgeSeconds"],
+                                "generatedAt": active_cached["generatedAt"],
+                                "stale": False,
+                                "staleReason": "",
+                                "dataSource": "cache",
+                            }
+                        )
+                    return item
         # ② 快照里没有（例如刚在千川后台新建）：先按展开提示窄查 1 条，
         #    仍找不到才回退完整「近 7 天 + DISABLE + PROCESSING」查询
         if scene and active_only:

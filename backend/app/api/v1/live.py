@@ -44,6 +44,7 @@ def get_live_board(
     advertiser_ids: str | None = Query(None, description="all 或逗号分隔的账户 ID"),
     material_sort: str = Query("cost", description="素材排序：cost / roi / settle"),
     material_limit: int = Query(20, ge=1, le=50, description="素材排行条数"),
+    refresh: bool = Query(False, description="跳过 45 秒整份响应缓存，强制重算"),
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
@@ -60,7 +61,7 @@ def get_live_board(
             "skipped": [],
             "notes": {"reason": "当前账号没有可见的投放账户"},
         }
-    return live_board_service.build_board(db, ids, material_sort, material_limit)
+    return live_board_service.build_board(db, ids, material_sort, material_limit, refresh)
 
 
 @router.get("/dashboard/live-materials")

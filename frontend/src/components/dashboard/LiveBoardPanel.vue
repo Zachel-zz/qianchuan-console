@@ -582,14 +582,27 @@ const refreshCountdown = () => {
   countdown.value = Math.max(0, Math.round((lastFetchAt + POLL_INTERVAL_MS - Date.now()) / 1000))
 }
 
+// 页面不可见（切标签页 / 最小化）时暂停轮询：后台不再持续占用千川接口配额；
+// 回到前台若已超过一个轮询周期，立即补一次，避免看到过期数据。
+const onVisibilityChange = () => {
+  if (document.hidden) return
+  refreshCountdown()
+  if (!lastFetchAt || Date.now() - lastFetchAt >= POLL_INTERVAL_MS) load()
+}
+
 onMounted(() => {
   load()
   refreshCountdown()
-  pollTimer = setInterval(() => load(), POLL_INTERVAL_MS)
+  pollTimer = setInterval(() => {
+    if (document.hidden) return
+    load()
+  }, POLL_INTERVAL_MS)
   countdownTimer = setInterval(refreshCountdown, 1000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   clearInterval(pollTimer)
   clearInterval(countdownTimer)
   requestSeq += 1
