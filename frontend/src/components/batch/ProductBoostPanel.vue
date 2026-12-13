@@ -215,17 +215,19 @@
                     该计划在所选周期内暂无商品数据
                   </p>
                   <div
-                    v-if="(planProductsCache[row.planId]?.total || 0) > PLAN_PRODUCT_PAGE_SIZE"
+                    v-if="(planProductsCache[row.planId]?.total || 0) > planProductPageSize"
                     class="pc-plan-products__pager"
                   >
                     <el-pagination
                       :current-page="planProductsCache[row.planId].page"
-                      :page-size="PLAN_PRODUCT_PAGE_SIZE"
+                      :page-size="planProductPageSize"
                       :total="planProductsCache[row.planId].total"
-                      layout="total, prev, pager, next"
+                      :page-sizes="PLAN_PRODUCT_PAGE_SIZES"
+                      layout="total, sizes, prev, pager, next"
                       small
                       background
                       @current-change="(p) => loadPlanProducts(row.planId, p)"
+                      @size-change="onPlanProductSizeChange"
                     />
                   </div>
                 </div>
@@ -888,8 +890,10 @@ const resetPlanFilters = () => {
 }
 
 // 计划下钻：展开时按需加载计划下商品明细（与商品视图同一行结构，可继续下钻视频）
-// 全店托管单计划可能上千个商品，展开区自带分页，避免一次渲染过多行
-const PLAN_PRODUCT_PAGE_SIZE = 20
+// 默认每页 10 条，可选 10/20/50/100/200，与千川计划下钻一致
+const PLAN_PRODUCT_PAGE_SIZE = 10
+const PLAN_PRODUCT_PAGE_SIZES = [10, 20, 50, 100, 200]
+const planProductPageSize = ref(PLAN_PRODUCT_PAGE_SIZE)
 const planProductsCache = reactive({})
 
 const loadPlanProducts = async (planId, page = 1) => {
@@ -910,7 +914,7 @@ const loadPlanProducts = async (planId, page = 1) => {
       startDate: range[0],
       endDate: range[1],
       page,
-      pageSize: PLAN_PRODUCT_PAGE_SIZE,
+      pageSize: planProductPageSize.value,
     })
     planProductsCache[key] = {
       loading: false,
@@ -923,6 +927,14 @@ const loadPlanProducts = async (planId, page = 1) => {
     planProductsCache[key] = { loading: false, products: [], total: 0, page, loaded: true }
     ElMessage.warning(`商品明细加载失败：${e?.message || '未知错误'}`)
   }
+}
+
+// 每页条数变更：所有已展开的计划统一回到第 1 页重取
+const onPlanProductSizeChange = (size) => {
+  planProductPageSize.value = size
+  Object.keys(planProductsCache).forEach((planId) => {
+    if (planProductsCache[planId]?.loaded) loadPlanProducts(planId, 1)
+  })
 }
 
 const onPlanExpand = (row, expandedRows) => {
