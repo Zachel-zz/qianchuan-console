@@ -1,0 +1,668 @@
+From bdd0bb6064accb5f6bc3966fff8e8c693e1061f7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E5=89=8D=E7=AB=AF=E5=B7=A5=E7=A8=8B=E5=B8=88?=
+ <frontend@qianchuan.local>
+Date: Fri, 18 Dec 2026 00:00:36 +0800
+Subject: [PATCH] =?UTF-8?q?fix(=E5=95=86=E5=93=81=E5=BA=93):=20=E5=95=86?=
+ =?UTF-8?q?=E5=93=81=E7=BC=A9=E7=95=A5=E5=9B=BE=E6=94=B9=E8=B5=B0=E5=90=8E?=
+ =?UTF-8?q?=E7=AB=AF=E5=9B=BE=E7=89=87=E4=BB=A3=E7=90=86=EF=BC=8C=E4=BF=AE?=
+ =?UTF-8?q?=E5=A4=8D=E5=95=86=E5=93=81=E8=A7=86=E5=9B=BE=E6=95=B4=E5=88=97?=
+ =?UTF-8?q?=E7=A0=B4=E5=9B=BE?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- 新增 product_cover_service：把 image_url 规整为 https 绝对地址（补协议/域名、
+  兼容 dict/list），白名单 CDN 下载并本地缓存，回源失败降级旧图
+- 新增 GET /catalog-library/product-cover，按账户+商品返回图片字节，沿用行级权限校验
+- 落库侧 _upsert_dim_product 统一规整商品图地址，避免相对地址写入数据库
+- 前端新增 ProductCover 组件（blob + 缓存 + 懒加载），替换商品库/商品视图/
+  计划下钻/选择商品弹窗里的直连 el-image
+- cover_service 白名单补充 ecombdimg.com（商品图 CDN）
+---
+ backend/app/api/v1/catalog_library.py         |  27 ++-
+ backend/app/services/cover_service.py         |   2 +
+ .../app/services/product_catalog_service.py   |   8 +-
+ backend/app/services/product_cover_service.py | 202 ++++++++++++++++++
+ frontend/src/api/modules/ops.js               |   8 +
+ .../components/batch/ProductBoostPanel.vue    |  54 ++---
+ .../catalog/ProductLibraryTable.vue           |  30 +--
+ .../src/components/common/ProductCover.vue    | 165 ++++++++++++++
+ 8 files changed, 428 insertions(+), 68 deletions(-)
+ create mode 100644 backend/app/services/product_cover_service.py
+ create mode 100644 frontend/src/components/common/ProductCover.vue
+
+diff --git a/backend/app/api/v1/catalog_library.py b/backend/app/api/v1/catalog_library.py
+index 362f764..1bd5f71 100644
+--- a/backend/app/api/v1/catalog_library.py
++++ b/backend/app/api/v1/catalog_library.py
+@@ -15,7 +15,7 @@ from pathlib import Path
+ import tempfile
+ import threading
+ 
+-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
++from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response
+ from fastapi.responses import HTMLResponse
+ from pydantic import BaseModel, Field
+ from sqlalchemy import func, select, update
+@@ -28,7 +28,7 @@ from app.core.permissions import Perm
+ from app.db.session import SessionLocal, get_db
+ from app.models.catalog import BaselineDiffAlert, BaselineFreezeState
+ from app.models.rbac import User
+-from app.services import baseline_service
++from app.services import baseline_service, product_cover_service
+ from app.services.catalog_library_service import (
+     build_material_library,
+     build_product_library,
+@@ -311,6 +311,29 @@ def product_library(
+     return _with_freshness(db, ids, payload, "product")
+ 
+ 
++@router.get("/product-cover")
++def product_cover(
++    advertiserId: str,
++    productId: str,
++    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
++    db: Session = Depends(get_db),
++):
++    """商品主图代理：规整地址 + 白名单 CDN + 本地缓存，避免相对/失效地址在前端破图。"""
++    if advertiserId not in get_visible_advertiser_ids(db, user):
++        raise HTTPException(status_code=403, detail="无该账户数据权限")
++    result = product_cover_service.get_cover(db, advertiserId, productId)
++    if not result.get("ok"):
++        raise HTTPException(status_code=404, detail=result.get("error") or "未取到商品图")
++    return Response(
++        content=result["data"],
++        media_type=result.get("contentType") or "image/jpeg",
++        headers={
++            "Cache-Control": f"private, max-age={product_cover_service.CACHE_TTL_SECONDS}",
++            "X-Product-Cover-Cache": result.get("cache") or "",
++        },
++    )
++
++
+ class CreateProductPlanRequest(BaseModel):
+     """新建商品全域推广计划：productIds 一次 1~30 个，预留批量选品能力。"""
+ 
+diff --git a/backend/app/services/cover_service.py b/backend/app/services/cover_service.py
+index 9d65dfc..02a7946 100644
+--- a/backend/app/services/cover_service.py
++++ b/backend/app/services/cover_service.py
+@@ -41,6 +41,8 @@ ALLOWED_IMAGE_DOMAINS = (
+     "byteimg.com",
+     "pstatp.com",
+     "snssdk.com",
++    # 商品主图（抖店/千川商品库）所在 CDN，商品图代理复用同一份白名单
++    "ecombdimg.com",
+ )
+ MAX_IMAGE_BYTES = 8 * 1024 * 1024
+ CACHE_DIR = Path("data/cover_cache")
+diff --git a/backend/app/services/product_catalog_service.py b/backend/app/services/product_catalog_service.py
+index 2abee47..5646420 100644
+--- a/backend/app/services/product_catalog_service.py
++++ b/backend/app/services/product_catalog_service.py
+@@ -600,7 +600,13 @@ def _upsert_dim_product(
+     name = str(product.get("name") or product.get("product_name") or "")
+     if name:
+         existing.name = name[:255]
+-    image = str(product.get("img") or product.get("product_image") or product.get("image_url") or "")
++    # 商品图字段可能是字符串，也可能是 {url_list/uri} 或数组，统一规整成 https 绝对地址；
++    # 否则缺协议/域名的相对地址会原样落库，前端 <img> 直接破图。
++    from app.services.product_cover_service import normalize_image_url
++
++    image = normalize_image_url(
++        product.get("img") or product.get("product_image") or product.get("image_url")
++    )
+     if image:
+         existing.image_url = image[:512]
+     category = str(product.get("category_name") or "")
+diff --git a/backend/app/services/product_cover_service.py b/backend/app/services/product_cover_service.py
+new file mode 100644
+index 0000000..2410d31
+--- /dev/null
++++ b/backend/app/services/product_cover_service.py
+@@ -0,0 +1,202 @@
++"""商品主图代理：规整地址 + 白名单下载 + 本地永久缓存。
++
++背景：商品库 / 商品追投的商品缩略图此前直接把接口落库的 image_url 塞给
++前端 <img>。千川商品图字段（uni_promotion/product/get 的 `img`、
++uni_promotion/ad/product/get 的 product_info.product_image）在部分账户
++返回的不是完整可直连地址：可能是 `//host/obj/...`、`host/obj/...`、
++`/obj/...` 这类缺协议/域名的相对地址，也可能被包在 dict / list 里。
++浏览器按相对地址请求本机 5173 必然 404，于是整列缩略图都是灰块（破图）。
++素材封面早已通过 cover_service 代理规避同类问题，商品图缺少这条链路。
++
++策略（与 cover_service 一致）：
++- 只代理白名单图片 CDN 的 https 地址，避免变成开放代理；
++- 地址先规整成绝对 URL（补协议/域名、兼容 dict/list），再下载；
++- 图片字节按「账户 + 商品」落盘缓存，缓存命中直接返回，不回源；
++- 回源失败但本地有旧图时降级返回旧图，不让表格裂图。
++"""
++from __future__ import annotations
++
++import json
++import logging
++import os
++import re
++from pathlib import Path
++
++from sqlalchemy import select
++from sqlalchemy.orm import Session
++
++from app.models.catalog import BridgePlanProduct, DimProduct
++from app.services import cover_service
++
++logger = logging.getLogger(__name__)
++
++CACHE_DIR = Path("data/product_cover_cache")
++CACHE_TTL_SECONDS = 7 * 24 * 60 * 60
++# 抖店/千川商品图缺域名时的固定前缀（抖店开放平台文档给出的三选一）
++DEFAULT_CDN_HOST = "https://p3-aio.ecombdimg.com"
++IMAGE_TYPE_BY_SUFFIX = (
++    (".png", "image/png"),
++    (".webp", "image/webp"),
++    (".gif", "image/gif"),
++    (".jpeg", "image/jpeg"),
++    (".jpg", "image/jpeg"),
++)
++_SAFE_ID = re.compile(r"^\d{1,25}$")
++_BARE_HOST = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+/", re.IGNORECASE)
++
++
++def _first_url(value) -> str:
++    if isinstance(value, str):
++        return value.strip()
++    if isinstance(value, dict):
++        for key in ("url_list", "urls", "url", "uri", "image_url"):
++            if value.get(key):
++                return _first_url(value[key])
++        return ""
++    if isinstance(value, (list, tuple)):
++        for item in value:
++            url = _first_url(item)
++            if url:
++                return url
++        return ""
++    return ""
++
++
++def normalize_image_url(raw) -> str:
++    """把千川/抖店返回的商品图字段规整成浏览器可直接访问的 https 绝对地址。"""
++    url = _first_url(raw)
++    if not url:
++        return ""
++    # 协议相对地址：//p3-aio.ecombdimg.com/obj/xxx
++    if url.startswith("//"):
++        return "https:" + url
++    if url.startswith("https://") or url.startswith("http://"):
++        return url
++    # 缺域名的桶内路径：/obj/xxx、tos-cn-i-xxx/xxx
++    if url.startswith("/"):
++        return DEFAULT_CDN_HOST + url
++    # 缺协议但有域名：p3-aio.ecombdimg.com/obj/xxx
++    if _BARE_HOST.match(url):
++        return "https://" + url
++    return f"{DEFAULT_CDN_HOST}/{url}"
++
++
++def _cache_paths(advertiser_id: str, product_id: str) -> tuple[Path, Path]:
++    base = CACHE_DIR / f"{advertiser_id}_{product_id}"
++    return base.with_suffix(".bin"), base.with_suffix(".json")
++
++
++def _read_cache(advertiser_id: str, product_id: str) -> tuple[bytes, str, dict] | None:
++    bin_path, meta_path = _cache_paths(advertiser_id, product_id)
++    if not bin_path.exists():
++        return None
++    meta: dict = {}
++    if meta_path.exists():
++        try:
++            meta = json.loads(meta_path.read_text(encoding="utf-8"))
++        except (OSError, ValueError):
++            meta = {}
++    try:
++        return bin_path.read_bytes(), meta.get("contentType") or "image/jpeg", meta
++    except OSError:
++        return None
++
++
++def _write_cache(
++    advertiser_id: str, product_id: str, data: bytes, content_type: str, source: str
++) -> None:
++    CACHE_DIR.mkdir(parents=True, exist_ok=True)
++    bin_path, meta_path = _cache_paths(advertiser_id, product_id)
++    tmp = bin_path.with_suffix(".tmp")
++    tmp.write_bytes(data)
++    os.replace(tmp, bin_path)
++    meta_tmp = meta_path.with_suffix(".tmp")
++    meta_tmp.write_text(
++        json.dumps({"source": source, "contentType": content_type}, ensure_ascii=False),
++        encoding="utf-8",
++    )
++    os.replace(meta_tmp, meta_path)
++
++
++def _candidate_urls(db: Session, advertiser_id: str, product_id: str) -> list[str]:
++    """商品维度表为主；为空时兜底到计划-商品关系表里同步到的预览图。"""
++    urls: list[str] = []
++    row = db.scalar(
++        select(DimProduct).where(
++            DimProduct.advertiser_id == advertiser_id,
++            DimProduct.product_id == product_id,
++        )
++    )
++    if row is not None:
++        url = normalize_image_url(row.image_url)
++        if url:
++            urls.append(url)
++    bridges = db.scalars(
++        select(BridgePlanProduct)
++        .where(
++            BridgePlanProduct.advertiser_id == advertiser_id,
++            BridgePlanProduct.product_id == product_id,
++        )
++        .order_by(BridgePlanProduct.last_seen_at.desc())
++    ).all()
++    for item in bridges:
++        url = normalize_image_url(item.product_image)
++        if url and url not in urls:
++            urls.append(url)
++    return [url for url in urls if url.startswith("https://")]
++
++
++def _guess_content_type(url: str) -> str:
++    lowered = url.split("?", 1)[0].lower()
++    for suffix, content_type in IMAGE_TYPE_BY_SUFFIX:
++        if lowered.endswith(suffix):
++            return content_type
++    return "image/jpeg"
++
++
++def get_cover(db: Session, advertiser_id: str, product_id: str) -> dict:
++    """返回 {ok, data, contentType, source, cache}；取不到图时 ok=False。"""
++    advertiser_id = str(advertiser_id or "")
++    product_id = str(product_id or "")
++    if not _SAFE_ID.match(advertiser_id) or not _SAFE_ID.match(product_id):
++        return {"ok": False, "error": "商品参数不合法"}
++
++    cached = _read_cache(advertiser_id, product_id)
++    urls = _candidate_urls(db, advertiser_id, product_id)
++    # 存库地址没变且已有缓存：直接返回，避免每次翻页都回源
++    if cached is not None and (not urls or cached[2].get("source") in urls):
++        return {
++            "ok": True,
++            "data": cached[0],
++            "contentType": cached[1],
++            "source": cached[2].get("source") or "",
++            "cache": "hit",
++        }
++
++    for url in urls:
++        try:
++            data, content_type = cover_service._download(url)
++        except Exception as exc:  # noqa: BLE001 - 单个地址失败继续试下一个
++            logger.info("商品图下载失败 %s：%s", url[:120], exc)
++            continue
++        if not content_type.startswith("image/"):
++            content_type = _guess_content_type(url)
++        _write_cache(advertiser_id, product_id, data, content_type, url)
++        return {
++            "ok": True,
++            "data": data,
++            "contentType": content_type,
++            "source": url,
++            "cache": "miss",
++        }
++
++    if cached is not None:
++        # 回源失败但有旧图：降级返回，避免线上已缓存的缩略图消失
++        return {
++            "ok": True,
++            "data": cached[0],
++            "contentType": cached[1],
++            "source": cached[2].get("source") or "",
++            "cache": "stale",
++        }
++    return {"ok": False, "error": "商品图不可用"}
+diff --git a/frontend/src/api/modules/ops.js b/frontend/src/api/modules/ops.js
+index 6265bc4..c2f953c 100644
+--- a/frontend/src/api/modules/ops.js
++++ b/frontend/src/api/modules/ops.js
+@@ -43,6 +43,14 @@ export const fetchLiveBoardStatus = (config = {}) =>
+ // 经营分析内嵌素材排行：与直播大屏同口径（直播视频素材 + 直播间画面）
+ export const fetchLiveMaterialRanking = (params, config = {}) =>
+   request.get('/dashboard/live-materials', { params, ...config })
++// 商品主图走后端代理：规整相对地址 + 白名单 CDN + 本地缓存，避免商品库/商品视图破图
++export const fetchProductCover = (params, config = {}) =>
++  request.get('/catalog-library/product-cover', {
++    params,
++    responseType: 'blob',
++    silent: true,
++    ...config,
++  })
+ export const fetchMaterialMeta = (params, config = {}) =>
+   request.get('/dashboard/materials/meta', { params, ...config })
+ // 封面走后端代理：白名单 CDN + 本地短时缓存，避免签名 URL 过期裂图
+diff --git a/frontend/src/components/batch/ProductBoostPanel.vue b/frontend/src/components/batch/ProductBoostPanel.vue
+index a6d10a1..8ab5d81 100644
+--- a/frontend/src/components/batch/ProductBoostPanel.vue
++++ b/frontend/src/components/batch/ProductBoostPanel.vue
+@@ -499,13 +499,12 @@
+               class="pc-create__product"
+               :class="{ 'is-conflict': conflictProductIds.includes(String(p.productId)) }"
+             >
+-              <el-image
+-                v-if="p.imageUrl"
+-                :src="p.imageUrl"
+-                fit="cover"
+-                class="pc-create__pimg"
++              <ProductCover
++                :advertiser-id="p.advertiserId || accountStore.currentAccountId"
++                :product-id="p.productId"
++                :size="36"
++                :radius="4"
+               />
+-              <span v-else class="pc-create__pimg pc-create__pimg--empty" />
+               <div class="pc-create__pinfo">
+                 <div class="pc-create__pname" :title="p.name">{{ p.name || '未命名商品' }}</div>
+                 <div class="pc-create__psub mono">ID {{ p.productId }}</div>
+@@ -680,14 +679,13 @@
+           <el-table-column label="商品" min-width="260">
+             <template #default="{ row }">
+               <div class="pc-cell">
+-                <el-image
+-                  v-if="row.imageUrl"
+-                  :src="row.imageUrl"
+-                  fit="cover"
+-                  class="pc-cell__img"
+-                  lazy
++                <ProductCover
++                  :advertiser-id="row.advertiserId || accountStore.currentAccountId"
++                  :product-id="row.productId"
++                  :size="36"
++                  :radius="4"
++                  eager
+                 />
+-                <span v-else class="pc-cell__img pc-cell__img--empty" />
+                 <div class="pc-cell__text">
+                   <div class="pc-cell__name" :title="row.name">{{ row.name || '未命名商品' }}</div>
+                   <div class="pc-cell__sub mono">ID {{ row.productId }}</div>
+@@ -754,6 +752,7 @@ import CatalogSummary from '@/components/catalog/CatalogSummary.vue'
+ import ProductLibraryTable from '@/components/catalog/ProductLibraryTable.vue'
+ import ControlTaskTable from '@/components/batch/ControlTaskTable.vue'
+ import DateRangePicker from '@/components/common/DateRangePicker.vue'
++import ProductCover from '@/components/common/ProductCover.vue'
+ import FieldHint from '@/components/catalog/FieldHint.vue'
+ import { PRODUCT_REPORT_MAX_LOOKBACK_DAYS } from '@/constants'
+ import { METRIC_HINTS } from '@/constants/catalogHints'
+@@ -1642,21 +1641,6 @@ defineExpose({ reloadPlans: loadPlans })
+   min-width: 0;
+ }
+ 
+-.pc-cell__img {
+-  width: 36px;
+-  height: 36px;
+-  flex: none;
+-  border-radius: 4px;
+-  object-fit: cover;
+-  background: var(--qc-bg-soft);
+-}
+-
+-.pc-cell__img--empty {
+-  display: inline-block;
+-  background: var(--qc-inset);
+-  border: 1px solid var(--qc-line);
+-}
+-
+ .pc-cell__text {
+   min-width: 0;
+ }
+@@ -1787,20 +1771,6 @@ defineExpose({ reloadPlans: loadPlans })
+   color: var(--qc-danger, #f56c6c);
+ }
+ 
+-.pc-create__pimg {
+-  width: 36px;
+-  height: 36px;
+-  flex: none;
+-  border-radius: 4px;
+-  object-fit: cover;
+-  background: var(--qc-bg-soft);
+-}
+-
+-.pc-create__pimg--empty {
+-  display: inline-block;
+-  border: 1px solid var(--qc-line);
+-}
+-
+ .pc-create__pinfo {
+   flex: 1;
+   min-width: 0;
+diff --git a/frontend/src/components/catalog/ProductLibraryTable.vue b/frontend/src/components/catalog/ProductLibraryTable.vue
+index 95d55c8..579e56a 100644
+--- a/frontend/src/components/catalog/ProductLibraryTable.vue
++++ b/frontend/src/components/catalog/ProductLibraryTable.vue
+@@ -212,16 +212,12 @@
+     <el-table-column label="商品" min-width="320" fixed>
+       <template #default="{ row }">
+         <div class="pcell">
+-          <el-image
+-            v-if="row.imageUrl"
+-            :src="row.imageUrl"
+-            fit="cover"
+-            class="pcell__img"
+-            lazy
+-          >
+-            <template #error><span class="pcell__img pcell__img--empty" /></template>
+-          </el-image>
+-          <span v-else class="pcell__img pcell__img--empty" />
++          <ProductCover
++            :advertiser-id="row.advertiserId"
++            :product-id="row.productId"
++            :size="38"
++            :radius="3"
++          />
+           <div class="pcell__text">
+             <div class="pcell__name" :title="row.name">{{ row.name || '未落库商品' }}</div>
+             <div class="pcell__sub mono">ID {{ row.productId }}</div>
+@@ -331,6 +327,7 @@
+ <script setup>
+ import HScrollBox from '@/components/common/HScrollBox.vue'
+ import MaterialCover from '@/components/common/MaterialCover.vue'
++import ProductCover from '@/components/common/ProductCover.vue'
+ import PlanListCell from '@/components/catalog/PlanListCell.vue'
+ import FieldHint from '@/components/catalog/FieldHint.vue'
+ import { METRIC_HINTS } from '@/constants/catalogHints'
+@@ -395,19 +392,6 @@ const isPromoTag = (tag) => PROMO_TAGS.some((kw) => (tag || '').includes(kw))
+   min-width: 0;
+ }
+ 
+-.pcell__img {
+-  width: 38px;
+-  height: 38px;
+-  flex: none;
+-  border-radius: 3px;
+-  object-fit: cover;
+-  background: var(--qc-bg-soft);
+-}
+-
+-.pcell__img--empty {
+-  display: inline-block;
+-}
+-
+ .pcell__text {
+   min-width: 0;
+ }
+diff --git a/frontend/src/components/common/ProductCover.vue b/frontend/src/components/common/ProductCover.vue
+new file mode 100644
+index 0000000..fefbd4a
+--- /dev/null
++++ b/frontend/src/components/common/ProductCover.vue
+@@ -0,0 +1,165 @@
++<template>
++  <div ref="hostRef" class="pcover" :style="boxStyle">
++    <img v-if="src" :src="src" class="pcover__img" alt="" @error="handleError" />
++    <span v-else-if="failed" class="pcover__empty" />
++    <span v-else class="pcover__loading" />
++  </div>
++</template>
++
++<script setup>
++import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
++
++import { fetchProductCover } from '@/api/modules/ops'
++
++// 同一商品在商品库 / 商品视图 / 选品弹窗共用一份 blob URL，最多保留 300 条
++const coverCache = new Map()
++const pendingLoads = new Map()
++const MAX_CACHE = 300
++
++const props = defineProps({
++  advertiserId: { type: [String, Number], default: '' },
++  productId: { type: [String, Number], default: '' },
++  size: { type: Number, default: 38 },
++  radius: { type: Number, default: 3 },
++  // 展开行内的缩略图直接加载，不等 IntersectionObserver
++  eager: { type: Boolean, default: false },
++})
++
++const src = ref('')
++const failed = ref(false)
++const hostRef = ref(null)
++let observer = null
++let active = true
++
++const boxStyle = {
++  width: `${props.size}px`,
++  height: `${props.size}px`,
++  borderRadius: `${props.radius}px`,
++}
++
++const validId = (value) => /^\d+$/.test(String(value || ''))
++
++const remember = (key, url) => {
++  coverCache.set(key, url)
++  if (coverCache.size > MAX_CACHE) {
++    const [oldKey, oldUrl] = coverCache.entries().next().value
++    URL.revokeObjectURL(oldUrl)
++    coverCache.delete(oldKey)
++  }
++}
++
++const load = async () => {
++  if (!validId(props.advertiserId) || !validId(props.productId)) {
++    failed.value = true
++    return
++  }
++  const key = `${props.advertiserId}:${props.productId}`
++  const cached = coverCache.get(key)
++  if (cached) {
++    src.value = cached
++    return
++  }
++  try {
++    let task = pendingLoads.get(key)
++    if (!task) {
++      task = fetchProductCover({
++        advertiserId: String(props.advertiserId),
++        productId: String(props.productId),
++      }).then((blob) => {
++        const url = URL.createObjectURL(blob)
++        remember(key, url)
++        return url
++      })
++      pendingLoads.set(key, task)
++      task.then(
++        () => {},
++        () => {},
++      ).finally(() => pendingLoads.delete(key))
++    }
++    const url = await task
++    if (active && url) src.value = url
++  } catch (error) {
++    if (active) failed.value = true
++  }
++}
++
++const handleError = () => {
++  src.value = ''
++  failed.value = true
++}
++
++const observe = () => {
++  if (observer) {
++    observer.disconnect()
++    observer = null
++  }
++  if (props.eager || !('IntersectionObserver' in window)) {
++    load()
++    return
++  }
++  observer = new IntersectionObserver(
++    (entries) => {
++      if (entries.some((entry) => entry.isIntersecting)) {
++        observer?.disconnect()
++        observer = null
++        load()
++      }
++    },
++    { rootMargin: '120px' },
++  )
++  if (hostRef.value) observer.observe(hostRef.value)
++  else load()
++}
++
++const reset = () => {
++  src.value = ''
++  failed.value = false
++  observe()
++}
++
++onMounted(observe)
++onBeforeUnmount(() => {
++  active = false
++  observer?.disconnect()
++  observer = null
++})
++watch(() => [props.advertiserId, props.productId], reset)
++</script>
++
++<style scoped>
++.pcover {
++  position: relative;
++  flex: none;
++  overflow: hidden;
++  background: var(--qc-bg-soft);
++}
++
++.pcover__img {
++  width: 100%;
++  height: 100%;
++  object-fit: cover;
++  display: block;
++}
++
++.pcover__loading {
++  position: absolute;
++  inset: 0;
++  background: linear-gradient(90deg, #eef1f2 25%, #e5e9ea 37%, #eef1f2 63%);
++  background-size: 400% 100%;
++  animation: pcover-shimmer 1.4s ease infinite;
++}
++
++.pcover__empty {
++  position: absolute;
++  inset: 0;
++}
++
++@keyframes pcover-shimmer {
++  0% {
++    background-position: 100% 50%;
++  }
++  100% {
++    background-position: 0 50%;
++  }
++}
++</style>
+-- 
+2.47.3
+
