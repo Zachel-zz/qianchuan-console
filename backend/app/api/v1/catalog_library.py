@@ -15,7 +15,7 @@ from pathlib import Path
 import tempfile
 import threading
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
@@ -28,7 +28,7 @@ from app.core.permissions import Perm
 from app.db.session import SessionLocal, get_db
 from app.models.catalog import BaselineDiffAlert, BaselineFreezeState
 from app.models.rbac import User
-from app.services import baseline_service
+from app.services import baseline_service, product_cover_service
 from app.services.catalog_library_service import (
     build_material_library,
     build_product_library,
@@ -309,6 +309,29 @@ def product_library(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _with_freshness(db, ids, payload, "product")
+
+
+@router.get("/product-cover")
+def product_cover(
+    advertiserId: str,
+    productId: str,
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """商品主图代理：规整地址 + 白名单 CDN + 本地缓存，避免相对/失效地址在前端破图。"""
+    if advertiserId not in get_visible_advertiser_ids(db, user):
+        raise HTTPException(status_code=403, detail="无该账户数据权限")
+    result = product_cover_service.get_cover(db, advertiserId, productId)
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error") or "未取到商品图")
+    return Response(
+        content=result["data"],
+        media_type=result.get("contentType") or "image/jpeg",
+        headers={
+            "Cache-Control": f"private, max-age={product_cover_service.CACHE_TTL_SECONDS}",
+            "X-Product-Cover-Cache": result.get("cache") or "",
+        },
+    )
 
 
 class CreateProductPlanRequest(BaseModel):
