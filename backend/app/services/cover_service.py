@@ -41,6 +41,8 @@ ALLOWED_IMAGE_DOMAINS = (
     "byteimg.com",
     "pstatp.com",
     "snssdk.com",
+    # 商品主图（抖店/千川商品库）所在 CDN，商品图代理复用同一份白名单
+    "ecombdimg.com",
 )
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 CACHE_DIR = Path("data/cover_cache")
