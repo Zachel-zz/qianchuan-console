@@ -121,6 +121,25 @@ _EXTRA_COLUMNS = {
     # 计划名：商品库/素材库「关联计划」弹层需要展示计划名与 ID
     "bridge_plan_material": {"plan_name": "VARCHAR(200) DEFAULT ''"},
     "fact_plan_product_daily": {"plan_name": "VARCHAR(200) DEFAULT ''"},
+    # 素材播放/点击指标 + 千川官方素材标签/创建时间（老行为 NULL，不冒充 0）
+    "fact_material_daily": {
+        "show_cnt": "FLOAT",
+        "click_cnt": "FLOAT",
+        "ctr": "FLOAT",
+        "play_cnt": "FLOAT",
+        "play_2s_rate": "FLOAT",
+        "play_3s_rate": "FLOAT",
+        "play_5s_rate": "FLOAT",
+        "play_10s_rate": "FLOAT",
+        "avg_watch_sec": "FLOAT",
+        "play_finish_rate": "FLOAT",
+        "like_cnt": "FLOAT",
+        "comment_cnt": "FLOAT",
+        "follow_cnt": "FLOAT",
+        "material_advice": "VARCHAR(32) DEFAULT ''",
+        "material_video_type": "VARCHAR(16) DEFAULT ''",
+        "material_create_time": "DATETIME",
+    },
     # 素材审核状态：与 material_status 分开存，DELIVERY_OK 里仍可能有 REJECT
     # plan_joined_at：采集开始后观测到的「加入计划」时刻；历史存量保持 NULL
     "live_material_pool_items": {

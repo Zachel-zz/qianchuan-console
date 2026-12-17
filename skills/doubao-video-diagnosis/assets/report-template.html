@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<!--
+  短视频诊断 · 单视频拆解学习报告模板（统一版式 v1，禁止修改 <style>）
+  适用 S5 单视频诊断（S6 多视频对比用 doubao-video-comparison 的模板）。
+  使用说明（跨平台通用，详见 references/report-style-guide.md）：
+  1. 复制本文件后只替换 {{占位}} 与注释指定内容，禁止改 CSS / class / 配色；
+  2. 分镜统一用 .tl 时间轴，3-5 秒一段、合并重复画面，禁止逐秒堆前 15 秒；
+  3. 每个分析章节末尾必须保留 .learn 学习建议块（学结构，不是提优化、不是体检报告）；
+  4. 关键帧图片放报告同级目录用相对路径；视频用 .video-box 内嵌；取不到素材保留占位写"待补充"；
+  5. 引流/成交差异用 chip 与文字说明，不得新造颜色。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{视频主题}} · 短视频拆解学习报告</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  :root{
+    --bg:#faf8f5;--ink:#2b2b2b;--ink2:#4a453f;--muted:#8a8178;--line:#ece7e0;--line2:#e5dfd6;
+    --brown:#3d332b;--brown2:#6b5b4d;--brown3:#8a7a68;
+    --accent:#c25e3c;--accent-soft:#fde8e8;--accent-ink:#b03535;
+    --blue:#2f6bd6;--blue-soft:#e8f0fe;--blue-ink:#1f4a8a;
+    --green:#1f7a4d;--green-soft:#e3f2e8;--amber:#9a6a00;--amber-soft:#fdf0dc;
+    --gray:#9a9a9a;--gray-soft:#ececec;
+    --info:#f4f0ea;--bluebox:#eef4ff;--bluebox-line:#d4e0f5;
+    --radius:14px;--shadow:0 2px 8px rgba(90,70,50,.05);
+  }
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding:32px 16px 48px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .hero{background:linear-gradient(135deg,var(--brown) 0%,var(--brown2) 55%,var(--brown3) 100%);color:#fff;border-radius:16px;padding:28px 30px;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;right:-60px;top:-60px;width:260px;height:260px;border-radius:50%;background:rgba(255,255,255,.06);}
+  .hero .brand{font-size:13px;letter-spacing:2px;opacity:.85;font-weight:600;}
+  .hero h1{font-size:26px;margin:6px 0 2px;font-weight:700;}
+  .hero .model{font-size:15px;opacity:.9;}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;}
+  .chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:4px 12px;font-size:12.5px;}
+  .chip b{font-weight:700;}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:18px;}
+  .stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;box-shadow:var(--shadow);}
+  .stat .num{font-size:24px;font-weight:800;color:var(--accent);line-height:1.2;}
+  .stat .lb{font-size:12px;color:var(--muted);}
+  .bar{width:100%;height:7px;border-radius:4px;background:#eee;overflow:hidden;margin-top:6px;}
+  .bar i{display:block;height:100%;border-radius:4px;background:var(--accent);}
+  .callout{margin-top:14px;background:#fff8e6;border:1px solid #f0dfa8;border-left:4px solid #d9a62e;border-radius:10px;padding:12px 16px;font-size:13.5px;color:#6b5316;}
+  .callout b{color:#8a6a17;}
+  .video-box{background:#000;border-radius:12px;overflow:hidden;margin-top:14px;}
+  .video-box video{display:block;width:100%;max-height:420px;background:#000;}
+  .sec-title{font-size:18px;font-weight:700;margin:30px 0 10px;color:var(--brown);}
+  .sec-sub{font-size:13px;color:var(--muted);margin-bottom:12px;}
+  .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);}
+  .card h3{font-size:15px;font-weight:700;color:var(--brown);margin-bottom:8px;}
+  .field{font-size:13px;color:var(--ink2);margin:6px 0;line-height:1.65;}
+  .field b{color:var(--brown);}
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px;}
+  .duo .shot{background:var(--info);border-radius:10px;padding:12px;font-size:12.5px;color:#5a5148;}
+  .duo img{width:100%;border-radius:10px;display:block;object-fit:cover;max-height:260px;}
+  .learn{background:var(--bluebox);border:1px solid var(--bluebox-line);border-left:4px solid var(--blue);border-radius:10px;padding:10px 14px;font-size:12.5px;color:#33475f;margin-top:12px;}
+  .learn b{color:var(--blue-ink);}
+  .tl{border-left:2px solid var(--line2);margin:6px 0 0 8px;}
+  .tl-item{position:relative;padding:0 0 16px 22px;}
+  .tl-item::before{content:"";position:absolute;left:-7px;top:6px;width:12px;height:12px;border-radius:50%;background:var(--accent);border:2px solid #fff;box-shadow:0 0 0 2px var(--accent);}
+  .tl-time{font-size:12px;font-weight:800;color:var(--accent-ink);letter-spacing:.5px;}
+  .tl-body{font-size:13px;color:var(--ink2);margin-top:2px;line-height:1.6;}
+  .tl-body b{color:var(--brown);}
+  .skeleton{background:#2f2a25;color:#f2ece4;border-radius:12px;padding:16px 18px;font-size:13px;line-height:1.9;overflow-x:auto;white-space:pre;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
+  .foot{font-size:12px;color:#a29a90;margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);line-height:1.7;}
+  @media (max-width:640px){.duo{grid-template-columns:1fr;}.hero{padding:22px 18px;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ① Hero + 概览：主题、品类、时长、目标定位、总分与四阶段得分 -->
+  <div class="hero">
+    <div class="brand">{{品类}} · {{素材类型：引流直播间 / 挂车成交}}</div>
+    <h1>{{视频主题}}</h1>
+    <div class="model">{{视频链接/文件名}} · 时长 {{X}} 秒</div>
+    <div class="chips">
+      <span class="chip">目标定位 <b>{{引流/成交}}</b></span>
+      <span class="chip">画风 <b>{{真人直讲/剧情/产品演示/AI/混合}}</b></span>
+      <span class="chip">综合评级 <b>{{4.5+ 教科书级 / 3.5-4.4 优质}}</b></span>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="num">{{4.8}}</div><div class="lb">综合评分（5 分制）</div><div class="bar"><i style="width:96%"></i></div></div>
+    <!-- 复制 .stat：四阶段 = 钩子 / 节奏 / 信任 / 转化，宽度按得分百分比 -->
+    <div class="stat"><div class="num">{{4.9}}</div><div class="lb">0-3 秒钩子</div><div class="bar"><i style="width:98%"></i></div></div>
+    <div class="stat"><div class="num">{{4.6}}</div><div class="lb">3-30 秒节奏</div><div class="bar"><i style="width:92%"></i></div></div>
+    <div class="stat"><div class="num">{{4.7}}</div><div class="lb">信任构建</div><div class="bar"><i style="width:94%"></i></div></div>
+  </div>
+  <div class="callout"><b>一句话总结：</b>{{这条视频最值得学的是什么，一句话说透}}</div>
+
+  <!-- ② 原片回放：视频文件放同级目录用相对路径；无法内嵌时写"待补充"并保留本块 -->
+  <div class="sec-title">原片回放</div>
+  <div class="video-box"><video src="./{{视频文件名}}" controls preload="metadata"></video></div>
+
+  <!-- ③ 为什么停下来？0-3 秒 -->
+  <div class="sec-title">一、为什么停下来？（0-3 秒）</div>
+  <div class="card">
+    <h3>钩子分析：{{钩子类型命名}} · 停留机制 {{机制}}</h3>
+    <div class="field"><b>首帧画面：</b>{{开箱/人物出镜/产品特写/剧情场景…}}</div>
+    <div class="field"><b>引流/成交差异判断：</b>{{该钩子如何服务素材目标}}</div>
+    <div class="duo">
+      <div class="shot"><b>黄金 3 秒拆解</b><br>{{逐句/逐画面分析，合并重复画面}}</div>
+      <img src="./{{关键帧文件名}}" alt="黄金3秒关键帧">
+    </div>
+    <div class="learn"><b>学习建议：</b>{{这个钩子结构怎么套用到你自己的产品，给可直接照做的说法}}</div>
+  </div>
+
+  <!-- ④ 为什么看下去？3-30 秒：分镜用时间轴，3-5 秒一段 -->
+  <div class="sec-title">二、为什么看下去？（3-30 秒）</div>
+  <div class="card">
+    <h3>分镜时间线</h3>
+    <div class="tl">
+      <!-- 复制 .tl-item，每段 3-5 秒，重复画面合并 -->
+      <div class="tl-item">
+        <div class="tl-time">{{3-6 秒}}</div>
+        <div class="tl-body"><b>画面：</b>{{镜头内容}}　<b>口播/字幕：</b>{{台词}}　<b>作用：</b>{{信息点/节奏目的}}</div>
+      </div>
+      <div class="tl-item">
+        <div class="tl-time">{{7-10 秒}}</div>
+        <div class="tl-body"><b>画面：</b>{{}}　<b>口播/字幕：</b>{{}}　<b>作用：</b>{{}}</div>
+      </div>
+    </div>
+    <div class="field" style="margin-top:12px;"><b>节奏与信息密度：</b>{{镜头平均时长、节奏类型、每秒信息点}}</div>
+    <div class="field"><b>PIPEDA/AIDA 结构匹配：</b>{{问题→冲击→方案→展示→行动 的对应时间段}}</div>
+    <div class="field"><b>卖点排序逻辑：</b>{{核心利益点出现时间、卖点排列顺序}}</div>
+    <div class="learn"><b>学习建议：</b>{{这种节奏和卖点排布怎么学}}</div>
+  </div>
+
+  <!-- ⑤ 为什么相信？ -->
+  <div class="sec-title">三、为什么相信？（全片穿插）</div>
+  <div class="card">
+    <div class="field"><b>信任构建方式：</b>{{权威背书/社会证明/效果验证/对比实验 + 出现时间点}}</div>
+    <div class="field"><b>品牌身份融入技巧：</b>{{第一句口播/中段剧情答案/片尾落版/账号名称，自然融入还是硬植}}</div>
+    <div class="field"><b>任务聚焦度：</b>{{全片是否围绕一个核心任务，有无跑题}}</div>
+    <div class="learn"><b>学习建议：</b>{{这种"让人相信"的结构怎么复制}}</div>
+  </div>
+
+  <!-- ⑥ 为什么行动？ -->
+  <div class="sec-title">四、为什么行动？（结尾 + 全片）</div>
+  <div class="card">
+    <div class="field"><b>CTA 设计：</b>{{进直播间/点小黄车/关注，CTA 出现时间与落版时长}}</div>
+    <div class="field"><b>心理驱动：</b>{{FOMO 限时限量/从众/优惠诱导/低门槛}}</div>
+    <div class="field"><b>引流/成交差异判断：</b>{{该 CTA 如何匹配素材目标}}</div>
+    <div class="learn"><b>学习建议：</b>{{你的 CTA 可以怎么设计}}</div>
+  </div>
+
+  <!-- ⑦ 可复制脚本骨架 -->
+  <div class="sec-title">五、可复制脚本骨架</div>
+  <div class="skeleton">{{0-3 秒：钩子（必做动作 + 一句示例口播）
+3-XX 秒：冲击/问题（展示什么、说什么）
+XX-XX 秒：方案与证据（信任素材怎么放）
+XX-XX 秒：效果展示（可替换的画面类型）
+结尾 X 秒：CTA（引流/成交分别怎么说）}}</div>
+
+  <!-- ⑧ 一句话总结 -->
+  <div class="sec-title">六、一句话总结</div>
+  <div class="callout"><b>最值得学的一个核心点：</b>{{一句话，可直接写进你的拍摄备忘}}</div>
+
+  <div class="foot">
+    分析来源：视频级多模态理解（画面 + 音频）+ ASR/OCR 时间戳交叉核对；帧图仅作证据配图，不作为分析依据。<br>
+    互动/后台数据口径：{{数据来源与日期}} · 本页由 doubao-video-diagnosis Skill 生成 · 优质素材拆解，重点在学习借鉴而非挑错。
+  </div>
+</div>
+</body>
+</html>

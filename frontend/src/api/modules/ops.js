@@ -76,6 +76,33 @@ export const fetchMaterialLibrary = (params, config = {}) =>
   request.get('/catalog-library/materials', { params, ...config })
 export const fetchProductLibrary = (params, config = {}) =>
   request.get('/catalog-library/products', { params, ...config })
+// 导入抖店后台按周导出的 Excel（5 种表按表头自动识别），补商品库/素材库的店铺口径数据
+export const importDoudianWorkbook = (file, advertiserId, config = {}) => {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('advertiserId', advertiserId)
+  return request.post('/catalog-library/doudian-import', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    ...config,
+  })
+}
+// 素材诊断（经营分析面板专用）：自然周维度，分「推直播 / 推商品」两个板块的结构化结论
+export const fetchMaterialDiagnosis = (params, config = {}) =>
+  request.get('/catalog-library/diagnosis', { params, ...config })
+// 原片拉片结论（按诊断周缓存；含 pending / failed 状态，前端轮询用）
+export const fetchDiagnosisInsights = (params, config = {}) =>
+  request.get('/catalog-library/diagnosis/insights', { params, ...config })
+// 后台批量拉片（对诊断周该板块消耗 TOP 素材跑多模态理解），进度查 fetchDiagnosisInsights
+export const analyzeDiagnosisMaterials = (payload, config = {}) =>
+  request.post('/catalog-library/diagnosis/analyze-materials', payload, config)
+// 周报 / 月报 HTML 导出（blob 下载，带登录态）
+export const fetchDiagnosisReport = (params, config = {}) =>
+  request.get('/catalog-library/diagnosis/report', {
+    params,
+    responseType: 'blob',
+    silent: true,
+    ...config,
+  })
 // 新建商品全域推广计划（productIds 一次 1~30，预留批量）
 export const createProductPlan = (payload, config = {}) =>
   request.post('/catalog-library/product-plan', payload, config)

@@ -182,6 +182,24 @@ def active_account_ids(db: Session) -> list[str]:
     ][:MAX_POOL_ACCOUNTS]
 
 
+def baseline_account_ids(db: Session) -> list[str]:
+    """日切基线（主页素材全量映射）的账户范围：全部启用账户，不要求在播。
+
+    抖音主页素材池是补片链路的链接来源，账户不开播也必须每天补一次映射；
+    5 分钟增量采集仍只跑在播账户，避免给未开播账户白烧配额。
+    """
+    from app.models.advertising import Advertiser
+
+    return [
+        str(item)
+        for item in db.scalars(
+            select(Advertiser.advertiser_id)
+            .where(Advertiser.status == "active")
+            .order_by(Advertiser.id)
+        ).all()
+    ]
+
+
 def has_day_baseline(db: Session, advertiser_id: str, today: date | None = None) -> bool:
     """该账户当天是否已建立主页素材日切基线。"""
     return (
@@ -199,7 +217,11 @@ def has_day_baseline(db: Session, advertiser_id: str, today: date | None = None)
 def baseline_progress(db: Session, advertiser_ids: list[str] | None = None) -> dict:
     """日切基线进度（供 /dashboard/live-board/status 展示，纯读库）。"""
     today = _today_cn()
-    ids = [str(item) for item in advertiser_ids] if advertiser_ids else active_account_ids(db)
+    ids = (
+        [str(item) for item in advertiser_ids]
+        if advertiser_ids
+        else baseline_account_ids(db)
+    )
     done = [advertiser_id for advertiser_id in ids if has_day_baseline(db, advertiser_id, today)]
     pending = [advertiser_id for advertiser_id in ids if advertiser_id not in done]
     return {
@@ -473,6 +495,8 @@ def capture(db: Session, advertiser_ids: list[str] | None = None, force: bool = 
                     set(plan),
                     plan_aweme_ids,
                     today_new=captured_today_new,
+                    # 增量只看到前几页，不能当成当日全量基线
+                    mark_baseline=bool(has_baseline),
                 )
 
             if not run_write(db, _apply, label=f"素材池落库 {advertiser_id}"):
@@ -589,11 +613,15 @@ def _persist_aweme(
     plan_material_ids: set[str],
     plan_aweme_ids: set[str],
     today_new: bool,
+    mark_baseline: bool = True,
 ) -> int:
     """落库主页素材（按 aweme_item_id）。返回「当天新增且未入池」条数。
 
     日切基线口径：baseline_date == 今天 且 is_day_baseline=True 视为当日基线内；
     today_new=True（5 分钟增量采集）时新出现的记录记 is_day_baseline=False。
+    mark_baseline=False 表示本轮是 5 分钟增量、而当天还没有真正跑过全量基线：
+    此时不能把亲眼看到的这几页冒充成「当日基线」，否则基线线程会误判已完成，
+    当天的全量历史上限就永远补不齐。
     """
     today = _today_cn()
     existing = {
@@ -617,8 +645,8 @@ def _persist_aweme(
                     material_id=item["materialId"],
                     title=item["title"][:255],
                     in_plan=in_plan,
-                    is_day_baseline=not today_new,
-                    baseline_date=today,
+                    is_day_baseline=(not today_new) if mark_baseline else False,
+                    baseline_date=today if mark_baseline else None,
                     first_seen_at=now,
                     last_seen_at=now,
                 )
@@ -628,7 +656,7 @@ def _persist_aweme(
         row.title = item["title"][:255] or row.title
         row.in_plan = in_plan
         row.last_seen_at = now
-        if row.baseline_date != today:
+        if mark_baseline and row.baseline_date != today:
             # 跨过 00:05 之后第一次见到：要么是基线全量扫到的存量，要么是今天新出现的
             row.is_day_baseline = not today_new
             row.baseline_date = today
@@ -661,7 +689,7 @@ def ensure_day_baseline(db: Session, advertiser_ids: list[str] | None = None) ->
     ids = (
         [str(item) for item in advertiser_ids]
         if advertiser_ids is not None
-        else active_account_ids(db)
+        else baseline_account_ids(db)
     )
 
     done, failed = [], []
@@ -1203,6 +1231,7 @@ __all__ = [
     "capture",
     "ensure_day_baseline",
     "active_account_ids",
+    "baseline_account_ids",
     "has_day_baseline",
     "baseline_progress",
     "today_new_unadded",

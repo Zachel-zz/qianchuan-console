@@ -59,3 +59,56 @@
 ## 风险
 - 单账户本场请求量随窗口翻倍，行数可能触达分页上限；已提高页数上限，仅在实际 total_page 需要时才多翻。
 - 跨天时缓存起点前移到昨日，5 分钟快照预热的今日缓存无法复用（会多一次拉取），只影响跨天账户。
+
+---
+
+# 素材诊断线：自然周化 + 原片拉片 + 周报/月报导出（2026-12-14）
+
+## 目标
+经营分析「素材诊断」从「近 7 天」改为**自然周（周一~周日，北京日）**维度；分析内容扩展为：
+投放数据环比、自然周内新素材（首次产生消耗）投放数据与占比、内容类型占比（含新素材拆分）、
+选题、人群分析（原片拉片）；支持导出周报 / 月报 HTML；原「综合成本趋势」板块删除，素材诊断挪到该位置。
+
+## 口径（锁死，禁止漂移）
+1. 自然周 = 周一 ~ 周日（北京日）；默认诊断周 = **上一个完整自然周**（进行中的周可选但不做默认，盘中值环比失真）。
+2. 新素材 = 该素材在 fact_material_daily **首次产生消耗的日期**落在诊断周内（即「自然周期内新创建进投放池的素材」）。存量素材首次出现日期早于诊断周。
+3. 环比 = 诊断周 vs 上一自然周，同板块同口径求和对比（消耗 / 1h净成交 / ROI / 退款率 / 素材数）。
+4. ROI = 1h净成交综合ROI（净成交 ÷ 综合成本，含达人佣金），与素材库完全一致；退款率 = 1h退款 ÷ 整体成交。
+5. 成本门槛 ¥30、单板块最多 40 条，与上一版诊断一致。
+6. 人群 / 内容类型（真人出镜 / 口播 / 剧情 / 混剪 / 图文）**只来自原片拉片**（多模态 LLM 按画面与话术推断，按素材消耗加权），数据层规则引擎不编造人群；未拉片素材不参与，覆盖率 <100% 时面板显式标注。
+
+## 架构
+- `diagnosis_service.py`：`build_range_diagnosis(begin, finish, prev_begin, prev_finish)` 任意区间诊断内核（周报传周、月报传月）；`build_weekly_diagnosis(week_start)` 周包装（含 8 周选项、进行中标注）。
+- `llm_video_insight_service.py`：原片拉片管线 ensure_cached（需原片通道）→ ffmpeg 抽帧（每 3s 一帧、短边 544、最多 12 帧）→ OpenAI 兼容 chat/completions（vision）→ 强制 JSON → 落库。模型走 backend/.env 的 `MATERIAL_LLM_*`（默认 glm-5.3-flash，日常批量；GLM 5.4 / Qwen 4 Max 做重点精拉）。
+- `diagnosis_video_insight` 表：同 (advertiser, material, week_start) 唯一，按诊断周缓存；status = pending / ok / failed，失败写原因不用半截结果冒充。
+- `diagnosis_report_service.py`：自包含 HTML 周报/月报（面板与导出同一份数据，导出不做二次计算）。
+- 接口：`GET /catalog-library/diagnosis`（weekStart）、`POST /diagnosis/analyze-materials`（后台线程，独立 DB 会话）、`GET /diagnosis/insights`（轮询）、`GET /diagnosis/report?kind=week|month`。
+
+## 前端
+- DashboardView：删「综合成本趋势」+ 趋势粒度控件 + useDashboardData 的 fetchTrend/granularity/supportsHourly；DiagnosisPanel 挪到 SummaryCards 之后（原趋势位）；异常提示、账户列表顺序不变。
+- DiagnosisPanel：周选择器（8 周）、环比卡、新素材卡、类型占比三小表（时长/挂车/选题，含新素材列）、人群卡（拉片覆盖度）、AI 拉片 TOP10 按钮（后台执行 + 10s 轮询）、导出周报/月报（blob 下载带登录态）。
+
+## 模型选型建议（2026-12）
+- 拉片日常批量（周报全量 TOP10×2 板块）：GLM 5.3 Flash（0.08x，成本可忽略）；
+- 重点素材精拉（跑量优质 / 大消耗）：GLM 5.4（0.80x）或 Qwen 4 Max（0.47x），视觉理解显著更强；DeepSeek V4 系无视觉能力不适用拉片；
+- 后期网站内嵌主力：智谱 GLM（OpenAI 兼容、国内合规、按量付费、便宜）；长文本对比分析备选 Kimi K3.1 Pro。
+
+## 遗留
+- 原片通道仍未打通（40002 无 file/video/ad/get 权限 + 用户自有代理 URL 未提供）——拉片依赖 ensure_cached，原片取不到时结论层为 failed 并写原因，数据层诊断不受影响。
+- 千川官方人群画像报表（八大人群）尚未接入；当前人群来自拉片推断，后续可加 `report/crowd` 类接口做数据层人群交叉验证。
+
+## 拉片标签体系 v2（2026-12-14）
+- 内容形态 `form`（切细直播切片）：直播切片-纯展示 / 直播切片-纯口播 / 直播切片-展示+口播 / 实拍-纯展示 / 实拍-展示+语音 / 实拍-口播讲解 / 混剪卡点 / 图文轮播；判定依据写 `liveEvidence`；旧 v1 数据无 form 时按 `_FORM_BY_CONTENT_TYPE` 兜底。
+- 方法论字段：`dynamics{primary,secondary,subTags}`（五类主导动能）、`entryReason`（推直播六类进房理由，挂车写「不适用」）、`breakPoint`（推商品 7 步购买断点）、`vectors{topic,human}`、`assets{keep,change}`、`nextTest{variable,keep,metric}`。
+- 人群卡 7 行：内容形态 / 进房理由（直播）或购买断点（商品）/ 主导动能 / 人群画像 / 年龄段 / 消费层级；全部按素材消耗加权，「不适用」不计。
+- 诊断取全量素材：`build_material_library(all_pages=True)`，不再只看首页 200 条（中位数不再偏高）。
+- 会话内拉片落库：`backend/data/write_kaijian_v2.py`（幂等 upsert；抖音 aweme→千川 materialId 映射；同一素材双板块按高消耗板块定 section 并合并另一板块字段）。拉片走抖音公开页，被「内容方设置」拦截的记 failed 不重试。
+- 流程约定：**先对齐一个店铺（开间KEIGAN旗舰店）再推广到全部店铺**；S5 单条精拉 / S6 好差对比的结论按本 schema 回填。
+
+## 数据接入二期（2026-12-14 收尾）
+- **千川素材播放/点击**：`report/uni_promotion/config/get/` 取真实字段名 → `fact_material_daily` 16 列（show/click/ctr/play_cnt/play_2s~10s_rate/avg_watch_sec/play_finish_rate/like/comment/follow + material_advice / material_video_type / material_create_time）。比率是百分数、均播是秒；跨天按播放次数加权；老数据 NULL 显示「—」。5 账户已回填 12-07~12-13，覆盖率 90%+。
+- **抖店周表**：`models/doudian.py` 五张表（店铺×类目×载体 / 商品×载体 / 直播间×商品场次 / 挂车短视频 / 非挂车短视频），导入 `import_doudian_workbook`（按表头识别、同账户同周期整段覆盖），接口 `POST /catalog-library/doudian-import`，入口在素材库页面。抖店比率是小数，展示时 ×100。
+- **对齐口径**：抖店「短视频ID」= 抖音 aweme_item_id = 千川 `bridge_plan_material.aweme_item_id`；抖店「直播间ID」替换原来占位的 room_01~05。
+- **场次桥**：`live_scheduler._session_bridge_loop` 每 30 分钟重建最近 48 小时的 `bridge_material_session` + `dim_session_hour`（纯本地快照，不打千川）。查询侧丢弃「无结束时间且开播 >36 小时」的陈旧场次。
+- **原片通道**：千川 `file/video/ad/get` 仍 40002；替代方案 `brandbai-douyin-download` 用登录态 Chrome 把原片下到 `backend/data/video_cache/{账户}/{素材ID}.mp4`，网站与后端抽帧都能用。**后端拉片仍无 ASR**，口播类标签须靠会话内 S5。
+- 交接与遗留全量清单见 `docs/平台切换移交清单.md`。

@@ -1,0 +1,161 @@
+{
+  "manifest_version": 3,
+  "name": "电商采集大师 · BrandBAI",
+  "version": "0.11.164",
+  "description": "多平台商品、内容与评论采集工具：支持抖音、TikTok、小红书、微博和天猫（含天猫国际）/淘宝，将当前账号可访问的公开资料整理为本地 ZIP 与 Excel。",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "downloads",
+    "offscreen",
+    "scripting",
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.douyin.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.douyinpic.com/*",
+    "https://*.douyinstatic.com/*",
+    "https://*.byteimg.com/*",
+    "https://*.ecombdimg.com/*",
+    "https://detail.tmall.com/*",
+    "https://detail.tmall.hk/*",
+    "https://item.taobao.com/*",
+    "https://img.alicdn.com/*",
+    "https://gw.alicdn.com/*",
+    "https://cloud.video.taobao.com/*",
+    "https://video.alicdn.com/*",
+    "https://tbm-auth.alicdn.com/*",
+    "https://*.cloudvideocdn.taobao.com/*",
+    "https://www.xiaohongshu.com/*",
+    "https://*.xhscdn.com/*",
+    "https://*.tiktok.com/*",
+    "https://*.tiktokcdn.com/*",
+    "https://*.tiktokcdn-us.com/*",
+    "https://*.tiktokv.com/*",
+    "https://*.tiktokv.us/*",
+    "https://weibo.com/*",
+    "https://www.weibo.com/*",
+    "https://*.weibo.com/*",
+    "https://*.sinaimg.cn/*",
+    "https://*.sinajs.cn/*",
+    "https://*.weibocdn.com/*",
+    "https://*.sina.com.cn/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "16": "assets/brandbai-logo.png",
+    "32": "assets/brandbai-logo.png",
+    "48": "assets/brandbai-logo.png",
+    "128": "assets/brandbai-logo.png"
+  },
+  "action": {
+    "default_title": "打开电商采集大师 · BrandBAI",
+    "default_icon": {
+      "16": "assets/brandbai-logo.png",
+      "32": "assets/brandbai-logo.png",
+      "48": "assets/brandbai-logo.png",
+      "128": "assets/brandbai-logo.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.douyin.com/*"
+      ],
+      "js": [
+        "lib/runtime-policy.js",
+        "lib/recognition-state.js",
+        "lib/commerce-model.js",
+        "lib/commerce-selection.js",
+        "lib/douyin-commerce-dom.js",
+        "lib/douyin-page-model.js",
+        "lib/douyin-commerce-review-collector.js",
+        "content-script.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://detail.tmall.com/*",
+        "https://detail.tmall.hk/*",
+        "https://item.taobao.com/*"
+      ],
+      "js": [
+        "lib/runtime-policy.js",
+        "lib/batch-outcome.js",
+        "lib/recognition-state.js",
+        "lib/tmall-model.js",
+        "tmall-content-script.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://www.xiaohongshu.com/*"
+      ],
+      "js": [
+        "lib/runtime-policy.js",
+        "lib/xiaohongshu-model.js",
+        "xiaohongshu-content-script.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://www.tiktok.com/*"
+      ],
+      "js": [
+        "lib/runtime-policy.js",
+        "lib/tiktok-model.js",
+        "lib/translation-model.js",
+        "tiktok-content-script.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://weibo.com/*",
+        "https://www.weibo.com/*",
+        "https://s.weibo.com/*"
+      ],
+      "js": [
+        "lib/runtime-policy.js",
+        "lib/weibo-model.js",
+        "weibo-content-script.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "assets/brandbai-logo.png"
+      ],
+      "matches": [
+        "https://www.douyin.com/*",
+        "https://detail.tmall.com/*",
+        "https://detail.tmall.hk/*",
+        "https://item.taobao.com/*",
+        "https://www.xiaohongshu.com/*",
+        "https://www.tiktok.com/*",
+        "https://weibo.com/*",
+        "https://www.weibo.com/*",
+        "https://s.weibo.com/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data: blob: https:"
+  }
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "硅基新电商播客剪辑"
+  short_description: "从电商访谈中提取精华开场，处理补录、配乐与剪口，保留原话上下文和修改依据。"
+  default_prompt: "使用 $silicon-ecommerce-podcast-edit，这期电商访谈先剪一段精华开场，保留嘉宾对数据适用范围的说明。"

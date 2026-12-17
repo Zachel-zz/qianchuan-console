@@ -1,0 +1,13 @@
+# 直播切片剪辑 · Edit authorized live commerce recordings into traceable short clips
+
+> 直播切片 Skill、直播录屏剪辑、带货切片、直播高光、剪映草稿。从直播回放找购买理由、高光和完整原话，按时间码做套切、组合切与成片复核。适合直播录屏拆短视频、找金句、按时间戳套切或组合切。纯音频访谈精剪用播客技能。
+
+有权剪辑的直播录屏或时间码。执行剪辑需要 FFmpeg，自动转写另需可用模型。
+
+- [Skill](https://github.com/zhengzhentao86/live-stream-clip-editor/blob/main/SKILL.md)
+- [Install](https://github.com/zhengzhentao86/live-stream-clip-editor/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/live-stream-clip-editor/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/live-stream-clip-editor/blob/main/docs/FAQ.md)
+- [中文导航](https://zhengzhentao86.github.io/ai-ecommerce-skills/live-stream-clip-editor.html)
+
+MIT，详见仓库许可文件。

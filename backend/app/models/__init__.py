@@ -11,6 +11,13 @@ from app.models.catalog import (
     FactProductBaseline,
     ManualBackendOverall,
 )
+from app.models.doudian import (
+    DoudianLiveRoomProductWeekly,
+    DoudianProductCarrierWeekly,
+    DoudianShopCarrierWeekly,
+    DoudianVideoCartWeekly,
+    DoudianVideoNoCartWeekly,
+)
 from app.models.live import (
     LiveAutoBoostEvent,
     LiveAutoBoostSetting,
@@ -88,4 +95,9 @@ __all__ = [
     "DimSkuVersion",
     "BridgeMaterialSession",
     "FactAttribution",
+    "DoudianShopCarrierWeekly",
+    "DoudianProductCarrierWeekly",
+    "DoudianLiveRoomProductWeekly",
+    "DoudianVideoCartWeekly",
+    "DoudianVideoNoCartWeekly",
 ]

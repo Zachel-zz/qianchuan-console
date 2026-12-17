@@ -49,7 +49,19 @@
           <el-option label="成交金额从高到低" value="gmv" />
           <el-option label="净成交金额从高到低" value="settle" />
           <el-option :label="`${NET_SETTLE_ROI_LABEL}从高到低`" value="roi" />
+          <el-option label="eCPM 从高到低" value="ecpm" />
         </el-select>
+      </div>
+      <div class="catalog-bar__group">
+        <span class="catalog-bar__label">eCPM 诊断</span>
+        <el-button
+          size="small"
+          :type="ecpmFilter === 'highClickLowCvr' ? 'primary' : 'default'"
+          @click="toggleEcpmFilter"
+        >
+          高点击低转化
+        </el-button>
+        <FieldHint :content="METRIC_HINTS.ecpmQuick" label="口径" />
       </div>
       <div class="catalog-bar__group catalog-bar__group--grow">
         <el-input
@@ -63,6 +75,18 @@
         />
         <el-button size="small" type="primary" @click="search">查询</el-button>
         <el-button size="small" @click="resetFilters">重置</el-button>
+        <el-upload
+          class="catalog-bar__upload"
+          :show-file-list="false"
+          accept=".xlsx"
+          :http-request="handleDoudianUpload"
+        >
+          <el-button size="small" :loading="doudianImporting">导入抖店周报</el-button>
+        </el-upload>
+        <FieldHint
+          :content="METRIC_HINTS.doudianImport"
+          label="抖店口径"
+        />
       </div>
     </div>
 
@@ -132,6 +156,17 @@
         <span class="catalog-stat__value">{{ formatRoi(summary.roi) }}</span>
       </div>
       <div class="catalog-stat">
+        <FieldHint
+          class="catalog-stat__label"
+          :content="METRIC_HINTS.ecpm"
+          label="eCPM"
+        />
+        <span class="catalog-stat__value">{{ formatMoneyOptional(summary.ecpm) }}</span>
+        <span class="catalog-stat__sub">
+          覆盖消耗 {{ formatMoneyOptional(summary.ecpmCoveredCost) }}
+        </span>
+      </div>
+      <div class="catalog-stat">
         <span class="catalog-stat__label">直接成交素材</span>
         <span class="catalog-stat__value">{{ formatNumber(summary.directMaterials) }}</span>
       </div>
@@ -140,6 +175,17 @@
         <span class="catalog-stat__value">{{ formatNumber(summary.withProduct) }}</span>
       </div>
     </div>
+
+    <p v-if="ecpmBaseline.materials" class="catalog-note">
+      eCPM = 出价 × CTR × CVR × 1000。当期素材 CTR 中位数
+      {{ formatPercentValue(ecpmBaseline.ctr) }}（{{ ecpmBaseline.ctrSamples }} 条可算）、CVR 中位数
+      {{ formatPercentValue(ecpmBaseline.cvr) }}（有成交素材 {{ ecpmBaseline.cvrSamples }} 条）、eCPM 中位数
+      {{ formatMoneyOptional(ecpmBaseline.ecpm) }}（{{ ecpmBaseline.ecpmSamples }} 条可算）；
+      <template v-if="ecpmFilter === 'highClickLowCvr'">
+        已筛出 {{ total }} 条「高点击低转化」素材（CTR 高于中位数且 CVR 低于中位数），可直接下调出价或换承接话术。
+      </template>
+      <template v-else>中位数按当前账户、时间范围、挂车筛选后的全部素材计。</template>
+    </p>
 
     <section class="panel">
       <div class="panel__head">
@@ -166,18 +212,19 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import MaterialLibraryTable from '@/components/catalog/MaterialLibraryTable.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import RefreshControl from '@/components/common/RefreshControl.vue'
-import { fetchMaterialLibrary } from '@/api/modules/ops'
+import { ElMessage } from 'element-plus'
+import { fetchMaterialLibrary, importDoudianWorkbook } from '@/api/modules/ops'
 import { METRIC_HINTS } from '@/constants/catalogHints'
 import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
 import { useCatalogLibrary } from '@/composables/useCatalogLibrary'
 import { useAccountStore } from '@/stores/account'
-import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
+import { formatMoney, formatMoneyOptional, formatNumber, formatPercentValue, formatRoi } from '@/utils/format'
 
 const accountStore = useAccountStore()
 const {
@@ -186,6 +233,7 @@ const {
   keyword,
   sortBy,
   attached,
+  ecpmFilter,
   page,
   pageSize,
   data,
@@ -201,6 +249,40 @@ const {
 } = useCatalogLibrary(fetchMaterialLibrary)
 
 const summary = computed(() => data.value.summary || {})
+// eCPM 诊断基线：当期素材的 CTR / CVR / eCPM 中位数（快筛前后不变）
+const ecpmBaseline = computed(() => data.value.ecpmBaseline || {})
+// 高点击低转化开关：请求参数变化由 useCatalogLibrary 的 watch 触发重新加载
+const toggleEcpmFilter = () => {
+  ecpmFilter.value = ecpmFilter.value === 'highClickLowCvr' ? 'all' : 'highClickLowCvr'
+}
+
+// 抖店周报导入：5 种表按表头自动识别，同账户同周期重复导入整段覆盖
+const doudianImporting = ref(false)
+const handleDoudianUpload = async ({ file }) => {
+  const advertiserId = accountStore.currentAccountId?.[0]
+  if (!advertiserId) {
+    ElMessage.warning('请先选择一个账户')
+    return
+  }
+  doudianImporting.value = true
+  try {
+    const res = await importDoudianWorkbook(file, advertiserId)
+    const info = res?.data ?? res
+    const kindLabel = {
+      shop_carrier: '店铺×类目×载体',
+      product_carrier: '商品×载体',
+      room_product: '直播间×商品场次',
+      video_cart: '挂车短视频',
+      video_nocart: '非挂车短视频',
+    }[info?.kind] || info?.kind || ''
+    ElMessage.success(`已导入抖店「${kindLabel}」${info?.inserted ?? 0} 行（${(info?.period || []).join(' ~ ')}）`)
+    await load()
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || err?.message || '抖店周报导入失败')
+  } finally {
+    doudianImporting.value = false
+  }
+}
 const windowInfo = computed(() => data.value.window || {})
 const materialBaseline = computed(() => data.value.materialBaseline || {})
 const baselineDescription = computed(() => {
@@ -290,6 +372,19 @@ const baselineDescription = computed(() => {
   font-weight: 700;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+}
+
+.catalog-stat__sub {
+  font-size: 10.5px;
+  color: var(--qc-ink-3);
+}
+
+/* eCPM 中位数与快筛说明：贴着汇总条，不抢主数据视觉 */
+.catalog-note {
+  margin: -4px 0 14px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-2);
 }
 
 .catalog-pager {

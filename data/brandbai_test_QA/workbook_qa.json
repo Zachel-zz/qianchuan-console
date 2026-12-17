@@ -1,0 +1,94 @@
+{
+  "01_作品清单.xlsx": {
+    "bytes": 12185,
+    "sheets": {
+      "使用说明": {
+        "rows": 22,
+        "columns": 6,
+        "freeze_panes": "",
+        "tables": [],
+        "formulas": 0,
+        "hyperlinks": 0
+      },
+      "作品清单": {
+        "rows": 3,
+        "columns": 17,
+        "freeze_panes": "A2",
+        "tables": [
+          "WorksTable"
+        ],
+        "formulas": 0,
+        "hyperlinks": 4
+      },
+      "素材明细": {
+        "rows": 9,
+        "columns": 9,
+        "freeze_panes": "A2",
+        "tables": [
+          "AssetsTable"
+        ],
+        "formulas": 0,
+        "hyperlinks": 2
+      }
+    },
+    "formula_errors": [],
+    "id_text_errors": []
+  },
+  "02_评论明细.xlsx": {
+    "bytes": 13323,
+    "sheets": {
+      "导出说明": {
+        "rows": 23,
+        "columns": 6,
+        "freeze_panes": "",
+        "tables": [],
+        "formulas": 0,
+        "hyperlinks": 0
+      },
+      "视频清单": {
+        "rows": 3,
+        "columns": 10,
+        "freeze_panes": "A2",
+        "tables": [
+          "VideosTable"
+        ],
+        "formulas": 0,
+        "hyperlinks": 2
+      },
+      "DataTool兼容": {
+        "rows": 1,
+        "columns": 5,
+        "freeze_panes": "A2",
+        "tables": [],
+        "formulas": 0,
+        "hyperlinks": 0
+      },
+      "评论明细": {
+        "rows": 1,
+        "columns": 20,
+        "freeze_panes": "C2",
+        "tables": [],
+        "formulas": 0,
+        "hyperlinks": 0
+      },
+      "采集质量": {
+        "rows": 3,
+        "columns": 12,
+        "freeze_panes": "A2",
+        "tables": [],
+        "formulas": 0,
+        "hyperlinks": 0
+      },
+      "字段字典": {
+        "rows": 9,
+        "columns": 4,
+        "freeze_panes": "A2",
+        "tables": [],
+        "formulas": 0,
+        "hyperlinks": 0
+      }
+    },
+    "formula_errors": [],
+    "id_text_errors": []
+  }
+}

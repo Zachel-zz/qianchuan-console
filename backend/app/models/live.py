@@ -307,7 +307,7 @@ class LiveAutomationRule(Base):
 
 
 class LiveAutoStopRun(Base):
-    """停投执行流水：一个 账户+计划+本场+规则+整点节点 一条。"""
+    """停投执行流水：一个 账户+计划+本场+规则+判定节点 一条。"""
 
     __tablename__ = "live_auto_stop_runs"
     __table_args__ = (
@@ -328,7 +328,7 @@ class LiveAutoStopRun(Base):
     rule: Mapped[str] = mapped_column(String(32), nullable=False)
     plan_id: Mapped[str] = mapped_column(String(32), default="")
     session_start_at: Mapped[str] = mapped_column(String(32), default="")
-    # 第几个整点节点：1=满 1 小时，2=满 2 小时 ...
+    # 第几个判定节点：1=刚过起判时长的第一次判定，之后每 30 分钟 +1
     hour_index: Mapped[int] = mapped_column(Integer, default=1)
     session_hours: Mapped[float | None] = mapped_column(Float, nullable=True)
     session_cost: Mapped[float | None] = mapped_column(Float, nullable=True)

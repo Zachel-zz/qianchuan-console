@@ -1,0 +1,21 @@
+{
+  "video": "E:\\qianchuan-console\\backend\\data\\video_cache\\1800998531129353\\7674516745474179082.mp4",
+  "model": "E:\\qianchuan-console\\backend\\data\\asr_models\\faster-whisper-small",
+  "device": "cpu/int8",
+  "language": "zh",
+  "duration_sec": 4.97,
+  "ffmpeg_sec": 0.43,
+  "load_sec": 5.82,
+  "infer_sec": 6.66,
+  "elapsed_sec": 12.91,
+  "rtf": 1.341,
+  "has_speech": true,
+  "text": "读书青餐来了,我手里这两件和身后这根一件不留全部都清。",
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 5.0,
+      "text": "读书青餐来了,我手里这两件和身后这根一件不留全部都清。"
+    }
+  ]
+}

@@ -21,6 +21,12 @@
             <span><b>审核状态</b>{{ row.auditStatus || '—' }}</span>
             <span><b>时长</b>{{ row.duration ? `${row.duration}s` : '—' }}</span>
             <span><b>投放天数</b>{{ row.days || '—' }}</span>
+            <span>
+              <b>千川标签</b>
+              <FieldHint :content="METRIC_HINTS.materialAdvice" :label="row.materialAdvice || '—'" />
+            </span>
+            <span><b>视频类型</b>{{ row.materialVideoType || '—' }}</span>
+            <span><b>素材创建时间</b>{{ row.materialCreateTime ? row.materialCreateTime.replace('T', ' ') : '—' }}</span>
             <span><b>aweme_item_id</b>{{ row.awemeItemId || '—' }}</span>
             <span><b>抖音号</b>{{ row.awemeIds || '—' }}</span>
             <span><b>直播间 ID</b>{{ row.roomIds?.join('、') || '—' }}</span>
@@ -67,6 +73,131 @@
               </tr>
             </tbody>
           </table>
+
+          <h4 class="mdetail__title">
+            千川播放 / 点击数据（素材报表口径，按播放次数加权）
+            <FieldHint :content="METRIC_HINTS.playMetrics" label="口径" />
+          </h4>
+          <table class="mtable">
+            <thead>
+              <tr>
+                <th>口径</th>
+                <th class="num">展示次数</th>
+                <th class="num">点击次数</th>
+                <th class="num">CTR</th>
+                <th class="num">播放数</th>
+                <th class="num">2秒播放率</th>
+                <th class="num">2秒跳出率</th>
+                <th class="num">3秒播放率</th>
+                <th class="num">5秒播放率</th>
+                <th class="num">10秒播放率</th>
+                <th class="num">均播(秒)</th>
+                <th class="num">完播率</th>
+                <th class="num">点赞</th>
+                <th class="num">评论</th>
+                <th class="num">新增粉丝</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="part in playParts(row)" :key="part.label">
+                <td>{{ part.label }}</td>
+                <td class="num">{{ formatNumber(part.play.showCount) }}</td>
+                <td class="num">{{ formatNumber(part.play.clickCount) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.ctr) }}</td>
+                <td class="num">{{ formatNumber(part.play.playCount) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.play2sRate) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.bounce2sRate) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.play3sRate) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.play5sRate) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.play10sRate) }}</td>
+                <td class="num">{{ formatNumber(part.play.avgWatchSec) }}</td>
+                <td class="num">{{ formatPercentValue(part.play.playFinishRate) }}</td>
+                <td class="num">{{ formatNumber(part.play.likeCount) }}</td>
+                <td class="num">{{ formatNumber(part.play.commentCount) }}</td>
+                <td class="num">{{ formatNumber(part.play.followCount) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!row.play?.available" class="mdetail__empty">
+            该素材在所选时间段内没有千川播放/点击数据（2026-12-14 起同步的日期才有；零播放的素材也可能为空）。
+          </p>
+
+          <h4 class="mdetail__title">
+            eCPM 拆解（eCPM = 出价 × CTR × CVR × 1000）
+            <FieldHint :content="METRIC_HINTS.ecpm" label="口径" />
+          </h4>
+          <table class="mtable">
+            <thead>
+              <tr>
+                <th>口径</th>
+                <th class="num">综合成本</th>
+                <th class="num">展示次数</th>
+                <th class="num">点击次数</th>
+                <th class="num">订单数</th>
+                <th class="num">出价（转化成本）</th>
+                <th class="num">CTR</th>
+                <th class="num">CVR</th>
+                <th class="num">eCPM</th>
+                <th class="num">出价×CTR×CVR×1000</th>
+                <th class="num">差异</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="part in ecpmParts(row)" :key="part.label">
+                <td>{{ part.label }}</td>
+                <td class="num">{{ formatMoneyOptional(part.ecpm.cost) }}</td>
+                <td class="num">{{ formatNumber(part.ecpm.showCount) }}</td>
+                <td class="num">{{ formatNumber(part.ecpm.clickCount) }}</td>
+                <td class="num">{{ formatNumber(part.ecpm.orderCount) }}</td>
+                <td class="num">{{ formatMoneyOptional(part.ecpm.bid) }}</td>
+                <td class="num">{{ formatPercentValue(part.ecpm.ctr) }}</td>
+                <td class="num">{{ formatPercentValue(part.ecpm.cvr) }}</td>
+                <td class="num">{{ formatMoneyOptional(part.ecpm.ecpm) }}</td>
+                <td class="num">{{ formatMoneyOptional(part.ecpm.ecpmCheck) }}</td>
+                <td class="num">{{ ecpmGapText(part.ecpm) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="!row.ecpm?.total?.ecpm" class="mdetail__empty">
+            缺展示次数，eCPM 无法计算（显示「—」）；2026-12-14 之前同步的日期没有展示/点击字段。
+          </p>
+
+          <h4 class="mdetail__title">
+            抖店挂车视频数据（店铺后台口径 · 按抖音作品ID对齐）
+            <FieldHint :content="METRIC_HINTS.doudianImport" label="口径" />
+          </h4>
+          <table v-if="row.doudian" class="mtable">
+            <tbody>
+              <tr>
+                <td>统计周期</td><td>{{ row.doudian.period }}</td>
+                <td>绑定商品</td><td>{{ row.doudian.productName || row.doudian.productId || '—' }}</td>
+              </tr>
+              <tr>
+                <td>观看次数</td><td>{{ formatNumber(row.doudian.views) }}</td>
+                <td>完播率</td><td>{{ formatPercentValue(row.doudian.finishRate) }}</td>
+              </tr>
+              <tr>
+                <td>次均观看时长</td><td>{{ row.doudian.avgWatchSec == null ? '—' : `${row.doudian.avgWatchSec}s` }}</td>
+                <td>引流直播间次数</td><td>{{ formatNumber(row.doudian.liveEntries) }}</td>
+              </tr>
+              <tr>
+                <td>直播入口点击率</td><td>{{ formatPercentValue(row.doudian.liveEntryCtr) }}</td>
+                <td>商品点击次数</td><td>{{ formatNumber(row.doudian.productClicks) }}</td>
+              </tr>
+              <tr>
+                <td>短视频用户支付</td><td>¥{{ formatMoney(row.doudian.payAmount) }}</td>
+                <td>成交订单</td><td>{{ formatNumber(row.doudian.orders) }}</td>
+              </tr>
+              <tr>
+                <td>千次观看支付</td><td>¥{{ formatMoney(row.doudian.gpm) }}</td>
+                <td>点赞 / 评论 / 关注</td>
+                <td>{{ formatNumber(row.doudian.likes) }} / {{ formatNumber(row.doudian.comments) }} / {{ formatNumber(row.doudian.follows) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="mdetail__empty">
+            这条素材没有对上抖店挂车视频（需要素材有抖音作品ID，且对应周期导入过抖店「挂车短视频」表）。
+          </p>
 
           <h4 class="mdetail__title">素材 → 计划 → 商品 / 直播间</h4>
           <div v-if="row.plans?.length" class="mdetail__block">
@@ -234,6 +365,48 @@
     <el-table-column label="净成交单" width="90" align="center">
       <template #default="{ row }">{{ formatNumber(row.total.settleOrderCount) }}</template>
     </el-table-column>
+    <el-table-column label="CTR" width="76" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.playMetrics" label="CTR" />
+      </template>
+      <template #default="{ row }">{{ formatPercentValue(row.play?.ctr) }}</template>
+    </el-table-column>
+    <el-table-column label="CVR" width="76" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.ecpm" label="CVR" />
+      </template>
+      <template #default="{ row }">{{ formatPercentValue(row.ecpm?.total?.cvr) }}</template>
+    </el-table-column>
+    <el-table-column label="eCPM" width="92" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.ecpm" label="eCPM" />
+      </template>
+      <template #default="{ row }">{{ formatMoneyOptional(row.ecpm?.total?.ecpm) }}</template>
+    </el-table-column>
+    <el-table-column label="转化成本(出价)" width="118" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.ecpm" label="转化成本(出价)" />
+      </template>
+      <template #default="{ row }">{{ formatMoneyOptional(row.ecpm?.total?.bid) }}</template>
+    </el-table-column>
+    <el-table-column label="2秒跳出" width="84" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.playMetrics" label="2秒跳出" />
+      </template>
+      <template #default="{ row }">{{ formatPercentValue(row.play?.bounce2sRate) }}</template>
+    </el-table-column>
+    <el-table-column label="均播(秒)" width="84" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.playMetrics" label="均播(秒)" />
+      </template>
+      <template #default="{ row }">{{ formatNumber(row.play?.avgWatchSec) }}</template>
+    </el-table-column>
+    <el-table-column label="完播率" width="84" align="center">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.playMetrics" label="完播率" />
+      </template>
+      <template #default="{ row }">{{ formatPercentValue(row.play?.playFinishRate) }}</template>
+    </el-table-column>
     <el-table-column label="退款金额" width="110" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.refund1h" label="退款金额" />
@@ -282,7 +455,7 @@ import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
 import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
-import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
+import { formatMoney, formatMoneyOptional, formatNumber, formatPercentValue, formatRoi } from '@/utils/format'
 
 defineProps({
   rows: { type: Array, default: () => [] },
@@ -304,8 +477,32 @@ const metricParts = (row) => [
   { label: '推商品计划视频素材（直接成交）', metrics: row.product || {} },
 ]
 
+// 千川播放/点击：合计 + 推直播/推商品分侧（后端 playSides）
+const playParts = (row) => {
+  const sides = row.playSides || {}
+  const parts = [{ label: '合计（全部视频素材）', play: row.play || {} }]
+  if (sides.live) parts.push({ label: '推直播视频素材', play: sides.live })
+  if (sides.product) parts.push({ label: '推商品计划视频素材（直接成交）', play: sides.product })
+  return parts
+}
+
 const planTypeLabel = (value) =>
   value === 'product' ? '商品自选计划' : value === 'live' ? '直播计划' : value || '—'
+
+// eCPM 拆解：合计 + 分侧，字段全部来自后端 fact_material_daily 口径
+const ecpmParts = (row) => {
+  const blocks = row.ecpm || {}
+  const parts = [{ label: '合计（全部视频素材）', ecpm: blocks.total || {} }]
+  if (blocks.live) parts.push({ label: '推直播视频素材', ecpm: blocks.live })
+  if (blocks.product) parts.push({ label: '推商品计划视频素材（直接成交）', ecpm: blocks.product })
+  return parts
+}
+
+// 还原值与实际 eCPM 的差异：只来自「出价/CTR/CVR」各自保留两位小数的舍入
+const ecpmGapText = (block) => {
+  if (block?.ecpm == null || block?.ecpmCheck == null) return '—'
+  return formatMoneyOptional(block.ecpm - block.ecpmCheck)
+}
 </script>
 
 <style scoped>

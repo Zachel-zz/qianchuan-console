@@ -1,0 +1,4 @@
+interface:
+  display_name: "人群挖掘 S2"
+  short_description: "从买点倒推目标人群，按需求强度和内容证据排序，标出优先测试对象。"
+  default_prompt: "使用 $persona-mining，单手开盖这个买点，通勤人群和办公室人群先拍谁？"

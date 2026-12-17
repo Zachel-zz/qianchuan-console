@@ -1,0 +1,271 @@
+{
+  "schema": "live-clip-cutting-evidence/1.0",
+  "version": "1.0",
+  "generatedAt": "2026-12-15",
+  "source": {
+    "batch": "insight_batch_20261207",
+    "criteriaVersion": "v3",
+    "window": "2026-12-07~2026-12-13",
+    "labelsDir": "backend/data/insight_batch_20261207/labels",
+    "baselineDir": "backend/data/insight_batch_20261207/_baseline",
+    "totalLabeled": 56,
+    "note": "所有秒点来自各 label 的 evidence.keyFrames / insight.scriptStructure / insight.hook；指标来自 label.pool 与 _pool_summary_all.json"
+  },
+  "population": {
+    "aPoolLiveSlice": {
+      "count": 25,
+      "speech": 17,
+      "display": 8,
+      "cost": 12129.99,
+      "costShareOfAPool": 0.693,
+      "weightedCtr": 8.62,
+      "weightedCvr": 3.19,
+      "ids": ["7715584698883194934", "7697952687161557027", "7698971084419022857", "7705195263832719401", "7561322764553617447", "7711903952627662882", "7706352157603725312", "7717260435288735753", "7695035646067523593", "7692317255770980398", "7718234669255163938", "7713966966935076900", "7713469675342790698", "7716826928448815154", "7697176845947748387", "7697179979852038187", "7706497526405447690", "7702322253493649459", "7715773583181316122", "7718770321951686710", "7700490552169889855", "7595963855343616019", "7710594647031906314", "7704086931789168676", "7696290357513240585"]
+    },
+    "bPoolLiveSlice": {
+      "count": 18,
+      "formSpeech": 6,
+      "formDisplay": 12,
+      "speechByAsr": 7,
+      "speechNote": "7716327067499200555 为录播展示，但音轨含英文歌词被 ASR 标 has_speech=true，无中文实义卖点，故仍按展示类统计",
+      "cost": 6315.97,
+      "costShareOfBPool": 0.783,
+      "weightedCtr": 4.82,
+      "weightedCvr": 1.31,
+      "ids": ["7718197773459685427", "7715819311444951083", "7697188461099073545", "7715778886047793206", "7715774957033340954", "7710447346907250698", "7716327067499200555", "7717081098225795122", "7710579936276889638", "7716507380415250470", "7717636133039325203", "7718341709058965539", "7714239831644536832", "7717251726340751387", "7717549160526282790", "7717670591101353984", "7716520460574359594", "7716933158096928806"]
+    }
+  },
+  "dimensions": {
+    "open": {
+      "claim": "A 池 25 条中 17 条（9316.30 / 76.8% 消耗）在 0-2s 给出「人物完整上身 + 一句可验证结论」；B 池 18 条只有 1 条满足。A 池内部四种开场类型的 CTR/CVR 无显著差异，因此本条是门槛而非排序依据。",
+      "stats": {"aHit": "17/25", "aRate": 68.0, "bHit": "1/18", "bRate": 5.6, "deltaPp": 62.4},
+      "typeBreakdown": [
+        {"type": "T1 交易利益前置", "count": 9, "cost": 5125.42, "costShare": 0.423, "weightedCtr": 8.91, "weightedCvr": 3.38},
+        {"type": "T2 人物+非价格结论", "count": 8, "cost": 4190.88, "costShare": 0.346, "weightedCtr": 8.54, "weightedCvr": 2.92},
+        {"type": "T3 纯视觉整套", "count": 6, "cost": 1801.01, "costShare": 0.148, "weightedCtr": 8.29, "weightedCvr": 3.44},
+        {"type": "T4 视觉+字卡锚", "count": 2, "cost": 1012.68, "costShare": 0.083, "weightedCtr": 8.04, "weightedCvr": 2.94}
+      ],
+      "samples": [
+        {"materialId": "7705195263832719401", "shop": "开间KEIGAN旗舰店", "type": "T1", "cost": 1172.0, "ctr": 9.85, "cvr": 3.18, "seconds": "0-1.0", "quote": "哈喽姐妹们 / 我们的双十一活动正式开始喽", "frame": "frame_01_t0.5s：主位全身，灰小企鹅上身 + 左手举灰长毛大衣 + 顶部「♡双11活动来啦♡」", "note": "人物完整上身 + 商品 + 活动同屏"},
+        {"materialId": "7715584698883194934", "shop": "开间KEIGAN旗舰店", "type": "T1", "cost": 1700.61, "ctr": 7.16, "cvr": 3.71, "seconds": "0-1.0", "quote": "姐妹们双十二正式开始喽", "frame": "frame_01_t0.5s：双手各举藏青/深灰大衣 + 顶部「双12消费券加补来啦」", "note": "双色同框 + 活动名"},
+        {"materialId": "7692317255770980398", "shop": "开间KEIGAN服饰旗舰店", "type": "T1", "cost": 119.57, "ctr": 13.97, "cvr": 2.38, "seconds": "0-1.0", "quote": "哈喽姐妹们 / 我们爆款的101801", "frame": "frame_01_t0.5s：三件大衣侧挂 + 顶部「大衣现货限.时-300」", "note": "CTR 全池第一；只给减额不给到手价"},
+        {"materialId": "7595963855343616019", "shop": "独束女装", "type": "T1", "cost": 620.87, "ctr": 10.07, "cvr": 2.17, "seconds": "0-2.0", "quote": "hello 宝贝们 / 独束年货节加补来啦", "frame": "frame_01：红贝雷帽 + 浅蓝双面呢 + 左右两副挂衣架三件同框"},
+        {"materialId": "7710594647031906314", "shop": "独束女装", "type": "T1", "cost": 259.47, "ctr": 14.3, "cvr": 1.83, "seconds": "0-2.0", "quote": "哈喽 / 我们独束羽绒服做活动", "frame": "frame_01：双手各举黑/粉羽绒 + Dushu 字标", "note": "CTR 14.30% 为 A 池第一、CVR 1.83% 接近垫底"},
+        {"materialId": "7704086931789168676", "shop": "独束女装", "type": "T1", "cost": 187.25, "ctr": 11.21, "cvr": 3.37, "seconds": "0-2.0", "quote": "路过的姐妹 / 我手里的高定大衣", "frame": "frame_01：双手各举红白格开衫/黑毛领大衣 + 左上「姐妹」贴纸"},
+        {"materialId": "7697176845947748387", "shop": "上海桉牧诗", "type": "T1", "cost": 426.48, "ctr": 6.28, "cvr": 3.31, "seconds": "0-1.0", "quote": "顶帅、超帅的好吗", "frame": "frame_01：黑皮夹克全身 + 右上「188 包邮到手」", "note": "情绪词 + 具体金额同时给到"},
+        {"materialId": "7700490552169889855", "shop": "上海桉牧诗", "type": "T1", "cost": 129.28, "ctr": 9.35, "cvr": 13.04, "seconds": "0-3.0", "quote": "碰到的男生，五个里面大概有三个都要穿牛仔外套", "frame": "frame_01_t0.5s：咖色人字纹牛仔全身 + 右上「185 包邮到手」", "note": "CVR 13.04% 断层第一；人群共鸣 + 到手价卡"},
+        {"materialId": "7717260435288735753", "shop": "开间KEIGAN服饰旗舰店", "type": "T1", "cost": 509.89, "ctr": 8.5, "cvr": 2.81, "seconds": "0-2.0", "quote": "哈喽姐妹们 / 我们的双面呢大衣全尺码入仓", "frame": "frame_01：双手各举深蓝灰/驼色双面呢"},
+        {"materialId": "7697952687161557027", "shop": "开间KEIGAN旗舰店", "type": "T2", "cost": 1381.41, "ctr": 10.26, "cvr": 2.14, "seconds": "1-3.0", "quote": "如果你只买黑色苏力，一定要买飞鱼", "frame": "frame_01_t0.5s：展厅侧位半身黑长毛苏力 + 黑针织帽", "note": "选品指令开场；CVR 该店最低"},
+        {"materialId": "7698971084419022857", "shop": "开间KEIGAN旗舰店", "type": "T2", "cost": 1320.63, "ctr": 8.8, "cvr": 3.04, "seconds": "0-3.0", "quote": "它是从小生活在 4,000 多海拔上，就靠这一身毛毛御寒", "frame": "frame_01_t0.5s：侧位半身黑长毛大衣", "note": "产地故事开场"},
+        {"materialId": "7706497526405447690", "shop": "上海桉牧诗", "type": "T2", "cost": 226.56, "ctr": 7.1, "cvr": 1.84, "seconds": "0-3.0", "quote": "一件外套掌握住整个秋冬的穿搭", "frame": "frame_01：白色护墙板前半身 + 底部字幕条", "note": "解法承诺开场，无价格"},
+        {"materialId": "7702322253493649459", "shop": "上海桉牧诗", "type": "T2", "cost": 194.5, "ctr": 7.3, "cvr": 4.0, "seconds": "0-3.0", "quote": "我跟你说 如果男生有肚腩 / 你买圆领的毛衣，肚子更明显", "frame": "frame_01：主位全身", "note": "痛点点名开场"},
+        {"materialId": "7715773583181316122", "shop": "上海桉牧诗", "type": "T2", "cost": 179.15, "ctr": 6.27, "cvr": 2.4, "seconds": "0-3.0", "quote": "别人会觉得，哇，你买衣服好有品味", "frame": "frame_01：双手各举深灰/浅灰圈圈纱", "note": "社交评价开场（属结论类，非自我评价）"},
+        {"materialId": "7697179979852038187", "shop": "上海桉牧诗", "type": "T2", "cost": 373.19, "ctr": 7.05, "cvr": 2.21, "seconds": "0-3.0", "quote": "这个羊毛的克重非常的高", "frame": "frame_01：双手各举藏青/浅蓝同款", "note": "参数承诺开场"},
+        {"materialId": "7718770321951686710", "shop": "上海桉牧诗", "type": "T2", "cost": 152.9, "ctr": 6.26, "cvr": 3.92, "seconds": "0-3.0", "quote": "8.05 左右给它过一块超显瘦的羽绒服", "frame": "frame_01：黑色长款羽绒全身", "note": "直播排队话术原样保留，CTR 最低档"},
+        {"materialId": "7695035646067523593", "shop": "开间KEIGAN服饰旗舰店", "type": "T2", "cost": 362.54, "ctr": 6.19, "cvr": 6.09, "seconds": "0-3.0", "quote": "然后我身上穿的颜色是我们的首选 / 就是我身上的烟草花灰", "frame": "frame_01：主位举深灰打底衫", "note": "回购证言开场，CVR 池内第二"}
+      ],
+      "bCounterSamples": [
+        {"materialId": "7697188461099073545", "cost": 484.14, "ctr": 5.76, "cvr": 1.09, "seconds": "0-3.0", "quote": "这个质感非常的好，我跟大家讲", "note": "首句自我评价"},
+        {"materialId": "7715778886047793206", "cost": 335.01, "ctr": 5.84, "cvr": 0.87, "seconds": "0-3.0", "quote": "这个衣服上身的效果好帅哦", "note": "首句自我评价"},
+        {"materialId": "7715774957033340954", "cost": 120.34, "ctr": 4.95, "cvr": 0.89, "seconds": "0-3.0", "quote": "这个风格会更都市，会更时尚", "note": "首句自我评价"},
+        {"materialId": "7716507380415250470", "cost": 212.85, "ctr": 3.18, "cvr": 1.09, "seconds": "0-1.0", "quote": "（无口播，水印 Today's Outfit）", "frame": "frame_01：低头整理耳饰的半身近景", "note": "CTR 全池最低，首帧看不到商品全貌"},
+        {"materialId": "7717670591101353984", "cost": 114.58, "ctr": 5.4, "cvr": 1.15, "seconds": "0-0.5", "frame": "虚焦黑大衣近景，1s 后才撤到全身", "note": "首帧空转"},
+        {"materialId": "7718197773459685427", "cost": 482.49, "ctr": 6.02, "cvr": 1.45, "seconds": "0-2.0", "quote": "Hello 姐妹们，我们小企鹅限时减150哦", "note": "B 池唯一满足「人+利益」的开场，但仍举衣未上身"}
+      ]
+    },
+    "rhythm": {
+      "claim": "A 池 25 条全部定机位、0 场景切换、首帧商品完整可辨；展示类单套停留最短 3.4s。B 池首帧完整可辨仅 9/18（50%），且存在单套 <2.5s 的四宫格素材。",
+      "stats": {"aHit": "25/25", "aRate": 100.0, "bHit": "9/18", "bRate": 50.0, "deltaPp": 50.0},
+      "samples": [
+        {"materialId": "7716826928448815154", "durationSec": 20.03, "outfits": 5, "dwellSec": 4.0, "sceneCuts": 0, "firstFrame": "灰双排扣大衣 + 黑贝雷帽正面全身", "cost": 124.88, "ctr": 7.24, "cvr": 3.03},
+        {"materialId": "7711903952627662882", "durationSec": 7.57, "outfits": 2, "dwellSec": 3.8, "sceneCuts": 0, "firstFrame": "黑短羽绒 + 阔腿牛仔 + 雪地靴全身", "cost": 566.16, "ctr": 7.02, "cvr": 5.0, "note": "该店 CVR 最高，零文字"},
+        {"materialId": "7561322764553617447", "durationSec": 10.3, "outfits": 3, "dwellSec": 3.4, "sceneCuts": 0, "firstFrame": "花栗鼠驼长毛大衣全身 + Look 1 字卡", "cost": 864.26, "ctr": 7.73, "cvr": 2.92},
+        {"materialId": "7713469675342790698", "durationSec": 7.64, "outfits": 2, "dwellSec": 3.8, "sceneCuts": 0, "firstFrame": "黑马甲 + 灰开衫全身叉手", "cost": 129.24, "ctr": 8.85, "cvr": 3.26},
+        {"materialId": "7718234669255163938", "durationSec": 12.2, "outfits": 2, "dwellSec": 6.1, "sceneCuts": 0, "firstFrame": "双手把黑丝绒大衣举到胸前的半身", "cost": 205.55, "ctr": 7.2, "cvr": 3.77},
+        {"materialId": "7706352157603725312", "durationSec": 6.1, "outfits": 1, "dwellSec": 1.5, "sceneCuts": 0, "firstFrame": "白色豆腐块羽绒全身", "cost": 558.44, "ctr": 9.42, "cvr": 2.43, "note": "单套但 4 个走位，1.5s/走位，属同套内动作切换，不计入换装"},
+        {"materialId": "7713966966935076900", "durationSec": 8.92, "outfits": 1, "dwellSec": 8.92, "sceneCuts": 0, "firstFrame": "丝绒黑短款全身走动 + 顶部款名", "cost": 148.42, "ctr": 9.83, "cvr": 3.03},
+        {"materialId": "7696290357513240585", "durationSec": 12.12, "outfits": 1, "dwellSec": 12.12, "sceneCuts": 0, "firstFrame": "米白长款大衣 + 黑裙全身", "cost": 216.74, "ctr": 10.03, "cvr": 2.02}
+      ],
+      "bCounterSamples": [
+        {"materialId": "7714234062828044307", "durationSec": 8.77, "outfits": 4, "dwellSec": 2.19, "firstFrame": "四宫格平铺（棕圈圈纱/黑皮衣/黑MA-1/驼色大衣）", "cost": 396.43, "ctr": 5.93, "cvr": 0.87, "note": "每款不到 1.5 秒"},
+        {"materialId": "7717251726340751387", "durationSec": 13.23, "outfits": 5, "dwellSec": 2.65, "firstFrame": "白短羽绒 + 深灰阔腿裤走位", "cost": 300.91, "ctr": 4.98, "cvr": 1.43, "note": "ROI 2.48 全批最低"},
+        {"materialId": "7716507380415250470", "durationSec": 12.23, "outfits": 3, "dwellSec": 4.08, "firstFrame": "低头整理耳饰的半身近景", "cost": 212.85, "ctr": 3.18, "cvr": 1.09, "note": "首帧商品不可辨"},
+        {"materialId": "7715819311444951083", "durationSec": 37.48, "sceneCuts": 3, "firstFrame": "洋房门前街头 OOTD 行走", "cost": 375.89, "ctr": 5.34, "cvr": 0.89, "note": "17s 街头/咖啡店 b-roll 与口播不同步"},
+        {"materialId": "7717670591101353984", "durationSec": 10.0, "outfits": 3, "dwellSec": 3.33, "firstFrame": "0.5s 虚焦黑大衣近景", "cost": 114.58, "ctr": 5.4, "cvr": 1.15}
+      ]
+    },
+    "subtitle": {
+      "claim": "A 池 17 条口播 100% 有底部逐句字幕，其中 3 条叠加顶部利益大字、6 条（NANS）另有右上常驻价格卡；展示类 8 条只有 2 条有字卡。B 池 6 条口播虽都有字幕，但只有 1 条有价格层且两个到手价矛盾。",
+      "stats": {"aHit": "19/25", "aRate": 76.0, "bHit": "8/18", "bRate": 44.4, "deltaPp": 31.6},
+      "samples": [
+        {"materialId": "7705195263832719401", "layers": "底部逐句白字幕 + 顶部黄字「♡双11活动来啦♡」", "lines": 5, "anchor": "top_benefit", "cost": 1172.0, "ctr": 9.85, "cvr": 3.18},
+        {"materialId": "7715584698883194934", "layers": "底部逐句白字幕 + 顶部黄描边「双12消费券加补来啦」", "lines": 4, "anchor": "top_benefit", "cost": 1700.61, "ctr": 7.16, "cvr": 3.71},
+        {"materialId": "7692317255770980398", "layers": "底部逐句白字幕 + 顶部常驻「大衣现货限.时-300」", "lines": 5, "anchor": "top_price_card", "cost": 119.57, "ctr": 13.97, "cvr": 2.38},
+        {"materialId": "7697176845947748387", "layers": "底部字幕 + NANS 条 + 右上「188 包邮到手」", "anchor": "top_price_card", "cost": 426.48, "ctr": 6.28, "cvr": 3.31},
+        {"materialId": "7697179979852038187", "layers": "底部字幕 + 右上 188 卡", "anchor": "top_price_card", "cost": 373.19, "ctr": 7.05, "cvr": 2.21},
+        {"materialId": "7700490552169889855", "layers": "底部白字描边字幕 + 关键词黄字 + 顶部 logo 条 + 双十二角标 + 右上「185 包邮到手」", "anchor": "top_price_card", "cost": 129.28, "ctr": 9.35, "cvr": 13.04},
+        {"materialId": "7561322764553617447", "layers": "无口播，第 2-3s 压「Look 1」字卡", "anchor": "product_name", "cost": 864.26, "ctr": 7.73, "cvr": 2.92},
+        {"materialId": "7713966966935076900", "layers": "无口播，顶部常驻「丝绒黑短款」大字", "anchor": "product_name", "cost": 148.42, "ctr": 9.83, "cvr": 3.03},
+        {"materialId": "7595963855343616019", "layers": "底部「hello 宝贝们」→「独束年货节加补来啦」", "anchor": "none_amount", "cost": 620.87, "ctr": 10.07, "cvr": 2.17, "note": "有活动词无金额"},
+        {"materialId": "7710594647031906314", "layers": "底部「哈喽」→ 红字「我们独束羽绒服做活动」+ Dushu 字标", "anchor": "none_amount", "cost": 259.47, "ctr": 14.3, "cvr": 1.83, "note": "有活动词无金额"},
+        {"materialId": "7711903952627662882", "layers": "全片无字幕", "anchor": "none", "cost": 566.16, "ctr": 7.02, "cvr": 5.0, "note": "零文字但 CVR 该店最高，说明字卡不是转化必要条件"},
+        {"materialId": "7718234669255163938", "layers": "全片无字幕", "anchor": "none", "cost": 205.55, "ctr": 7.2, "cvr": 3.77},
+        {"materialId": "7696290357513240585", "layers": "全片无字幕", "anchor": "none", "cost": 216.74, "ctr": 10.03, "cvr": 2.02}
+      ],
+      "bCounterSamples": [
+        {"materialId": "7715819311444951083", "layers": "字幕 + 商品卡（1333/2133 两个到手价）", "anchor": "top_price_card", "cost": 375.89, "ctr": 5.34, "cvr": 0.89, "note": "价格层自相矛盾，价格锚失效"},
+        {"materialId": "7710579936276889638", "layers": "顶部黄字「花栗鼠驼」", "anchor": "product_name", "cost": 308.64, "ctr": 3.9, "cvr": 1.93, "note": "只报颜色，无价格"},
+        {"materialId": "7716520460574359594", "layers": "全片无字幕", "anchor": "none", "cost": 114.35, "ctr": 4.73, "cvr": 2.08},
+        {"materialId": "7716933158096928806", "layers": "全片无字幕", "anchor": "none", "cost": 108.86, "ctr": 5.86, "cvr": 1.05},
+        {"materialId": "7717549160526282790", "layers": "仅左上「抖音商城 双十二好价」角标", "anchor": "none", "cost": 173.55, "ctr": 4.74, "cvr": 1.08},
+        {"materialId": "7710447346907250698", "layers": "字幕 + 直播 UI（左上角标/右上字标/商品卡）", "anchor": "top_price_card", "cost": 374.17, "ctr": 3.83, "cvr": 1.68, "note": "价格拖到第 41 秒才提，且不说准数"}
+      ]
+    },
+    "selling_point": {
+      "claim": "A 池 17 条口播实义卖点 3-9 个（中位 5），9 条给出可核验参数；B 池 6 条口播 3-7 个（中位 3.5），仅 2 条给参数，展示类平均 1.5-2.7 个。池级平均 4.50 vs 3.41。",
+      "stats": {"aHit": "20/25", "aRate": 80.0, "bHit": "8/18", "bRate": 44.4, "deltaPp": 35.6, "aAvgPool": 4.5, "bAvgPool": 3.41},
+      "samples": [
+        {"materialId": "7698971084419022857", "pointCount": 9, "dimensions": ["材质来源", "保暖", "适穿温度", "不粘毛", "光泽", "版型", "尺码/衣长", "袖口"], "params": ["4000 米海拔", "零下十度", "衣长 85.5", "无垫肩"], "order": ["产地故事", "轻且保暖", "-10℃", "不粘毛", "苏力命名", "无垫肩", "衣长85.5", "袖口"], "cost": 1320.63, "ctr": 8.8, "cvr": 3.04, "note": "卖点宽度最高"},
+        {"materialId": "7697952687161557027", "pointCount": 7, "dimensions": ["选品", "毛流光泽", "成分", "版型", "养宠场景"], "params": ["100% 成分"], "order": ["选品指令", "毛流感", "100%成分", "短款不压个子", "小A版", "养宠不粘毛"], "cost": 1381.41, "ctr": 10.26, "cvr": 2.14, "note": "7 个卖点里 5 个同维度重复，CVR 该店最低"},
+        {"materialId": "7700490552169889855", "pointCount": 8, "dimensions": ["人群共鸣", "定位", "面料", "手感", "保暖", "版型", "价格"], "params": ["13OZ", "人字纹"], "order": ["人群共鸣", "贵气定位", "人字纹", "手感柔软", "保暖扛风", "宽松放量", "185 价格"], "cost": 129.28, "ctr": 9.35, "cvr": 13.04},
+        {"materialId": "7718770321951686710", "pointCount": 5, "params": ["充绒 200g"], "cost": 152.9, "ctr": 6.26, "cvr": 3.92, "note": "参数有但主推红色 + 排队话术开场"},
+        {"materialId": "7697179979852038187", "pointCount": 4, "params": ["羊毛克重"], "cost": 373.19, "ctr": 7.05, "cvr": 2.21},
+        {"materialId": "7706497526405447690", "pointCount": 5, "params": ["P 棉 vs 羽绒"], "cost": 226.56, "ctr": 7.1, "cvr": 1.84},
+        {"materialId": "7702322253493649459", "pointCount": 5, "params": ["遮肚版型"], "cost": 194.5, "ctr": 7.3, "cvr": 4.0},
+        {"materialId": "7695035646067523593", "pointCount": 4, "params": ["小磨毛厚度"], "cost": 362.54, "ctr": 6.19, "cvr": 6.09},
+        {"materialId": "7715584698883194934", "pointCount": 4, "params": [], "order": ["双12开始", "大额消费券", "101801加补", "现货与双色"], "cost": 1700.61, "ctr": 7.16, "cvr": 3.71},
+        {"materialId": "7705195263832719401", "pointCount": 5, "params": [], "order": ["双11活动", "小企鹅", "茧型", "飞鱼大额券", "双系列对比"], "cost": 1172.0, "ctr": 9.85, "cvr": 3.18},
+        {"materialId": "7717260435288735753", "pointCount": 3, "order": ["全尺码入仓", "双12券叠加", "双面呢"], "cost": 509.89, "ctr": 8.5, "cvr": 2.81},
+        {"materialId": "7692317255770980398", "pointCount": 3, "order": ["减300", "101801 爆款", "三色现货"], "cost": 119.57, "ctr": 13.97, "cvr": 2.38},
+        {"materialId": "7595963855343616019", "pointCount": 4, "order": ["年货节加补", "9折折上折", "现货", "款名"], "cost": 620.87, "ctr": 10.07, "cvr": 2.17},
+        {"materialId": "7710594647031906314", "pointCount": 3, "order": ["羽绒服做活动", "大额券", "双色"], "cost": 259.47, "ctr": 14.3, "cvr": 1.83},
+        {"materialId": "7704086931789168676", "pointCount": 4, "order": ["路过的姐妹", "高定大衣", "超显瘦", "统统折扣"], "cost": 187.25, "ctr": 11.21, "cvr": 3.37},
+        {"materialId": "7711903952627662882", "pointCount": 3, "dimensions": ["廓形", "整套搭配", "叠穿"], "params": [], "cost": 566.16, "ctr": 7.02, "cvr": 5.0, "note": "展示类仅画面可读"},
+        {"materialId": "7716826928448815154", "pointCount": 5, "dimensions": ["一衣多穿"], "params": [], "cost": 124.88, "ctr": 7.24, "cvr": 3.03},
+        {"materialId": "7561322764553617447", "pointCount": 3, "dimensions": ["一衣多搭"], "params": [], "cost": 864.26, "ctr": 7.73, "cvr": 2.92}
+      ],
+      "bCounterSamples": [
+        {"materialId": "7718197773459685427", "pointCount": 3, "params": [], "cost": 482.49, "ctr": 6.02, "cvr": 1.45},
+        {"materialId": "7715819311444951083", "pointCount": 5, "params": ["100% 羊驼毛"], "cost": 375.89, "ctr": 5.34, "cvr": 0.89},
+        {"materialId": "7710447346907250698", "pointCount": 7, "params": ["零下 10-15 度"], "cost": 374.17, "ctr": 3.83, "cvr": 1.68, "note": "参数拖到第 31 秒"},
+        {"materialId": "7697188461099073545", "pointCount": 4, "params": [], "cost": 484.14, "ctr": 5.76, "cvr": 1.09},
+        {"materialId": "7715778886047793206", "pointCount": 3, "params": [], "cost": 335.01, "ctr": 5.84, "cvr": 0.87},
+        {"materialId": "7715774957033340954", "pointCount": 3, "params": [], "cost": 120.34, "ctr": 4.95, "cvr": 0.89},
+        {"materialId": "7714234062828044307", "pointCount": 2, "params": [], "cost": 396.43, "ctr": 5.93, "cvr": 0.87}
+      ]
+    },
+    "duration": {
+      "claim": "时长与 CTR/CVR 无单调关系：≤13s / 13-27s / ≥32s 三档 CVR 为 3.17% / 3.53% / 3.10%，CTR 为 8.81% / 6.96% / 8.91%。B 池 16/18 也落在 7-27s，命中率高于 A 池，故时长权重为 0，只保留分档规则。",
+      "stats": {"aHit": "20/25", "aRate": 80.0, "bHit": "16/18", "bRate": 88.9, "deltaPp": -8.9, "weight": 0.0},
+      "buckets": [
+        {"range": "<=13s", "count": 14, "cost": 7258.47, "costShare": 0.598, "weightedCtr": 8.81, "weightedCvr": 3.17, "ids": ["7705195263832719401", "7715584698883194934", "7561322764553617447", "7711903952627662882", "7706352157603725312", "7717260435288735753", "7692317255770980398", "7718234669255163938", "7713966966935076900", "7713469675342790698", "7595963855343616019", "7710594647031906314", "7704086931789168676", "7696290357513240585"]},
+        {"range": "13-27s", "count": 6, "cost": 1459.54, "costShare": 0.12, "weightedCtr": 6.96, "weightedCvr": 3.53, "ids": ["7716826928448815154", "7697176845947748387", "7697179979852038187", "7706497526405447690", "7715773583181316122", "7700490552169889855"]},
+        {"range": ">=32s", "count": 5, "cost": 3411.98, "costShare": 0.281, "weightedCtr": 8.91, "weightedCvr": 3.1, "ids": ["7697952687161557027", "7698971084419022857", "7695035646067523593", "7702322253493649459", "7718770321951686710"]}
+      ],
+      "samples": [
+        {"materialId": "7710594647031906314", "durationSec": 7.4, "ctr": 14.3, "cvr": 1.83, "note": "极短 + 利益前置：买到点击买不到转化"},
+        {"materialId": "7711903952627662882", "durationSec": 7.57, "ctr": 7.02, "cvr": 5.0, "note": "极短 + 整套组合：CVR 该店最高"},
+        {"materialId": "7700490552169889855", "durationSec": 25.27, "ctr": 9.35, "cvr": 13.04, "note": "中档 + 人群共鸣 + 到手价卡：全池最佳"},
+        {"materialId": "7698971084419022857", "durationSec": 40.33, "ctr": 8.8, "cvr": 3.04, "note": "参数密集，长版尚可"},
+        {"materialId": "7697952687161557027", "durationSec": 33.67, "ctr": 10.26, "cvr": 2.14, "note": "同维度重复，长版失效"}
+      ]
+    },
+    "cta": {
+      "claim": "A 池 15/25（60%）有可识别落点，但 0 条给出「原价→到手价」、0 条有「点购物车/进直播间」；B 池 0/18 有落点。落点是 A/B 第二大差距，到手价是 A 池共同缺口（must-fix）。",
+      "stats": {"aHit": "15/25", "aRate": 60.0, "bHit": "0/18", "bRate": 0.0, "deltaPp": 60.0},
+      "priceCoverage": {"aWithAmount": "约 8/25", "aFullPriceFormula": "0/25", "aExplicitCartCta": "0/25", "bWithAmount": "1/18", "bFullPriceFormula": "0/18"},
+      "samples": [
+        {"materialId": "7715584698883194934", "ctaType": "软收口", "ctaSeconds": "8-11", "ctaText": "来直接看要的你哦", "priceLayer": "顶部活动大字（无金额）", "cost": 1700.61, "ctr": 7.16, "cvr": 3.71},
+        {"materialId": "7697952687161557027", "ctaType": "选品指令", "ctaSeconds": "25-33.7", "ctaText": "大家就买我的黑色", "priceLayer": "无", "cost": 1381.41, "ctr": 10.26, "cvr": 2.14},
+        {"materialId": "7698971084419022857", "ctaType": "结论型", "ctaSeconds": "33-40.3", "ctaText": "准备了少量现货 / 小个子不压个子", "priceLayer": "无", "cost": 1320.63, "ctr": 8.8, "cvr": 3.04},
+        {"materialId": "7705195263832719401", "ctaType": "软收口", "ctaSeconds": "8-10.9", "ctaText": "来看一眼等你哦", "priceLayer": "顶部活动大字（无金额）", "cost": 1172.0, "ctr": 9.85, "cvr": 3.18},
+        {"materialId": "7692317255770980398", "ctaType": "软收口", "ctaSeconds": "8-11", "ctaText": "来看一遍我的妞哦", "priceLayer": "顶部「限时-300」（无到手价）", "cost": 119.57, "ctr": 13.97, "cvr": 2.38, "note": "CTR 第一 / CVR 接近垫底，只给减额"},
+        {"materialId": "7717260435288735753", "ctaType": "导流直播间", "ctaSeconds": "结尾", "ctaText": "晚上直播间不见不散", "priceLayer": "无", "cost": 509.89, "ctr": 8.5, "cvr": 2.81},
+        {"materialId": "7595963855343616019", "ctaType": "导流直播间", "ctaSeconds": "结尾", "ctaText": "来直播间看看吧", "priceLayer": "活动词，无金额", "cost": 620.87, "ctr": 10.07, "cvr": 2.17},
+        {"materialId": "7710594647031906314", "ctaType": "导流直播间", "ctaSeconds": "结尾", "ctaText": "快来看看吧", "priceLayer": "活动词，无金额", "cost": 259.47, "ctr": 14.3, "cvr": 1.83},
+        {"materialId": "7704086931789168676", "ctaType": "导流直播间", "ctaSeconds": "结尾", "ctaText": "快来吧", "priceLayer": "活动词，无金额", "cost": 187.25, "ctr": 11.21, "cvr": 3.37},
+        {"materialId": "7697176845947748387", "ctaType": "价格卡收口", "ctaSeconds": "全程", "ctaText": "右上「188 包邮到手」", "priceLayer": "具体金额", "cost": 426.48, "ctr": 6.28, "cvr": 3.31},
+        {"materialId": "7697179979852038187", "ctaType": "价格卡收口", "ctaSeconds": "全程", "ctaText": "右上 188 卡", "priceLayer": "具体金额", "cost": 373.19, "ctr": 7.05, "cvr": 2.21},
+        {"materialId": "7715773583181316122", "ctaType": "价格卡收口", "ctaSeconds": "全程", "ctaText": "右上 188 卡", "priceLayer": "具体金额", "cost": 179.15, "ctr": 6.27, "cvr": 2.4},
+        {"materialId": "7718770321951686710", "ctaType": "价格卡", "ctaSeconds": "全程", "ctaText": "右上「168 包邮到手」常驻", "priceLayer": "具体金额", "cost": 152.9, "ctr": 6.26, "cvr": 3.92},
+        {"materialId": "7700490552169889855", "ctaType": "价格卡+推荐收口", "ctaSeconds": "21-25", "ctaText": "买过很多牛仔还差点意思，就锁这一件；右上「185 包邮到手」", "priceLayer": "具体金额", "cost": 129.28, "ctr": 9.35, "cvr": 13.04},
+        {"materialId": "7695035646067523593", "ctaType": "无", "ctaText": "走位结束", "priceLayer": "无", "cost": 362.54, "ctr": 6.19, "cvr": 6.09},
+        {"materialId": "7706497526405447690", "ctaType": "无", "ctaText": "结尾「门槛不低」", "priceLayer": "无", "cost": 226.56, "ctr": 7.1, "cvr": 1.84},
+        {"materialId": "7702322253493649459", "ctaType": "价格卡+内搭导流", "ctaText": "右上「168 包邮到手」；口播「搭配我上 2 号链接的内搭」", "priceLayer": "具体金额", "cost": 194.5, "ctr": 7.3, "cvr": 4.0}
+      ],
+      "bCounterSamples": [
+        {"materialId": "7715819311444951083", "ctaType": "无", "priceLayer": "商品卡 1333/2133 矛盾", "cost": 375.89, "ctr": 5.34, "cvr": 0.89, "note": "双价矛盾，价格锚失效"},
+        {"materialId": "7717251726340751387", "ctaType": "无", "priceLayer": "无", "cost": 300.91, "ctr": 4.98, "cvr": 1.43, "note": "走位结束，ROI 2.48 全批最低"},
+        {"materialId": "7710579936276889638", "ctaType": "无", "priceLayer": "无", "cost": 308.64, "ctr": 3.9, "cvr": 1.93},
+        {"materialId": "7718197773459685427", "ctaType": "无", "priceLayer": "只给「限时减150」，无到手价", "cost": 482.49, "ctr": 6.02, "cvr": 1.45},
+        {"materialId": "7716327067499200555", "ctaType": "无", "priceLayer": "无", "cost": 1067.84, "ctr": 3.55, "cvr": 1.54, "note": "B 池消耗第一，抛帽 8 秒零信息"}
+      ]
+    }
+  },
+  "scorecardValidation": {
+    "weightsUsed": {"open": 0.26, "cta": 0.25, "rhythm": 0.21, "selling_point": 0.15, "subtitle": 0.13, "duration": 0.0},
+    "aPool": {
+      "p25": 0.415,
+      "p50": 0.8,
+      "p75": 0.8,
+      "speechSubset": {"count": 17, "p25": 0.8, "p50": 0.8, "p75": 0.875, "passAt080": "15/17", "passCost": 8727.2, "passCostShare": 0.719},
+      "scores": [
+        {"materialId": "7697176845947748387", "score": 0.8, "form": "speech"},
+        {"materialId": "7700490552169889855", "score": 0.925, "form": "speech"},
+        {"materialId": "7698971084419022857", "score": 0.875, "form": "speech"},
+        {"materialId": "7697179979852038187", "score": 0.8, "form": "speech"},
+        {"materialId": "7715584698883194934", "score": 0.8, "form": "speech"},
+        {"materialId": "7697952687161557027", "score": 0.8, "form": "speech"},
+        {"materialId": "7705195263832719401", "score": 0.8, "form": "speech"},
+        {"materialId": "7717260435288735753", "score": 0.8, "form": "speech"},
+        {"materialId": "7692317255770980398", "score": 0.8, "form": "speech"},
+        {"materialId": "7715773583181316122", "score": 0.925, "form": "speech"},
+        {"materialId": "7595963855343616019", "score": 0.8, "form": "speech"},
+        {"materialId": "7710594647031906314", "score": 0.8, "form": "speech"},
+        {"materialId": "7704086931789168676", "score": 0.8, "form": "speech"},
+        {"materialId": "7718770321951686710", "score": 0.875, "form": "speech"},
+        {"materialId": "7695035646067523593", "score": 0.675, "form": "speech"},
+        {"materialId": "7706497526405447690", "score": 0.675, "form": "speech"},
+        {"materialId": "7702322253493649459", "score": 0.925, "form": "speech"},
+        {"materialId": "7561322764553617447", "score": 0.49, "form": "display", "displayScore": 1.0},
+        {"materialId": "7713966966935076900", "score": 0.415, "form": "display", "displayScore": 0.847},
+        {"materialId": "7711903952627662882", "score": 0.36, "form": "display", "displayScore": 0.735},
+        {"materialId": "7716826928448815154", "score": 0.36, "form": "display", "displayScore": 0.735},
+        {"materialId": "7706352157603725312", "score": 0.285, "form": "display", "displayScore": 0.582},
+        {"materialId": "7718234669255163938", "score": 0.285, "form": "display", "displayScore": 0.582},
+        {"materialId": "7713469675342790698", "score": 0.285, "form": "display", "displayScore": 0.582},
+        {"materialId": "7696290357513240585", "score": 0.285, "form": "display", "displayScore": 0.582}
+      ]
+    },
+    "bPoolSpeech": {
+      "count": 6,
+      "passAt080": "0/6",
+      "maxScore": 0.675,
+      "scores": [
+        {"materialId": "7718197773459685427", "score": 0.675},
+        {"materialId": "7697188461099073545", "score": 0.67},
+        {"materialId": "7715778886047793206", "score": 0.67},
+        {"materialId": "7715774957033340954", "score": 0.67},
+        {"materialId": "7715819311444951083", "score": 0.515, "note": "双价矛盾，cta 记 0，另命中 veto V-02"},
+        {"materialId": "7710447346907250698", "score": 0.64}
+      ]
+    },
+    "separation": "0.80 门槛下，A 池口播 15/17 通过，B 池口播 0/6 通过；展示类走独立子卡（0.85 门槛），A 池 2/8 通过。"
+  },
+  "boundaries": [
+    {"scope": "Flower says wonderful A", "count": 1, "ids": ["7713486256676192271"], "form": "实拍-纯展示", "cost": 106.97, "impact": "不进入结论池；基线 flower.json 标 v0.1-insufficient"},
+    {"scope": "独束女装 A", "count": 4, "ids": ["7595963855343616019", "7710594647031906314", "7696290357513240585", "7704086931789168676"], "cost": 1284.33, "ctr": 11.4, "cvr": 2.35, "roiWeighted": 16.76, "impact": "基线由这 4 条自建（medium），存在循环风险；结论只作方向观察"},
+    {"scope": "开间KEIGAN服饰旗舰店 B", "count": 4, "ids": ["7710447346907250698", "7717670591101353984", "7716520460574359594", "7716933158096928806"], "cost": 711.96, "impact": "只作反例对照，不给阈值；43.67s 长口播拉高时长均值"},
+    {"scope": "开间KEIGAN旗舰店 A", "count": 9, "missing": ["7709763784923283506"], "missingCost": 642.53, "impact": "该池覆盖 9/10；缺失条 CTR 7.75%/CVR 3.99% 接近池均，方向不变"},
+    {"scope": "上海桉牧诗 B", "count": 8, "roiWeighted": 5.18, "impact": "只引用首 3 秒自我评价反例，不引用 ROI"},
+    {"scope": "价格卡与 CVR 关系", "count": 3, "ids": ["7697176845947748387", "7697179979852038187", "7700490552169889855"], "impact": "n=3 且 13.04% 拉高均值，仅方向不可因果"},
+    {"scope": "商品锚点", "count": 5, "ids": ["7595963855343616019", "7710594647031906314", "7696290357513240585", "7704086931789168676", "7713486256676192271"], "impact": "无商品标题/价格，不做单品级归因"}
+  ],
+  "excludedSamples": [
+    {"materialId": "7712445370887356454", "reason": "prompt 中被列为候选，但 labels 实际判「实拍-纯展示」：7 帧全为 HOLY BAGEL 咖啡店橱窗/店内/501 门头街拍，命中基线 mutex，非直播切片。CTR 6.84% 该池最低、ROI 49.37 全池最高，只可作「入口弱、内容强」的参照，不进入切片结论池。"},
+    {"materialId": "7692217503640649778", "reason": "实拍-口播讲解（木色墙板布景未入基线），A 池 CTR 10.39% 最高但 CVR 2.20%，非直播切片，不进入结论池。"},
+    {"materialId": "7624144659087835163", "reason": "混剪卡点（SS26 campaign），无切片特征，不进入结论池。"},
+    {"materialId": "7602206994659541032", "reason": "实拍-纯展示（红砖墙棚拍），A 池消耗第一但 ROI 9.69，不进入结论池。"},
+    {"materialId": "7712044981175369769", "reason": "实拍-口播讲解（门店外景 + 十周年），直播预告片性质，不进入结论池。"}
+  ]
+}

@@ -351,13 +351,13 @@ const SCENARIO_FIELDS = {
   ],
   STOP_SESSION_LOW_ROI: [
     { key: 'roiRatio', label: '停投阈值系数', type: 'number', min: 0.01, max: 1.5, step: 0.05, precision: 3, hint: '本场净 ROI ≤ 目标 ROI × 系数即命中' },
-    { key: 'minSessionHours', label: '起判时长（小时）', type: 'number', min: 0.1, max: 24, step: 0.5, precision: 1, hint: '本场直播达到该时长后才开始判定' },
+    { key: 'minSessionHours', label: '起判时长（小时）', type: 'number', min: 0.1, max: 24, step: 0.5, precision: 1, hint: '本场直播达到该时长后开始第一次判定，此后每 30 分钟一次' },
   ],
 }
 
 const SCENARIO_NOTES = {
   STOP_SESSION_LOW_ROI: [
-    { label: '判定节奏', text: '每满 1 小时判定一次（固定，不可配置）' },
+    { label: '判定节奏', text: '超过起判时长判第一次，之后每 30 分钟判定一次（固定，不可配置）' },
     { label: '命中后的动作', text: '无成交的调控任务结束（不可恢复）；有成交的任务暂停（可恢复）' },
   ],
 }

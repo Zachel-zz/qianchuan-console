@@ -1,0 +1,367 @@
+{
+  "schema": "live-clip-scorecard/1.0",
+  "version": "1.0",
+  "generatedAt": "2026-12-15",
+  "source": {
+    "batch": "insight_batch_20261207",
+    "criteriaVersion": "v3",
+    "window": "2026-12-07~2026-12-13",
+    "labelsDir": "backend/data/insight_batch_20261207/labels",
+    "evidenceFile": "skills/live-clip-cutting-spec/evidence.json",
+    "specFile": "skills/live-clip-cutting-spec/references/cutting-spec.md",
+    "population": {
+      "aPoolLiveSlice": {
+        "count": 25,
+        "cost": 12129.99,
+        "costShareOfAPool": 0.693,
+        "countShareOfAPool": 0.735,
+        "speech": 17,
+        "display": 8,
+        "weightedCtr": 8.62,
+        "weightedCvr": 3.19
+      },
+      "bPoolLiveSlice": {
+        "count": 18,
+        "cost": 6315.97,
+        "costShareOfBPool": 0.783,
+        "formSpeech": 6,
+        "formDisplay": 12,
+        "speechByAsr": 7,
+        "weightedCtr": 4.82,
+        "weightedCvr": 1.31
+      },
+      "poolAB": {
+        "a": {"count": 34, "cost": 17492.27, "orders": 449, "ctr": 8.38, "cvr": 3.55, "roiWeighted": 30.75, "hasSpeechRate": 55.9, "avgSellingPoints": 4.5},
+        "b": {"count": 22, "cost": 8070.87, "orders": 111, "ctr": 4.94, "cvr": 1.3, "roiWeighted": 18.64, "hasSpeechRate": 31.8, "avgSellingPoints": 3.41}
+      }
+    }
+  },
+  "scoring": {
+    "formula": "score = sum(weight_i * level_i)",
+    "levelScale": [0, 0.5, 1],
+    "levelMeaning": {
+      "1": "达到规范",
+      "0.5": "部分达到，可改写后通过",
+      "0": "未达到，视为不通过"
+    },
+    "scoreRange": [0, 1],
+    "rounding": 3
+  },
+  "weightDerivation": {
+    "method": "以 A/B 池直播切片命中率差值 pp 归一化，未做人工调整；差值为负者置 0 并保留原始值",
+    "table": [
+      {"dimension": "open", "aHit": "17/25", "aRate": 68.0, "bHit": "1/18", "bRate": 5.6, "deltaPp": 62.4, "normalized": 0.2604, "weight": 0.26},
+      {"dimension": "cta", "aHit": "15/25", "aRate": 60.0, "bHit": "0/18", "bRate": 0.0, "deltaPp": 60.0, "normalized": 0.2504, "weight": 0.25},
+      {"dimension": "rhythm", "aHit": "25/25", "aRate": 100.0, "bHit": "9/18", "bRate": 50.0, "deltaPp": 50.0, "normalized": 0.2087, "weight": 0.21},
+      {"dimension": "selling_point", "aHit": "20/25", "aRate": 80.0, "bHit": "8/18", "bRate": 44.4, "deltaPp": 35.6, "normalized": 0.1486, "weight": 0.15},
+      {"dimension": "subtitle", "aHit": "19/25", "aRate": 76.0, "bHit": "8/18", "bRate": 44.4, "deltaPp": 31.6, "normalized": 0.1319, "weight": 0.13},
+      {"dimension": "duration", "aHit": "20/25", "aRate": 80.0, "bHit": "16/18", "bRate": 88.9, "deltaPp": -8.9, "normalized": 0.0, "weight": 0.0}
+    ],
+    "weightSum": 1.0,
+    "notes": [
+      "duration 差值为负（B 池命中率更高），证明时长不区分 A/B，权重置 0，仅保留分档使用规则。",
+      "open 与 cta 两项合计 0.51，对应 A/B 差距最大的两个可执行动作：首 2 秒说清一句话、结尾留一个落点。",
+      "权重表使用二值命中率（有/没有）；dimensions 里的 1 分档在 cta 上更严（价格数字与落点同时成立），0.5 档承接只有其一的样本，二者用途不同。"
+    ]
+  },
+  "dimensions": [
+    {
+      "id": "open",
+      "name": "开场结构（0-3s）",
+      "weight": 0.26,
+      "gate": true,
+      "criteria": [
+        {
+          "level": 1,
+          "definition": "0-2.0s 同时出现人物完整上半身/全身 + 一句可被画面或字幕证实的结论或利益（人群、痛点、版型、参数、价格、活动六选一）",
+          "observable": ["hook.first_frame_full_body=true", "hook.claim_type in [人群,痛点,版型,参数,价格,活动,选品指令]", "hook.claim_seconds<=2.0"],
+          "evidenceField": "scorecard_input.hook"
+        },
+        {
+          "level": 0.5,
+          "definition": "人物完整上身出现，但首句为自我评价（好看/高级/有质感/很帅），或结论落在 3s 之后",
+          "observable": ["hook.first_frame_full_body=true", "hook.claim_type=self_evaluation OR hook.claim_seconds>2.0"],
+          "evidenceField": "scorecard_input.hook"
+        },
+        {
+          "level": 0,
+          "definition": "首帧为局部特写/纯平铺/背影/失焦，或无人物无字幕",
+          "observable": ["hook.first_frame_full_body=false AND hook.has_text_overlay=false"],
+          "evidenceField": "scorecard_input.hook"
+        }
+      ],
+      "aEvidence": ["7715584698883194934", "7705195263832719401", "7692317255770980398", "7595963855343616019", "7710594647031906314", "7704086931789168676", "7697176845947748387", "7700490552169889855", "7717260435288735753", "7697952687161557027", "7698971084419022857", "7706497526405447690", "7702322253493649459", "7715773583181316122", "7697179979852038187", "7718770321951686710", "7695035646067523593"],
+      "bCounterEvidence": ["7715778886047793206", "7715774957033340954", "7697188461099073545", "7716507380415250470", "7717670591101353984"],
+      "rule": "R-OPEN-1..4（见 cutting-spec.md 1.1）"
+    },
+    {
+      "id": "cta",
+      "name": "CTA 与价格呈现",
+      "weight": 0.25,
+      "gate": true,
+      "criteria": [
+        {
+          "level": 1,
+          "definition": "结尾最后 2s 有可识别落点，且价格层给出具体金额；两者同时满足",
+          "observable": ["cta.present=true", "price.amount_present=true", "price.expression=absolute"],
+          "evidenceField": "scorecard_input.cta + scorecard_input.price"
+        },
+        {
+          "level": 0.5,
+          "definition": "只有软收口（就买我的黑色/准备了少量现货/来看一眼等你哦）或只有常驻价格卡，二者缺一",
+          "observable": ["(cta.present=true AND price.amount_present=false) OR (cta.present=false AND price.amount_present=true)"],
+          "evidenceField": "scorecard_input.cta + scorecard_input.price"
+        },
+        {
+          "level": 0,
+          "definition": "以走位/换装/背影/静帧结束，无落点；或同片出现两个互相矛盾的到手价",
+          "observable": ["cta.present=false AND price.amount_present=false", "OR price.contradiction=true"],
+          "evidenceField": "scorecard_input.cta + scorecard_input.price"
+        }
+      ],
+      "aEvidence": ["7697176845947748387", "7700490552169889855", "7697179979852038187", "7715773583181316122", "7692317255770980398", "7715584698883194934", "7705195263832719401", "7697952687161557027", "7698971084419022857", "7717260435288735753", "7595963855343616019", "7710594647031906314", "7704086931789168676"],
+      "bCounterEvidence": ["7715819311444951083", "7718197773459685427", "7717251726340751387", "7710579936276889638"],
+      "rule": "R-CTA-1..4（见 cutting-spec.md 1.6）",
+      "note": "A 池 25 条均无「原价→到手价」完整算式，本条为 must-fix 缺口，不得当作 A 池已验证做法引用"
+    },
+    {
+      "id": "rhythm",
+      "name": "镜头节奏",
+      "weight": 0.21,
+      "gate": true,
+      "criteria": [
+        {
+          "level": 1,
+          "definition": "首帧 0-0.5s 商品完整可辨；展示类单套停留 >=3.0s；全片 0 次场景切换",
+          "observable": ["rhythm.first_frame_product_visible=true", "rhythm.outfit_dwell_sec>=3.0 OR mode=speech", "rhythm.scene_cuts=0"],
+          "evidenceField": "scorecard_input.rhythm"
+        },
+        {
+          "level": 0.5,
+          "definition": "首帧为背影或半身举衣（商品可辨但不完整），或单套停留 2.0-3.0s",
+          "observable": ["rhythm.first_frame_product_visible=partial", "OR 2.0<=rhythm.outfit_dwell_sec<3.0"],
+          "evidenceField": "scorecard_input.rhythm"
+        },
+        {
+          "level": 0,
+          "definition": "首帧失焦/面料局部/纯平铺且 1s 内未回到完整上身，或单套停留 <2.0s，或存在跨场景快切",
+          "observable": ["rhythm.first_frame_product_visible=false", "OR rhythm.outfit_dwell_sec<2.0", "OR rhythm.scene_cuts>0"],
+          "evidenceField": "scorecard_input.rhythm"
+        }
+      ],
+      "aEvidence": ["7711903952627662882", "7561322764553617447", "7716826928448815154", "7713469675342790698", "7718234669255163938", "7706352157603725312", "7713966966935076900", "7696290357513240585"],
+      "bCounterEvidence": ["7717670591101353984", "7714234062828044307", "7717251726340751387", "7716507380415250470", "7715819311444951083"],
+      "rule": "R-RHYTHM-1..4（见 cutting-spec.md 1.2）"
+    },
+    {
+      "id": "selling_point",
+      "name": "卖点顺序与可核验性",
+      "weight": 0.15,
+      "gate": false,
+      "criteria": [
+        {
+          "level": 1,
+          "definition": "口播：实义卖点 >=3 个且覆盖 >=3 个维度，含 >=1 个可核验参数；展示：>=2 个画面可读卖点且有 1 个字卡写出卖点",
+          "observable": ["selling.point_count>=3", "selling.dimension_count>=3", "selling.has_verifiable_param=true"],
+          "evidenceField": "scorecard_input.selling"
+        },
+        {
+          "level": 0.5,
+          "definition": "实义卖点 3 个但维度 <3，或 >=3 个卖点全为形容词无参数",
+          "observable": ["selling.point_count>=3", "selling.has_verifiable_param=false"],
+          "evidenceField": "scorecard_input.selling"
+        },
+        {
+          "level": 0,
+          "definition": "实义卖点 <3；或同维度重复超过 2 次且无其他维度",
+          "observable": ["selling.point_count<3", "OR selling.max_same_dimension_repeat>2"],
+          "evidenceField": "scorecard_input.selling"
+        }
+      ],
+      "aEvidence": ["7698971084419022857", "7700490552169889855", "7697952687161557027", "7718770321951686710", "7697179979852038187", "7706497526405447690", "7702322253493649459", "7695035646067523593"],
+      "bCounterEvidence": ["7697188461099073545", "7715778886047793206", "7715774957033340954", "7714234062828044307"],
+      "rule": "R-SP-1..4（见 cutting-spec.md 1.4）"
+    },
+    {
+      "id": "subtitle",
+      "name": "字幕样式与信息承接",
+      "weight": 0.13,
+      "gate": false,
+      "criteria": [
+        {
+          "level": 1,
+          "definition": "人声有逐句字幕（单屏 1.5-2.5s、<=14 字），且至少一层常驻文字锚（顶部利益大字/右上价格卡/顶部款名卡）",
+          "observable": ["subtitle.per_sentence=true", "subtitle.anchor_layer in [top_benefit,top_price_card,top_product_name]"],
+          "evidenceField": "scorecard_input.subtitle"
+        },
+        {
+          "level": 0.5,
+          "definition": "有逐句字幕但无常驻锚层；或展示类只有片尾字卡",
+          "observable": ["subtitle.per_sentence=true AND subtitle.anchor_layer=none", "OR subtitle.text_card_only_at_end=true"],
+          "evidenceField": "scorecard_input.subtitle"
+        },
+        {
+          "level": 0,
+          "definition": "无字幕且无任何文字锚；或价格层只写相对词（大额券/加补/折上折）无金额",
+          "observable": ["subtitle.per_sentence=false AND subtitle.anchor_layer=none", "OR price.expression=relative_only"],
+          "evidenceField": "scorecard_input.subtitle + scorecard_input.price"
+        }
+      ],
+      "aEvidence": ["7705195263832719401", "7715584698883194934", "7692317255770980398", "7698971084419022857", "7700490552169889855", "7697176845947748387", "7561322764553617447", "7713966966935076900"],
+      "bCounterEvidence": ["7711903952627662882", "7718234669255163938", "7716520460574359594", "7716933158096928806", "7717549160526282790"],
+      "rule": "R-SUB-1..4（见 cutting-spec.md 1.3）"
+    },
+    {
+      "id": "duration",
+      "name": "时长区间",
+      "weight": 0.0,
+      "gate": false,
+      "weightReason": "A 命中 80.0% vs B 88.9%，差值为负，不参与评分；仅作分档使用规则",
+      "criteria": [
+        {
+          "level": 1,
+          "definition": "8-13s（默认档）或 18-27s（且带常驻价格层）",
+          "observable": ["8<=duration_sec<=13", "OR (18<=duration_sec<=27 AND scorecard_input.price.has_anchor=true)"]
+        },
+        {
+          "level": 0.5,
+          "definition": "13-18s，或 27-30s",
+          "observable": ["13<duration_sec<18", "OR 27<duration_sec<=30"]
+        },
+        {
+          "level": 0,
+          "definition": ">30s 且不满足「>=5 实义卖点 + >=2 可核验参数 + 常驻价格层」；或 <6s 且无利益前置",
+          "observable": ["duration_sec>30 AND (selling.point_count<5 OR selling.verifiable_param_count<2 OR price.has_anchor=false)", "OR (duration_sec<6 AND hook.claim_type!=价格)"]
+        }
+      ],
+      "aEvidence": ["7710594647031906314", "7711903952627662882", "7700490552169889855", "7698971084419022857", "7697952687161557027"],
+      "rule": "R-DUR-1..4（见 cutting-spec.md 1.5）"
+    }
+  ],
+  "vetoes": [
+    {
+      "id": "V-01",
+      "name": "首句自我评价",
+      "condition": "首句仅为好看/高级/有质感/很帅/更都市类评价且全片无具体结论",
+      "action": "rejected",
+      "evidence": ["7715778886047793206", "7715774957033340954", "7697188461099073545"]
+    },
+    {
+      "id": "V-02",
+      "name": "同片双价矛盾",
+      "condition": "同一片内出现两个不一致的到手价",
+      "action": "rejected",
+      "evidence": ["7715819311444951083"]
+    },
+    {
+      "id": "V-03",
+      "name": "绝对化参数未核对",
+      "condition": "出现 100% 成分 / 零下十度 / 充绒量等可核验承诺但未与吊牌或商品页一致",
+      "action": "pending_until_verified",
+      "evidence": ["7698971084419022857", "7697952687161557027", "7718770321951686710"]
+    },
+    {
+      "id": "V-04",
+      "name": "标题与货品不一致",
+      "condition": "标题主推商品与片内前 5 秒展示商品不同",
+      "action": "rejected",
+      "evidence": ["7716520460574359594", "7716507380415250470"]
+    },
+    {
+      "id": "V-05",
+      "name": "口播与画面对不上",
+      "condition": "连续 >15% 片长为非直播间 b-roll 且口播内容与画面无关",
+      "action": "rejected",
+      "evidence": ["7715819311444951083"]
+    }
+  ],
+  "thresholds": {
+    "speech": {
+      "pass": 0.8,
+      "review": 0.6,
+      "reject": 0.6,
+      "basis": "A 池 17 条口播得分 P25=0.80（P50=0.80，P75=0.875）",
+      "calibration": {"aPass": "15/17", "aPassCost": 8727.2, "aPassCostShare": 0.719, "bPass": "0/6", "bMaxScore": 0.675}
+    },
+    "display": {
+      "pass": 0.85,
+      "review": 0.6,
+      "reject": 0.6,
+      "basis": "展示子卡只含 rhythm/subtitle/selling 三维（0.4286/0.2653/0.3061），A 池 8 条仅 2 条达到 0.85",
+      "diagnosticOnly": true,
+      "note": "7711903952627662882 零文字但 CVR 5.00%，字卡缺失不等于不能打，子卡仅用于给改写建议"
+    },
+    "all": {
+      "p25": 0.36,
+      "p50": 0.75,
+      "p75": 0.8,
+      "note": "全形态分布双峰（口播 0.80 附近聚集、展示 0.285-0.49），全形态 P25 只作下限参考，实际判定按形态取 speech/display"
+    }
+  },
+  "formSubScorecard": {
+    "display": {
+      "dimensions": [
+        {"id": "rhythm", "weight": 0.4286},
+        {"id": "selling_point", "weight": 0.3061},
+        {"id": "subtitle", "weight": 0.2653}
+      ],
+      "renormalizedFrom": ["rhythm 0.21", "selling_point 0.15", "subtitle 0.13"],
+      "pass": 0.85
+    }
+  },
+  "improvementHints": [
+    {"when": "open < 1", "hint": "把 0-2s 改成「完整上身 + 一句结论」；若只有面料特写，把特写后移到 3s 之后"},
+    {"when": "rhythm < 1", "hint": "首帧换成完整上身；单套展示拉到 3s 以上；删掉跨场景 b-roll"},
+    {"when": "selling_point < 1", "hint": "补 1 个可核验参数（成分/克重/充绒量/衣长/适穿温度/尺码建议），并合并同维度重复卖点"},
+    {"when": "subtitle < 1", "hint": "补逐句字幕，并叠一层常驻锚（顶部利益大字 / 右上价格卡 / 顶部款名卡）"},
+    {"when": "cta < 1", "hint": "结尾 2s 补落点；价格改成「原价→到手价」，不要只写券/加补/折上折"},
+    {"when": "duration = 0", "hint": "压到 27s 内，或补齐 5 个卖点 + 2 个参数后再保留长版"}
+  ],
+  "integration": {
+    "consumer": "live-stream-clip-editor",
+    "consumerArtifact": "04-候选片段.json",
+    "consumerContract": "skills/live-stream-clip-editor/references/data-contract.md",
+    "mode": "read_only_sidecar",
+    "note": "不修改 editor 的 JSON 结构；在候选确认前插入一次评分，评分结果写入独立 sidecar 文件或台账 notes",
+    "requiredFields": [
+      {"path": "clips[].id", "type": "string", "source": "editor 已有"},
+      {"path": "clips[].segments", "type": "array", "source": "editor 已有"},
+      {"path": "clips[].original_quote", "type": "string", "source": "editor 已有"},
+      {"path": "clips[].fabe", "type": "object", "source": "editor 已有"},
+      {"path": "clips[].scorecard_input.hook", "type": "object", "fields": ["first_frame_full_body", "claim_type", "claim_text", "claim_seconds", "has_text_overlay"]},
+      {"path": "clips[].scorecard_input.rhythm", "type": "object", "fields": ["first_frame_product_visible", "outfit_dwell_sec", "scene_cuts", "product_first_sec"]},
+      {"path": "clips[].scorecard_input.subtitle", "type": "object", "fields": ["per_sentence", "anchor_layer", "max_chars_per_line", "min_dwell_sec"]},
+      {"path": "clips[].scorecard_input.selling", "type": "object", "fields": ["point_count", "dimension_count", "has_verifiable_param", "verifiable_param_count", "max_same_dimension_repeat", "order"]},
+      {"path": "clips[].scorecard_input.price", "type": "object", "fields": ["has_anchor", "amount_present", "expression", "original_price", "final_price", "contradiction"]},
+      {"path": "clips[].scorecard_input.cta", "type": "object", "fields": ["present", "type", "seconds", "text"]},
+      {"path": "clips[].scorecard_input.duration_sec", "type": "number"}
+    ],
+    "steps": [
+      "1. 对每个 clip 按 segments 取首帧与结尾 2s，填 scorecard_input",
+      "2. 逐维按 dimensions[].criteria 打 0/0.5/1，命中不了就填 null 并标 unverified（不得默认给 1）",
+      "3. score = sum(weight_i * level_i)，保留 3 位小数",
+      "4. 先跑 vetoes，命中即 rejected/pending_until_verified，不看分数",
+      "5. 按 mode 取阈值：speech >= 0.80 提交 approved；0.60-0.80 留 pending 并输出 improvementHints；<0.60 rejected",
+      "6. 把 score / score_breakdown / veto 写入 08-素材资产台账.csv 的 notes"
+    ],
+    "decisionMapping": {
+      "approved": "score >= 0.80 (speech) 且无 veto",
+      "pending": "0.60 <= score < 0.80，按 improvementHints 改写后再评",
+      "rejected": "score < 0.60 或命中 veto"
+    },
+    "forbidden": [
+      "不得把未观测到的维度默认给 1 分",
+      "不得用标题、封面、商品标题推断 hook 或口播内容",
+      "不得把 display 子卡作为淘汰依据",
+      "不得因为样本属于 Flower / 独束 / 服饰B 就套用其他店的结论"
+    ]
+  },
+  "boundaries": [
+    {"scope": "Flower says wonderful A", "count": 1, "level": "严重不足", "impact": "不进入结论池，不参与权重与阈值校准"},
+    {"scope": "独束女装 A", "count": 4, "level": "偏少+基线自建", "impact": "只作方向观察，不外推"},
+    {"scope": "开间KEIGAN服饰旗舰店 B", "count": 4, "level": "偏少", "impact": "只作反例对照，不给阈值"},
+    {"scope": "开间KEIGAN旗舰店 A", "count": 9, "level": "缺 1 条", "impact": "缺 7709763784923283506，该池覆盖 9/10，结论方向不变"},
+    {"scope": "上海桉牧诗 B", "count": 8, "level": "偏少", "impact": "只引用首 3 秒反例，不引用 ROI"},
+    {"scope": "价格卡与 CVR", "count": 3, "level": "观察", "impact": "n=3 且方差极大，只能当方向"}
+  ]
+}

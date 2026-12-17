@@ -924,7 +924,7 @@ def list_auto_stop_runs(
     user: User = Depends(require_permission(Perm.BATCH_PREVIEW)),
     db: Session = Depends(get_db),
 ):
-    """停投执行流水：一个 账户+计划+本场+规则+整点节点 一条，逐任务记结果。"""
+    """停投执行流水：一个 账户+计划+本场+规则+判定节点 一条，逐任务记结果。"""
     if advertiserId:
         _assert_scope(db, user, advertiserId)
     return {

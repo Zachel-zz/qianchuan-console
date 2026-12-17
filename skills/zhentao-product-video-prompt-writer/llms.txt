@@ -1,0 +1,13 @@
+# 商品视频提示词导演 · Write product video prompts with consistent packaging and visible demonstrations
+
+> 商品视频提示词、AI 带货视频、Seedance 提示词、TikTok 商品视频。从商品图、产品卖点或粗稿出发，写带货视频提示词，约束镜头动作和商品一致性。从商品图或初稿创作视频生成指令时使用。已有参考片要反推时优先选反推技能。
+
+商品名称和可验证卖点。可附产品参考图、平台、时长与不能改变的细节。
+
+- [Skill](https://github.com/zhengzhentao86/zhentao-product-video-prompt-writer/blob/main/SKILL.md)
+- [Install](https://github.com/zhengzhentao86/zhentao-product-video-prompt-writer/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/zhentao-product-video-prompt-writer/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/zhentao-product-video-prompt-writer/blob/main/docs/FAQ.md)
+- [中文导航](https://zhengzhentao86.github.io/ai-ecommerce-skills/zhentao-product-video-prompt-writer.html)
+
+MIT，详见仓库许可文件。

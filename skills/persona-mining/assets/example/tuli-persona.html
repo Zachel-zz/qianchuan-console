@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>兔力 Rabito · 马桶香香泡泡粉 · 人群匹配表</title>
+<style>）
+  使用说明（跨平台通用，详见 references/report-style-guide.md）：
+  1. 复制本文件后只替换 {占位} 与注释指定内容，禁止改 CSS / class / 配色；
+  2. 每张人群卡复制整张 .card；主攻=p-main（橙）、可测试=p-test（蓝）、叠加=p-pending（灰）；
+  3. 买点徽章 b-t1/b-t2/b-t3 与 S1 档位颜色保持一致，不得换色；
+  4. ✓ 已验证行必填真实内容侧证据（标题+互动量），无证据的人群降级或淘汰，不得伪造。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{商品名} · 人群匹配表</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  :root{
+    --bg:#faf8f5;--ink:#2b2b2b;--ink2:#4a453f;--muted:#8a8178;--line:#ece7e0;--line2:#e5dfd6;
+    --brown:#3d332b;--brown2:#6b5b4d;--brown3:#8a7a68;
+    --accent:#c25e3c;--accent-soft:#fde8e8;--accent-ink:#b03535;
+    --blue:#2f6bd6;--blue-soft:#e8f0fe;--blue-ink:#1f4a8a;
+    --green:#1f7a4d;--green-soft:#e3f2e8;--amber:#9a6a00;--amber-soft:#fdf0dc;
+    --gray:#9a9a9a;--gray-soft:#ececec;
+    --info:#f4f0ea;--bluebox:#eef4ff;--bluebox-line:#d4e0f5;
+    --radius:14px;--shadow:0 2px 8px rgba(90,70,50,.05);
+  }
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding:32px 16px 48px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .hero{background:linear-gradient(135deg,var(--brown) 0%,var(--brown2) 55%,var(--brown3) 100%);color:#fff;border-radius:16px;padding:26px 30px;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;right:-60px;top:-60px;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.06);}
+  .hero .brand{font-size:13px;letter-spacing:2px;opacity:.85;font-weight:600;}
+  .hero h1{font-size:26px;margin:6px 0 2px;font-weight:700;}
+  .hero .model{font-size:15px;opacity:.9;}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;}
+  .chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:4px 12px;font-size:12.5px;}
+  .chip b{font-weight:700;}
+  .how{margin-top:18px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:12.5px;color:#5a5148;}
+  .how b{color:var(--brown);}
+  .sec-title{font-size:18px;font-weight:700;margin:28px 0 12px;color:var(--brown);}
+  .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow);margin-bottom:12px;}
+  .card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+  .pname{font-size:16px;font-weight:800;color:var(--brown);}
+  .prio{font-size:12.5px;font-weight:800;border-radius:8px;padding:3px 10px;color:#fff;}
+  .p-main{background:var(--accent);} .p-test{background:var(--blue);} .p-pending{background:var(--gray);}
+  .rowline{font-size:13px;color:var(--ink2);margin:8px 0;line-height:1.65;}
+  .rowline b{color:var(--brown);}
+  .rowline .lb{display:inline-block;min-width:4.2em;color:var(--muted);font-weight:700;font-size:12.5px;}
+  .bps{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px;}
+  .bp{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:600;}
+  .b-t1{background:var(--accent-soft);color:var(--accent-ink);} .b-t2{background:var(--blue-soft);color:var(--blue-ink);} .b-t3{background:var(--gray-soft);color:#777;}
+  .verified{font-size:12px;color:var(--muted);background:#f4f7fb;border-radius:6px;padding:4px 10px;display:inline-block;}
+  .verified b{color:var(--green);}
+  .scores{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:#6f675e;}
+  .score-item{display:flex;align-items:center;gap:6px;}
+  .bar{width:64px;height:7px;border-radius:4px;background:#eee;overflow:hidden;}
+  .bar i{display:block;height:100%;border-radius:4px;background:var(--accent);}
+  .num-s{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .lay{font-size:12.5px;color:#6f675e;}
+  .lay b{color:var(--brown);}
+  .next{margin-top:14px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:13px;color:#5a5148;}
+  .next b{color:var(--brown);}
+  /* 样例兼容组件（预制 class，禁止自行扩展新 class） */
+  .imgs{display:flex;gap:12px;margin-top:16px;}
+  .imgs img{flex:1;min-width:0;border-radius:10px;max-height:200px;object-fit:cover;display:block;}
+  .num{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .foot{font-size:12px;color:#a29a90;margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div class="brand">兔力 Rabito · 马桶香香泡泡粉</div>
+    <h1>S2 人群匹配表</h1>
+    <div class="model">输入 = 上一步买点库（BP-01~06）· 人群从买点倒推</div>
+    <div class="chips">
+      <span class="chip">先打 <b>免刷懒人</b></span>
+      <span class="chip">差异 <b>桃色治愈</b></span>
+      <span class="chip">底座 <b>除菌 99.9%</b></span>
+    </div>
+  </div>
+
+  <div class="how"><b>人群怎么来：</b>对每条 Tier 1/2 买点反向提问"谁最需要这个"，再用抖音内容侧信号验证。每张卡回答：<b>他们是谁</b>（画像+兴趣）、<b>用什么卖点打动</b>、<b>怎么触达</b>。</div>
+
+  <div class="sec-title">4 张人群卡 · 主攻 2 / 可测试 2</div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">① 合租/租房尴尬党</span><span class="prio p-main">主攻</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>20–30 岁，合租或独居租房</b>，刚工作或备考学生。兴趣：刷租房改造、懒人好物、拼多多平价清单；卫生间共用或小窗不通风，最怕"上完厕所臭到下一个人"。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>卫生间反味、马桶黄，怕室友/客人尴尬。<b>动机：</b>花小钱低成本解决，不刷马桶也干净。<b>顾虑：</b>便宜货会不会没用、是不是智商税。</div>
+    <div class="bps"><span class="bp b-t1">BP-01 免刷懒人</span><span class="bp b-t1">BP-02 留香除臭</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"倒一包就不管，第二天一冲不臭" </b>——精准打中"怕臭到别人+不想刷"两个痛点。</div>
+    <div class="rowline"><span class="lb">触达</span>租房好物合集、平价清洁清单；话题 <b>#租房好物 #卫生间除臭 #懒人清洁</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 拼多多懒人好物 725 赞"租房党友好"；除臭好物合集 4502 赞</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div><div class="score-item">付费 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">规模 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">② 下班累瘫的懒人上班族</span><span class="prio p-main">主攻</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>25–35 岁，朝九晚五加加班</b>。兴趣：下班只想躺平、刷沉浸式清洁视频解压；买清洁品标准只有一个——"别让我再动手"。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>根本不想刷马桶。<b>动机：</b>睡前扔一包，去睡/出门，回来一冲就干净。<b>顾虑：</b>会不会还是得自己刷、白买。</div>
+    <div class="bps"><span class="bp b-t1">BP-01 免刷懒人</span><span class="bp b-t2">BP-04 除垢</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"睡前倒一包，连刷都不用刷"</b>，用"解放双手"话术，别吹强力除垢（接风险提示口径）。</div>
+    <div class="rowline"><span class="lb">触达</span>睡前场景脚本（打工人下班vlog植入）；话题 <b>#懒人必备 #家务神器 #打工人日常</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 超威免刷洗 <b>1.7 万赞</b>"没时间刷马桶的姐妹解放双手"</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div><div class="score-item">付费 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">规模 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">③ 有娃/有女生的家庭党</span><span class="prio p-test">可测试</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>28–40 岁，宝妈或家有女生</b>。兴趣：家居消毒、孩子卫生、母婴清洁；最在意"看不见的细菌"和溅出来的脏污。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>男生站着上厕所溅污、马桶细菌。<b>动机：</b>除菌 99.9%、护釉不伤马桶。<b>顾虑：</b>化学清洁品会不会不安全、有没有腐蚀。</div>
+    <div class="bps"><span class="bp b-t3">BP-05 除菌 99.9%</span><span class="bp b-t3">BP-06 护釉</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"除菌 99.9% + 护釉" </b>，话术落"女生/孩子健康"，需商家补检测报告截图增强信任。</div>
+    <div class="rowline"><span class="lb">触达</span>宝妈家居消毒内容、卫生间清洁科普；话题 <b>#家庭清洁 #母婴好物 #除菌</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 超威"除菌99.9% + 女生健康"1.7 万赞话术</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">付费 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div><div class="score-item">规模 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">④ 治愈系清洁/ASMR 爱好者</span><span class="prio p-test">可测试</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>18–28 岁女生</b>，爱刷沉浸式清洁、解压 ASMR 视频。兴趣：好看的家居好物、治愈系打扫；买清洁品也看颜值和"舒不舒服"。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>打扫无聊又累。<b>动机：</b>粉色泡泡看着解压、拍出来出片。<b>顾虑：</b>别只有好看、实际没洗干净。</div>
+    <div class="bps"><span class="bp b-t2">BP-03 粉色治愈</span><span class="bp b-t1">BP-02 留香</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"粉色桃子泡泡 SPA，打扫马桶像开盲盒"</b>，用颜值和情绪差打同类蓝泡泡产品。</div>
+    <div class="rowline"><span class="lb">触达</span>沉浸式清洁 ASMR、慢镜头冒泡原声；话题 <b>#沉浸式清洁 #解压 #卫生间好物</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 沉浸式清洁"暴爽解压"1459 赞；"女孩子房间香香的"1660 赞</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">付费 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div><div class="score-item">规模 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div></div>
+  </div>
+
+  <div class="sec-title">叠加人群</div>
+  <div class="card">
+    <div class="lay"><b>老房/老马桶黄渍党</b>（BP-04 除垢内容自然覆盖，话术限"日常黄渍"）· <b>宠物家庭</b>（异味场景弱相关，不单独打）</div>
+  </div>
+
+  <div class="next"><b>下一步 S3：</b>用主攻人群（合租党 / 懒人上班族）× 主攻买点（免刷 / 留香）交叉，生成"具体到能开机就拍"的场景需求卡。</div>
+
+  <div class="foot">由「S2 挖掘人群」Skill 生成 · 输入 = 兔力买点库 · 抖音内容侧证据检索于 2026-10-28</div>
+</div>
+</body>
+</html>

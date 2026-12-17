@@ -1,0 +1,13 @@
+# 卖点转买点 S1 · Turn product features into evidence-backed buying reasons and shot ideas
+
+> 卖点转买点、产品卖点提炼、消费者利益点、抖音电商买点库。把参数和功能翻译成用户在意的好处，标出证据、优先级和拍法。只处理从参数到买点的转换。要全流程拍摄计划时用抖音电商内容策略。
+
+商品主图、详情页、评价或产品参数，至少提供一项。
+
+- [Skill](https://github.com/zhengzhentao86/sell-point-to-buy-point/blob/main/SKILL.md)
+- [Install](https://github.com/zhengzhentao86/sell-point-to-buy-point/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/sell-point-to-buy-point/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/sell-point-to-buy-point/blob/main/docs/FAQ.md)
+- [中文导航](https://zhengzhentao86.github.io/ai-ecommerce-skills/sell-point-to-buy-point.html)
+
+本仓库公开可见，未提供独立的开源许可证。商用、改编或再分发前请向作者确认授权。

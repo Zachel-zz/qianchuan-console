@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>电商采集大师 · BrandBAI</title>
+    <link rel="stylesheet" href="sidepanel.css">
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="brand-header">
+        <img class="brand-mark" src="assets/brandbai-logo.png" alt="BrandBAI">
+        <div class="brand-copy">
+          <h1><span class="brand-product-name">电商采集大师</span></h1>
+          <p class="brand-subtitle"><span class="brand-name">BrandBAI</span><span class="brand-separator" aria-hidden="true">|</span><span class="brand-description">多平台商品、内容与评论采集工具</span></p>
+        </div>
+      </header>
+
+      <div id="downloadPane" class="download-pane">
+        <section id="pageCard" class="card page-card">
+          <div class="page-card-main">
+            <img id="pageIcon" class="page-icon" src="assets/brandbai-logo.png" alt="当前页面缩略图" referrerpolicy="no-referrer">
+            <div class="page-copy">
+              <p id="pageTitle" class="page-title">正在读取当前页面</p>
+              <p id="pageHint" class="muted">请稍候</p>
+            </div>
+            <span id="pageBadge" class="badge neutral">识别中</span>
+            <button id="refreshPage" class="link-button" type="button">重新识别</button>
+          </div>
+          <details id="pageIdentityDetails" class="page-identity-details" hidden>
+            <summary>核对完整标题与来源</summary>
+            <p id="pageIdentityFullTitle"></p>
+            <a id="pageIdentitySource" target="_blank" rel="noopener noreferrer" hidden>打开来源页面</a>
+          </details>
+          <div id="pageTransition" class="page-transition" role="status" aria-live="polite" hidden>
+            <strong>正在识别新商品…</strong>
+            <small>识别完成后会自动更新</small>
+            <span class="page-transition-track" aria-hidden="true"><span></span></span>
+          </div>
+        </section>
+
+        <section id="disclosureCard" class="card disclosure-card">
+          <div class="section-label">当前使用与数据说明</div>
+          <p><strong>确认后，插件会在受支持页面自动识别当前页面类型和当前可见内容，以便填充操作界面。</strong>只有当你点击下载、导出或双语功能时，才会生成和保存相应文件；支持抖音、TikTok、小红书、天猫（含天猫国际）/淘宝和微博。</p>
+          <p>本次新增天猫国际商品页 detail.tmall.hk 的访问范围，用于识别公开商品资料、素材及页面提供的评价。不会读取订单、支付信息或执行购买；请阅读后重新确认。</p>
+          <p>任务记录与下载文件只保存在本机，不上传给 BrandBAI。TikTok 中英双语功能使用 Chrome 本机语言模型；首次使用时 Chrome 可能下载语言模型，待翻译原文不会发送给 BrandBAI。</p>
+          <label class="consent-row">
+            <input id="consent" type="checkbox">
+            <span>我确认仅下载本人拥有权利、已获得合法授权或法律允许使用，且当前登录账号可访问的公开内容。</span>
+          </label>
+          <p><a id="privacyPolicy" href="https://brandbai7.github.io/brandbai-skills/douyin-extension/privacy.html" target="_blank" rel="noopener noreferrer">查看完整隐私政策</a></p>
+        </section>
+
+        <div id="taskCenter" class="task-center" aria-label="下载任务状态">
+        <section id="tmallSkuTaskCard" class="sku-task-card" role="status" aria-live="polite" hidden>
+          <div class="sku-task-heading">
+            <div>
+              <span id="tmallSkuTaskState" class="sku-task-state">正在读取规格</span>
+              <strong id="tmallSkuTaskTitle">整理全部规格与对应主图</strong>
+            </div>
+            <span id="tmallSkuTaskPercent" class="sku-task-percent">0%</span>
+          </div>
+          <div id="tmallSkuTaskTrack" class="sku-task-track" role="progressbar" aria-label="全部规格读取进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="tmallSkuTaskBar" class="sku-task-bar"></div>
+          </div>
+          <p id="tmallSkuTaskHint" class="sku-task-hint">正在确认页面中的可售规格……</p>
+          <div class="sku-task-actions">
+            <button id="tmallSkuPause" class="secondary-button" type="button">暂停读取</button>
+            <button id="tmallSkuResume" class="primary-button" type="button" hidden>继续读取</button>
+            <button id="tmallSkuCancel" class="outline-button sku-task-cancel" type="button">取消任务</button>
+          </div>
+        </section>
+        <section id="batchTaskCard" class="batch-task-card" aria-live="polite" hidden>
+          <div class="batch-task-heading">
+            <div>
+              <span id="batchTaskState" class="batch-task-state">正在下载</span>
+              <strong id="batchTaskTitle">正在创建下载 ZIP</strong>
+            </div>
+            <div class="batch-task-heading-actions">
+              <div class="batch-task-percent-wrap">
+                <span id="batchTaskPercent" class="batch-task-percent">0%</span>
+                <small>处理进度</small>
+              </div>
+              <button id="batchTaskToggle" class="task-toggle" type="button" hidden>查看详情</button>
+              <button id="batchDismiss" class="task-dismiss" type="button" aria-label="关闭本次下载任务" title="关闭本次下载任务" hidden>×</button>
+            </div>
+          </div>
+          <div id="batchProgressTrack" class="batch-progress-track" role="progressbar" aria-label="下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="batchProgressBar" class="batch-progress-bar"></div>
+          </div>
+          <p id="batchTaskHint" class="batch-task-hint">正在准备任务……</p>
+          <div class="batch-task-metrics">
+            <div><span id="batchProcessedLabel">已处理／预计</span><strong id="batchProcessedCount">0/0</strong></div>
+            <div><span id="batchSuccessLabel">已收录</span><strong id="batchSuccessCount">0</strong></div>
+            <div><span id="batchUnavailableLabel">未提供</span><strong id="batchUnavailableCount">0</strong></div>
+            <div><span id="batchFailureLabel">失败</span><strong id="batchFailureCount">0</strong></div>
+          </div>
+          <div class="batch-task-actions">
+            <button id="batchPause" class="secondary-button" type="button">暂停下载</button>
+            <button id="batchResume" class="primary-button" type="button" hidden>继续下载</button>
+            <button id="batchExportCurrent" class="outline-button" type="button" hidden>导出当前成果</button>
+            <button id="batchClear" class="outline-button batch-clear-button" type="button" hidden>清空任务</button>
+          </div>
+        </section>
+        </div>
+
+        <section id="singleSection" class="card feature-card" hidden>
+          <div class="section-heading">
+            <div>
+              <div id="singleSectionLabel" class="section-label">当前作品</div>
+              <strong id="singleSectionTitle">下载作品内容</strong>
+            </div>
+            <span id="singleAssetBadge" class="scope-pill">识别中</span>
+          </div>
+          <div id="singleCommerceAnchor" class="commerce-anchor-card" hidden>
+            <span class="commerce-anchor-mark" aria-hidden="true">购</span>
+            <span class="commerce-anchor-copy">
+              <span class="commerce-anchor-label">商品卡资料</span>
+              <strong id="singleCommerceName"></strong>
+              <span id="singleCommerceState" class="recognition-summary" role="status"></span>
+            </span>
+            <span class="commerce-anchor-actions">
+              <button id="singleCommerceCollect" class="commerce-anchor-action" type="button">读取商品资料</button>
+              <a id="singleCommerceLink" class="commerce-anchor-link" target="_blank" rel="noreferrer" hidden>查看链接</a>
+            </span>
+            <button id="singleCommerceDownload" class="commerce-anchor-download" type="button" hidden>
+              <strong>下载商品资料包</strong>
+              <small>商品信息与已读取的商品图片</small>
+            </button>
+          </div>
+
+          <button id="singleCommerceDiagnostic" class="secondary-button" type="button" title="仅导出识别条件和数量，不含页面正文、账号或收货信息" hidden>导出识别诊断</button>
+
+          <div id="singleWorkActions">
+          <button id="singleBundle" class="primary-button bundle-button" type="button">
+            <strong>下载完整作品</strong>
+            <small id="singleBundleHint">视频／图文、封面、音频、发布文案</small>
+          </button>
+
+          <details class="single-more">
+            <summary>按内容分别下载</summary>
+            <div class="quick-grid">
+              <button id="singleMedia" class="tool-button" type="button">
+                <span><strong>视频／图文</strong><small>下载当前作品主要内容</small></span>
+              </button>
+              <button id="singleCover" class="tool-button" type="button">
+                <span><strong>封面图片</strong><small>下载当前作品封面</small></span>
+              </button>
+              <button id="singleAudio" class="tool-button" type="button">
+                <span><strong>作品音频</strong><small>人声、背景音乐与音效</small></span>
+              </button>
+              <button id="singleCaption" class="tool-button" type="button">
+                <span><strong>发布文案</strong><small>保存标题、正文与话题</small></span>
+              </button>
+            </div>
+            <button id="singleData" class="outline-button" type="button">导出作品数据</button>
+          </details>
+          </div>
+        </section>
+
+        <section id="douyinProductReviewSection" class="card douyin-product-reviews" aria-label="抖音商品评价" hidden>
+          <div class="section-heading">
+            <div><div class="section-label">当前商品</div><strong>商品评价</strong></div>
+            <span id="douyinProductReviewState" class="scope-pill">未打开</span>
+          </div>
+          <p id="douyinProductReviewCount" class="product-review-count" role="status" aria-live="polite">已保存 0 条评价</p>
+          <div id="douyinProductReviewProgress" class="product-review-progress" hidden>
+            <div class="product-review-progress-heading">
+              <strong id="douyinProductReviewPhase" role="status" aria-live="polite">正在准备</strong>
+              <span id="douyinProductReviewElapsed">用时 —</span>
+            </div>
+            <div id="douyinProductReviewTrack" class="progress-track product-review-track" role="progressbar" aria-label="商品评价读取状态" aria-busy="false">
+              <div id="douyinProductReviewBar" class="progress-bar product-review-bar"></div>
+            </div>
+            <dl class="product-review-metrics">
+              <div><dt>本轮新增</dt><dd id="douyinProductReviewRunAdded">—</dd></div>
+              <div><dt>最近新增</dt><dd id="douyinProductReviewLastAdded">—</dd></div>
+              <div><dt>自动滚动</dt><dd id="douyinProductReviewScrolls">—</dd></div>
+            </dl>
+          </div>
+          <p id="douyinProductReviewHint" class="product-review-hint">请在商品面板打开“商品评价”。</p>
+          <details id="douyinProductReviewDetails" class="product-review-details">
+            <summary>页面与读取详情</summary>
+            <p id="douyinProductReviewScope" class="product-review-scope"></p>
+          </details>
+          <div id="douyinProductReviewGuide" class="product-review-guide" hidden>
+            <strong>先打开商品评价，再开始读取</strong>
+            <ol>
+              <li>在左侧商品主图下方，点击“商品评价”。</li>
+              <li>等待评价列表加载，再点击下方“开始读取商品评价”。</li>
+            </ol>
+            <button id="douyinProductReviewLocate" class="outline-button" type="button">定位商品评价入口</button>
+            <p id="douyinProductReviewLocateStatus" class="product-review-hint" role="status" aria-live="polite" hidden></p>
+          </div>
+          <p id="douyinProductReviewPrevious" class="product-review-previous" hidden></p>
+          <div class="product-review-actions">
+            <button id="douyinProductReviewStart" class="commerce-anchor-download" type="button">开始读取商品评价</button>
+            <button id="douyinProductReviewPause" class="outline-button" type="button" hidden>暂停读取</button>
+            <button id="douyinProductReviewExport" class="outline-button" type="button" disabled>导出评价表</button>
+            <button id="douyinProductReviewClear" class="link-button product-review-clear" type="button" hidden>删除本次评价记录</button>
+          </div>
+          <p class="product-review-boundary">点击开始后自动滚动当前商品的评价列表，可随时暂停；切换商品或筛选会停止。导出已保存的评价表，不包含评价图片 ZIP，不代表全部历史评价。</p>
+        </section>
+
+        <section id="tmallSection" class="card feature-card commerce-feature-card" hidden>
+          <div class="section-heading">
+            <div>
+              <div class="section-label">当前商品</div>
+              <strong>下载商品内容</strong>
+            </div>
+            <span id="tmallAssetBadge" class="scope-pill">识别中</span>
+          </div>
+
+          <div class="commerce-scope-card">
+            <div class="commerce-scope-heading">
+              <span>当前规格</span>
+              <small id="tmallSkuAvailability">正在识别规格</small>
+            </div>
+            <strong id="tmallCurrentSku">当前页面所选规格</strong>
+            <p id="tmallTransactionSummary" class="commerce-transaction-summary">交易区正在识别</p>
+            <div class="commerce-asset-stats" aria-label="当前商品素材数量">
+              <span><b id="tmallMainCount">0</b> 主图</span>
+              <span><b id="tmallDetailCount">0</b> 详情图</span>
+              <span><b id="tmallVideoCount">0</b> 视频</span>
+            </div>
+          </div>
+
+          <button id="tmallBundle" class="primary-button bundle-button commerce-bundle-button" type="button">
+            <span class="button-overline">推荐 · 日常使用</span>
+            <strong>下载商品资料包</strong>
+            <small>当前规格主图、全部规格清单、参数、详情图和视频</small>
+          </button>
+
+          <button id="tmallAllSkuMainImages" class="sku-gallery-button" type="button">
+            <span>
+              <strong>下载全部规格与对应主图</strong>
+              <small id="tmallAllSkuHint">逐个读取页面可售规格，生成规格清单及对应主图</small>
+            </span>
+            <em>进阶</em>
+          </button>
+
+          <details class="single-more commerce-more">
+            <summary>更多单项下载</summary>
+            <div class="quick-grid">
+              <button id="tmallMainImages" class="tool-button" type="button">
+                <span><strong>当前规格主图</strong><small>仅当前规格；全部规格请用上方进阶项</small></span>
+              </button>
+              <button id="tmallDetailImages" class="tool-button" type="button">
+                <span><strong>商品详情图</strong><small>读取图文详情，不进入推荐区</small></span>
+              </button>
+              <button id="tmallVideo" class="tool-button" type="button">
+                <span><strong>商品视频</strong><small>下载当前商品页提供的视频</small></span>
+              </button>
+              <button id="tmallData" class="tool-button" type="button">
+                <span><strong>参数与规格</strong><small>品牌、许可证、套餐等可见信息</small></span>
+              </button>
+              <button id="tmallQa" class="tool-button tool-button-wide" type="button">
+                <span><strong>下载问大家</strong><small>先打开“查看全部问答”，再下载当前可见内容</small></span>
+              </button>
+            </div>
+          </details>
+          <p class="folder-note commerce-note">默认资料包不会切换其他规格；用户评价和问大家需要单独下载。</p>
+        </section>
+
+        <section id="xhsSection" class="card feature-card" hidden>
+          <div class="section-heading">
+            <div>
+              <div class="section-label">当前小红书页面</div>
+              <strong id="xhsSectionTitle">下载笔记内容</strong>
+            </div>
+            <span id="xhsAssetBadge" class="scope-pill">识别中</span>
+          </div>
+
+          <div id="xhsNoteActions">
+            <button id="xhsBundle" class="primary-button bundle-button" type="button">
+              <strong>下载完整笔记</strong>
+              <small id="xhsBundleHint">正文、话题、公开数据与图片／可用视频</small>
+            </button>
+            <details class="single-more platform-more">
+              <summary>按内容分别下载</summary>
+              <div class="quick-grid">
+                <button id="xhsImages" class="tool-button" type="button">
+                  <span><strong>图片／视频</strong><small>下载当前笔记可用素材</small></span>
+                </button>
+                <button id="xhsData" class="tool-button" type="button">
+                  <span><strong>正文与数据</strong><small>导出正文、话题与公开数据</small></span>
+                </button>
+              </div>
+              <p id="xhsNoteBoundary" class="folder-note platform-boundary">笔记资料包不包含评论；评论为下方独立任务。动态照片或视频只提供临时地址时，会明确记录为未完整获取。</p>
+            </details>
+          </div>
+
+          <div id="xhsListActions" hidden>
+            <div class="section-heading compact-heading">
+              <strong id="xhsFoundCount">当前找到 0 条笔记</strong>
+              <span id="xhsSelectedCount" class="count-small">已选择 0 条</span>
+            </div>
+            <div class="selection-tools">
+              <div id="xhsRecentSelector" class="recent-selector">
+                <span>置顶＋最近</span>
+                <input id="xhsRecentN" type="number" min="1" max="100" value="5" aria-label="最近笔记数量">
+                <span>条</span>
+              </div>
+              <button id="xhsSelectPinnedRecent" class="chip-button" type="button">按此范围选择</button>
+              <button id="xhsSelectAll" class="chip-button" type="button">全选当前笔记</button>
+              <button id="xhsLoadMore" class="chip-button" type="button">更新已加载内容</button>
+              <button id="xhsClearSelection" class="chip-button ghost" type="button">清空选择</button>
+            </div>
+            <div id="xhsRecordList" class="work-list"><p class="empty-state">等待页面加载笔记</p></div>
+            <div class="download-confirmation">
+              <strong>当前交付范围</strong>
+              <p id="xhsListSummary" class="plan-summary">整理当前页面已加载笔记的卡片信息与封面。</p>
+              <p class="folder-note">需要更多笔记时，请先手动滚动页面，再点击“更新已加载内容”。正文、全部图片和评论请在单篇笔记页读取。</p>
+            </div>
+            <div class="action-grid equal xhs-list-actions">
+              <button id="xhsListBundle" class="primary-button" type="button">下载列表页资料</button>
+              <button id="xhsListData" class="secondary-button" type="button">导出笔记数据</button>
+            </div>
+            <details class="research-more">
+              <summary>多关键词研究（可选）</summary>
+              <div id="xhsProjectCard" class="xhs-project-card">
+                <div class="xhs-project-heading">
+                  <div>
+                    <span class="section-label">跨页面汇总</span>
+                    <strong>多关键词研究</strong>
+                  </div>
+                  <span id="xhsProjectState" class="count-small">尚未加入笔记</span>
+                </div>
+                <label class="xhs-project-name">
+                  <span>研究主题（选填）</span>
+                  <input id="xhsProjectName" type="text" maxlength="60" value="" placeholder="留空则自动命名" aria-label="多关键词研究主题（选填）">
+                </label>
+                <p class="folder-note">把不同关键词或账号主页的选择汇总到同一批次，按笔记 ID 去重并保留来源。</p>
+                <div class="xhs-project-metrics" aria-label="多关键词研究统计">
+                  <div><span>关键词</span><strong id="xhsProjectKeywordCount">0</strong></div>
+                  <div><span>笔记</span><strong id="xhsProjectNoteCount">0</strong></div>
+                  <div><span>作者汇总</span><strong id="xhsProjectCreatorCount">0</strong></div>
+                </div>
+                <div class="action-grid equal">
+                  <button id="xhsAddProject" class="secondary-button" type="button">加入本次研究</button>
+                  <button id="xhsExportProject" class="primary-button" type="button">导出研究资料包</button>
+                </div>
+                <button id="xhsClearProject" class="text-button danger xhs-project-clear" type="button">结束并清空本次研究</button>
+              </div>
+            </details>
+          </div>
+          <details class="boundary-more"><summary>下载范围说明</summary><p class="folder-note">批量资料整理为一个 ZIP；单篇笔记仍按内容结构化分文件夹。</p></details>
+        </section>
+
+        <section id="weiboSection" class="card feature-card" hidden>
+          <div class="section-heading">
+            <div>
+              <div class="section-label">当前微博页面</div>
+              <strong id="weiboSectionTitle">下载微博内容</strong>
+            </div>
+            <span id="weiboAssetBadge" class="scope-pill">识别中</span>
+          </div>
+
+          <div id="weiboPostActions">
+            <button id="weiboBundle" class="primary-button bundle-button" type="button">
+              <strong>下载完整微博</strong>
+              <small id="weiboBundleHint">正文、公开数据与图片／可用视频</small>
+            </button>
+            <details class="single-more platform-more">
+              <summary>按内容分别下载</summary>
+              <div class="quick-grid">
+                <button id="weiboAssets" class="tool-button" type="button">
+                  <span><strong>图片／视频</strong><small>下载当前微博可用素材</small></span>
+                </button>
+                <button id="weiboData" class="tool-button" type="button">
+                  <span><strong>正文与数据</strong><small>导出正文、话题与公开数据</small></span>
+                </button>
+                <button id="weiboComments" class="tool-button tool-button-wide" type="button">
+                  <span><strong>当前可见一级评论</strong><small>自动滚动并导出，不主动展开回复</small></span>
+                </button>
+                <button id="weiboCommentsStop" class="secondary-button tool-button-wide" type="button" hidden>停止并导出已读评论</button>
+              </div>
+              <p id="weiboPostBoundary" class="folder-note platform-boundary">微博资料包不包含评论；一级评论为独立下载，不承诺覆盖平台全部评论。</p>
+            </details>
+          </div>
+
+          <div id="weiboProfileActions" hidden>
+            <div class="section-heading compact-heading">
+              <strong id="weiboFoundCount">当前找到 0 条微博</strong>
+              <span id="weiboSelectedCount" class="count-small">已选择 0 条</span>
+            </div>
+            <div class="selection-tools">
+              <div class="recent-selector">
+                <span>当前列表前</span>
+                <input id="weiboRecentN" type="number" min="1" max="100" value="5" aria-label="当前列表微博数量">
+                <span>条</span>
+              </div>
+              <button id="weiboSelectPinnedRecent" class="chip-button" type="button">按此范围选择</button>
+              <button id="weiboSelectAll" class="chip-button" type="button">全选当前微博</button>
+              <button id="weiboLoadMore" class="chip-button" type="button">加载更多</button>
+              <button id="weiboClearSelection" class="chip-button ghost" type="button">清空选择</button>
+            </div>
+            <div id="weiboRecordList" class="work-list"><p class="empty-state">等待页面加载微博</p></div>
+            <div class="download-confirmation">
+              <strong>当前交付范围</strong>
+              <p id="weiboListSummary" class="plan-summary">整理当前页面已加载微博的卡片信息与封面。</p>
+              <p class="folder-note">批量模式不会逐条进入详情；完整正文、全部素材和评论仅在单条微博详情页下载。</p>
+            </div>
+            <div class="action-grid equal">
+              <button id="weiboListBundle" class="primary-button" type="button">下载列表资料</button>
+              <button id="weiboListData" class="secondary-button" type="button">导出微博数据</button>
+            </div>
+          </div>
+          <details class="boundary-more"><summary>下载范围说明</summary><p class="folder-note">下载结果只保存在本机；关键词、话题、超话、热搜和多目标项目仍由微博下载 Skill 处理。</p></details>
+        </section>
+
+        <section id="batchSection" class="card feature-card" hidden>
+          <div class="section-heading">
+            <div>
+              <div class="section-label">批量下载</div>
+              <strong id="foundCount">当前找到 0 条作品</strong>
+            </div>
+            <span id="selectedCount" class="count-small">已选择 0 条</span>
+          </div>
+
+          <div class="selection-tools">
+            <div class="recent-selector">
+              <span id="rangeModeLabel">置顶＋最近</span>
+              <input id="recentN" type="number" min="1" max="100" value="5" aria-label="最近作品数量">
+              <span>条</span>
+            </div>
+            <button id="selectPinnedRecent" class="chip-button" type="button">按此范围选择</button>
+            <button id="selectAll" class="chip-button" type="button">全选当前作品</button>
+            <button id="loadMoreWorks" class="chip-button" type="button">加载更多</button>
+            <button id="clearSelection" class="chip-button ghost" type="button">清空选择</button>
+          </div>
+
+          <div id="workList" class="work-list"><p class="empty-state">等待页面加载作品</p></div>
+
+          <div class="subsection-title">选择下载内容</div>
+          <div class="option-grid">
+            <label><input id="optionPrimary" type="checkbox" checked><span><strong>视频／图文</strong><small>视频画质可在下方选择；图文保留页面图片</small></span></label>
+            <label><input id="optionCover" type="checkbox"><span><strong>封面图片</strong><small>作品封面</small></span></label>
+            <label><input id="optionAudio" type="checkbox"><span><strong>作品音频</strong><small>人声、背景音乐与音效</small></span></label>
+            <label><input id="optionCaption" type="checkbox"><span><strong>发布文案</strong><small>标题、正文与话题</small></span></label>
+          </div>
+
+          <div class="quality-selector" role="radiogroup" aria-label="批量视频画质">
+            <span class="quality-label">批量视频画质 <small>仅作用于视频</small></span>
+            <div class="quality-options">
+              <label>
+                <input id="batchQualityStandard" type="radio" name="batchVideoQuality" value="720" checked>
+                <span><strong>标准 720p</strong><small>默认优先，下载更快、文件更小</small></span>
+              </label>
+              <label>
+                <input id="batchQualityHd" type="radio" name="batchVideoQuality" value="1080">
+                <span><strong>高清 1080p</strong><small>优先高清，文件通常更大</small></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="download-confirmation">
+            <strong>下载确认</strong>
+            <p id="batchPlanSummary" class="plan-summary">请选择作品与下载内容。</p>
+            <p class="folder-note">所选内容会按作品分文件夹整理，并合并为一个 ZIP 文件。</p>
+          </div>
+
+          <div class="batch-action-dock">
+            <div class="action-grid equal">
+              <button id="batchDownload" class="primary-button" type="button">创建ZIP</button>
+              <button id="batchExport" class="secondary-button" type="button">导出作品数据</button>
+            </div>
+          </div>
+        </section>
+
+        <section id="downloadStatus" class="status-message" role="status" aria-live="polite" aria-atomic="true" hidden>
+          <div class="status-message-body">
+            <span id="downloadStatusText"></span>
+            <button id="showDownloads" class="status-action" type="button" hidden>打开下载文件夹</button>
+          </div>
+          <button id="statusDismiss" class="status-dismiss" type="button" aria-label="关闭提示" title="关闭提示">×</button>
+        </section>
+
+        <section id="commentSection" class="card comments-card" data-status="idle" aria-live="polite" aria-atomic="false" hidden>
+          <div class="section-heading comments-heading">
+            <div>
+              <div class="section-label">评论下载</div>
+              <strong id="commentStateTitle">下载当前作品评论</strong>
+            </div>
+            <div class="comment-heading-actions">
+              <span id="commentCount" class="count-small">0 条</span>
+              <button id="commentDismiss" class="task-dismiss" type="button" aria-label="关闭已完成的下载记录" title="关闭已完成的下载记录" hidden>×</button>
+            </div>
+          </div>
+
+          <p id="commentStateHint" class="comment-hint">获取当前页面可访问的一级评论。</p>
+          <div id="xhsCommentOptions" class="comment-options" hidden>
+            <label for="xhsCommentLimit" hidden>读取范围</label>
+            <select id="xhsCommentLimit" hidden>
+              <option value="0">当前页面已加载</option>
+            </select>
+            <span>请手动展开并加载评论后读取；不会自动滚动或翻页，一级评论独立导出。</span>
+          </div>
+          <div class="progress-track" aria-hidden="true"><div id="progressBar" class="progress-bar"></div></div>
+          <p id="progressDetail" class="saved-progress">开始后会自动保存进度。</p>
+
+          <div class="comment-actions">
+            <button id="startButton" class="primary-button" type="button">开始下载</button>
+            <button id="stopButton" class="secondary-button comment-pause-active" type="button" disabled>暂停</button>
+            <button id="exportButton" class="outline-button" type="button" disabled>导出当前评论</button>
+          </div>
+
+          <details id="collectionDetails" class="collection-details">
+            <summary>下载详情</summary>
+            <dl class="status-grid">
+              <div><dt>任务状态</dt><dd id="taskStatus">尚未开始</dd></div>
+              <div><dt>完成情况</dt><dd id="completeness">—</dd></div>
+              <div><dt id="sourceIdLabel">作品编号</dt><dd id="workId">—</dd></div>
+              <div><dt id="responseLabel">已读取分页</dt><dd id="responseCount">0</dd></div>
+              <div><dt id="domLabel">页面补充记录</dt><dd id="domCount">0</dd></div>
+            </dl>
+          </details>
+          <button id="clearButton" class="text-button danger" type="button" disabled>删除本次下载记录</button>
+        </section>
+      </div>
+
+      <details class="help-hub">
+        <summary>帮助、BrandBAI Skills 与联系</summary>
+        <div class="help-hub-body">
+      <section class="card downstream-card" aria-label="后续使用说明">
+        <div class="section-label">下载之后</div>
+        <strong>采集结果可继续交给 BrandBAI Skills 使用</strong>
+        <p>ZIP 与 Excel 可作为账号研究、内容拆解或评论洞察的原始资料；本插件只负责下载与整理，不自动生成分析结论，也不上传数据。</p>
+      </section>
+
+      <section class="contact-card" aria-labelledby="contactTitle">
+        <div class="contact-heading">
+          <div>
+            <div class="section-label">联系 BrandBAI</div>
+            <strong id="contactTitle">使用反馈与合作交流</strong>
+          </div>
+          <span class="contact-badge">点击复制</span>
+        </div>
+        <p class="contact-intro">关注公众号「布兰德老白BrandBai」，获取使用指南、版本更新与内容电商实战方法。</p>
+        <div class="contact-actions">
+          <button id="copyOfficialAccount" class="contact-copy" type="button" aria-describedby="contactStatus">
+            <span>公众号</span>
+            <strong>布兰德老白BrandBai</strong>
+            <small>点击复制</small>
+          </button>
+          <button id="copySupportEmail" class="contact-copy" type="button" aria-describedby="contactStatus">
+            <span>邮箱</span>
+            <strong>brandlaobai@163.com</strong>
+            <small>点击复制</small>
+          </button>
+        </div>
+        <p id="contactStatus" class="contact-status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+        <details class="about-details">
+          <summary>关于电商采集大师</summary>
+          <p>电商采集大师由布兰德老白 BrandBAI 出品，原名“BrandBAI 采集大师”。用于将当前账号可访问的公开商品资料、内容素材与评论整理到本机，当前支持抖音、TikTok、小红书、天猫（含天猫国际）/淘宝及微博页面。</p>
+        </details>
+      </section>
+        </div>
+      </details>
+
+      <footer class="product-footer">
+        <span>仅下载当前账号可访问的公开内容</span>
+        <span aria-hidden="true">·</span>
+        <span>数据保存在本机</span>
+        <span aria-hidden="true">·</span>
+        <a href="https://brandbai7.github.io/brandbai-skills/douyin-extension/privacy.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
+        <span aria-hidden="true">·</span>
+        <button id="manageConsent" class="footer-link" type="button">数据与授权</button>
+        <span aria-hidden="true">·</span>
+        <span id="versionBadge" class="footer-version" aria-label="免费版">v0.11.164</span>
+      </footer>
+    </main>
+
+    <script src="lib/runtime-policy.js"></script>
+    <script src="lib/batch-outcome.js"></script>
+    <script src="lib/recognition-state.js"></script>
+    <script src="lib/commerce-model.js"></script>
+    <script src="lib/work-model.js"></script>
+    <script src="lib/douyin-page-model.js"></script>
+    <script src="lib/xiaohongshu-model.js"></script>
+    <script src="lib/weibo-model.js"></script>
+    <script src="lib/tmall-model.js"></script>
+    <script src="sidepanel.js"></script>
+  </body>
+</html>

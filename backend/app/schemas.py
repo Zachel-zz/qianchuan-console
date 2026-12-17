@@ -355,14 +355,14 @@ class SessionStartRules(BaseModel):
 class SessionLowRoiStopRules(BaseModel):
     """停投规则 SESSION_LOW_ROI：本场净 ROI 低于目标 × 系数时处理调控任务。
 
-    判定节奏固定「每满 1 小时判一次」，不做成可配；可在满 1h/2h/3h... 各判一次。
+    判定节奏固定「超过起判时长判第一次，之后每 30 分钟判一次」，不做成可配。
     命中后按任务是否已产生成交分流：无 ROI → 结束（DISABLE），有 ROI → 暂停（PAUSE）。
     """
 
     enabled: bool = True
-    # 命中阈值系数：本场 1h 净 ROI ≤ 目标 ROI × 0.65
+    # 命中阈值系数：本场净 ROI ≤ 目标 ROI × 0.65
     roiRatio: float = Field(default=0.65, gt=0, le=1.5)
-    # 本场直播时长达到该小时数后才开始判定（满 1 小时判第一次）
+    # 本场直播时长达到该小时数后才开始第一次判定，此后每 30 分钟判一次
     minSessionHours: float = Field(default=1, gt=0, le=24)
 
 

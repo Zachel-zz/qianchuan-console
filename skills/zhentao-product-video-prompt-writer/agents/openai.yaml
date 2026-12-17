@@ -1,0 +1,4 @@
+interface:
+  display_name: "商品视频提示词导演"
+  short_description: "从商品图、产品卖点或粗稿出发，写带货视频提示词，约束镜头动作和商品一致性。"
+  default_prompt: "使用 $zhentao-product-video-prompt-writer，给单手开盖的随行杯写一条 8 秒商品视频提示词，保留商标。"

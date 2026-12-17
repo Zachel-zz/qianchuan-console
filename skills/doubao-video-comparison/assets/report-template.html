@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<!--
+  多视频对比复盘 · 爆款模板报告模板（统一版式 v1，禁止修改 <style>）
+  适用 S6 三种玩法（自备素材/大盘自采/双轨对照），行动指引在前、数据论证在后。
+  使用说明（跨平台通用，详见 references/report-style-guide.md）：
+  1. 复制本文件后只替换 {{占位}} 与注释指定内容，禁止改 CSS / class / 配色；
+  2. 数据总览表好组行加 class="good"、差组行加 class="bad"，不得自行换色；
+  3. 5 格分镜图用 .board；真实图未生成时保留 .ph 占位色块并注明"AI 示意画面，非真实素材"，禁止留白；
+  4. 模式二/三才启用「品类洞察区」、模式三才启用「差距解剖区」，其他模式整块删除（只删区块，不动样式）；
+  5. 每个差异点必须带数据对比与 .learn 学习建议；结论只认 ≥30% 占比差或 ≥50% 数值差的普遍差异。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{品类/产品}} · 多视频对比复盘报告</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  :root{
+    --bg:#faf8f5;--ink:#2b2b2b;--ink2:#4a453f;--muted:#8a8178;--line:#ece7e0;--line2:#e5dfd6;
+    --brown:#3d332b;--brown2:#6b5b4d;--brown3:#8a7a68;
+    --accent:#c25e3c;--accent-soft:#fde8e8;--accent-ink:#b03535;
+    --blue:#2f6bd6;--blue-soft:#e8f0fe;--blue-ink:#1f4a8a;
+    --green:#1f7a4d;--green-soft:#e3f2e8;--amber:#9a6a00;--amber-soft:#fdf0dc;
+    --gray:#9a9a9a;--gray-soft:#ececec;
+    --info:#f4f0ea;--bluebox:#eef4ff;--bluebox-line:#d4e0f5;
+    --radius:14px;--shadow:0 2px 8px rgba(90,70,50,.05);
+  }
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding:32px 16px 48px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .hero{background:linear-gradient(135deg,var(--brown) 0%,var(--brown2) 55%,var(--brown3) 100%);color:#fff;border-radius:16px;padding:28px 30px;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;right:-60px;top:-60px;width:260px;height:260px;border-radius:50%;background:rgba(255,255,255,.06);}
+  .hero .brand{font-size:13px;letter-spacing:2px;opacity:.85;font-weight:600;}
+  .hero h1{font-size:26px;margin:6px 0 2px;font-weight:700;}
+  .hero .model{font-size:15px;opacity:.9;}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;}
+  .chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:4px 12px;font-size:12.5px;}
+  .chip b{font-weight:700;}
+  .sec-title{font-size:18px;font-weight:700;margin:30px 0 10px;color:var(--brown);}
+  .sec-sub{font-size:13px;color:var(--muted);margin-bottom:12px;}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px;}
+  .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);}
+  .card h3{font-size:15px;font-weight:700;color:var(--brown);margin-bottom:8px;}
+  .rule{border-left:4px solid var(--accent);}
+  .field{font-size:13px;color:var(--ink2);margin:6px 0;line-height:1.65;}
+  .field b{color:var(--brown);}
+  .case{font-size:12.5px;border-radius:8px;padding:8px 10px;margin-top:6px;}
+  .case.good{background:var(--green-soft);color:#1c5c3d;}
+  .case.bad{background:var(--accent-soft);color:#8a3a3a;}
+  .learn{background:var(--bluebox);border:1px solid var(--bluebox-line);border-left:4px solid var(--blue);border-radius:10px;padding:10px 14px;font-size:12.5px;color:#33475f;margin-top:12px;}
+  .learn b{color:var(--blue-ink);}
+  .skeleton{background:#2f2a25;color:#f2ece4;border-radius:12px;padding:16px 18px;font-size:13px;line-height:1.9;overflow-x:auto;white-space:pre;font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;}
+  .panel{background:#fff;border-radius:var(--radius);padding:18px;border:1px solid var(--line);}
+  .panel h3{font-size:14.5px;font-weight:700;margin-bottom:8px;}
+  .checklist{list-style:none;padding-left:0;margin-top:8px;}
+  .checklist li{font-size:13px;color:var(--ink2);padding:5px 0 5px 26px;position:relative;}
+  .checklist li::before{content:"\2610";position:absolute;left:0;top:5px;color:var(--brown2);font-size:15px;}
+  .checklist.do li::before{content:"\2611";color:var(--green);}
+  .checklist.avoid li::before{content:"\2716";color:var(--accent-ink);}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px;}
+  .tbl-wrap{overflow-x:auto;border-radius:12px;box-shadow:var(--shadow);}
+  .tbl{width:100%;border-collapse:collapse;background:#fff;font-size:12.5px;min-width:720px;}
+  .tbl th{background:var(--brown);color:#fff;text-align:left;padding:10px 12px;font-weight:700;white-space:nowrap;}
+  .tbl td{padding:9px 12px;border-top:1px solid var(--line);color:var(--ink2);vertical-align:top;}
+  .tbl tr.good td{background:#f3f9f5;}
+  .tbl tr.bad td{background:#fdf4f4;}
+  .tag-good,.tag-bad{font-size:11.5px;font-weight:800;border-radius:6px;padding:2px 9px;color:#fff;}
+  .tag-good{background:var(--green);} .tag-bad{background:var(--accent-ink);}
+  .board{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:10px;}
+  .board-cell{background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:var(--shadow);}
+  .board-cell .ph{aspect-ratio:3/2;background:linear-gradient(135deg,#efe8dd,#e2d6c6);display:flex;align-items:center;justify-content:center;color:var(--brown3);font-size:12px;text-align:center;padding:6px;}
+  .board-cell img{width:100%;aspect-ratio:3/2;object-fit:cover;display:block;}
+  .board-cell .meta{padding:8px 10px;font-size:11.5px;color:var(--ink2);}
+  .board-cell .meta b{display:block;color:var(--brown);font-size:12px;margin-bottom:2px;}
+  .board-note{font-size:11.5px;color:var(--muted);margin-top:6px;}
+  .callout{margin-top:12px;background:#fff8e6;border:1px solid #f0dfa8;border-left:4px solid #d9a62e;border-radius:10px;padding:12px 16px;font-size:13.5px;color:#6b5316;}
+  .callout b{color:#8a6a17;}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin:10px 0;}
+  .stat{background:var(--info);border-radius:12px;padding:14px 16px;}
+  .stat .num{font-size:22px;font-weight:800;color:var(--accent);line-height:1.2;}
+  .stat .lb{font-size:12px;color:var(--muted);}
+  .duo{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+  .duo img{width:100%;border-radius:10px;display:block;object-fit:cover;max-height:260px;}
+  .loop{background:var(--bluebox);border:1px solid var(--bluebox-line);border-radius:12px;padding:14px 16px;font-size:13px;color:#33475f;}
+  .loop ol{padding-left:20px;} .loop li{margin:5px 0;}
+  .foot{font-size:12px;color:#a29a90;margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);line-height:1.7;}
+  @media (max-width:640px){.two,.duo{grid-template-columns:1fr;}.board{grid-template-columns:repeat(2,1fr);}.hero{padding:22px 18px;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- Hero：样本摘要与本次玩法 -->
+  <div class="hero">
+    <div class="brand">{{品类/产品}} · 多视频对比复盘</div>
+    <h1>{{报告主标题：如"马桶清洁剂爆款结构复盘"}}</h1>
+    <div class="model">好组 {{X}} 条 × 差组 {{Y}} 条 · 玩法 {{一/二/三}} · {{数据时间窗}}</div>
+    <div class="chips">
+      <span class="chip">好差判据 <b>{{按什么指标分组}}</b></span>
+      <span class="chip">数据来源 <b>{{自备抽帧/蝉妈妈/罗盘}}</b></span>
+      <span class="chip">样本周期 <b>{{起止日期}}</b></span>
+    </div>
+  </div>
+
+  <!-- ============ 行动指引区（报告前半，读者第一眼看到） ============ -->
+
+  <!-- A. 爆款规律：3-5 条，复制整张 .card.rule，每条配正反例 -->
+  <div class="sec-title">一、爆款规律（直接照做的 {{3-5}} 条铁律）</div>
+  <div class="grid">
+    <div class="card rule">
+      <h3>规律 1 · {{动词开头的指令句，如"前 2 秒必须出现产品 + 具体数字"}}</h3>
+      <div class="field"><b>为什么：</b>{{数据支撑的因果解释}}</div>
+      <div class="case good">✅ 正例：{{好组视频标题/做法 + 关键数据}}</div>
+      <div class="case bad">❌ 反例：{{差组对照做法}}</div>
+    </div>
+    <!-- 规律 2-5 复制本块 -->
+  </div>
+
+  <!-- B. 可复制内容模板 -->
+  <div class="sec-title">二、可复制内容模板</div>
+  <div class="card">
+    <h3>黄金结构骨架（固定信息顺序）</h3>
+    <div class="skeleton">{{0-2 秒：必做动作（钩子类型 + 产品/数字出镜要求）
+2-6 秒：必做动作
+6-15 秒：必做动作（信任素材放置点）
+15-XX 秒：必做动作（效果/证据展示）
+结尾 ≤2 秒：CTA（落版时长硬约束）}}</div>
+
+    <div class="two" style="margin-top:14px;">
+      <div>
+        <h3>必做项 Checklist</h3>
+        <ul class="checklist do">
+          <li>{{前2秒出现产品？}}</li>
+          <li>{{前3秒出现具体数字？}}</li>
+          <!-- 按复盘结论增删 -->
+        </ul>
+      </div>
+      <div>
+        <h3>避坑项 Checklist</h3>
+        <ul class="checklist avoid">
+          <li>{{不要让品牌只在片尾出现}}</li>
+          <li>{{落版不要超过 2 秒}}</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:12px;"><b>可替换空间：</b>固定的是 {{信息出现顺序、钩子结构}}；可变的是 {{画风、场景、人物、具体产品}}。</div>
+
+    <h3 style="margin-top:14px;">分镜头脚本（逐段写清画面/口播/目的）</h3>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>时间段</th><th>画面</th><th>口播</th><th>目的</th></tr></thead>
+        <tbody>
+          <tr class="good"><td>{{0-2 秒}}</td><td>{{镜头脚本}}</td><td>{{口播脚本}}</td><td>{{结构目的}}</td></tr>
+          <!-- 复制 tr，好组规律行用 class="good" -->
+        </tbody>
+      </table>
+    </div>
+
+    <h3 style="margin-top:14px;">黄金结构 5 格分镜图</h3>
+    <div class="board">
+      <!-- 复制 .board-cell 共 5 格；有生成图时把 .ph 换成 <img src="./xxx.jpg">；第 5 格可用真实素材结尾帧 -->
+      <div class="board-cell"><div class="ph">{{镜头1 画面示意}}</div><div class="meta"><b>{{0-2 秒}}</b>{{钩子}}</div></div>
+      <div class="board-cell"><div class="ph">{{镜头2}}</div><div class="meta"><b>{{2-6 秒}}</b>{{}}</div></div>
+      <div class="board-cell"><div class="ph">{{镜头3}}</div><div class="meta"><b>{{6-15 秒}}</b>{{}}</div></div>
+      <div class="board-cell"><div class="ph">{{镜头4}}</div><div class="meta"><b>{{15-XX 秒}}</b>{{}}</div></div>
+      <div class="board-cell"><div class="ph">{{镜头5 落版}}</div><div class="meta"><b>{{结尾}}</b>{{CTA}}</div></div>
+    </div>
+    <div class="board-note">AI 示意画面，非真实素材；无法生图时保留上方五色块时间轴，禁止留白。</div>
+
+    <h3 style="margin-top:14px;">AI 视频生成提示词（可直接复制）</h3>
+    <div class="skeleton">{{按黄金结构写好的完整视频生成提示词，含画面、镜头、口播钩子、负面约束}}</div>
+  </div>
+
+  <!-- C. 发布前检查清单 -->
+  <div class="sec-title">三、发布前检查清单（7-10 条）</div>
+  <div class="panel">
+    <ul class="checklist">
+      <li>{{发视频前对照打勾的检查项 1}}</li>
+      <li>{{检查项 2}}</li>
+    </ul>
+  </div>
+
+  <!-- D. 持续迭代闭环 -->
+  <div class="sec-title">四、持续迭代闭环（让模板越用越强）</div>
+  <div class="loop">
+    <ol>
+      <li><b>上新即回填：</b>每条新素材按同一标签口径回填数据表。</li>
+      <li><b>每月一轮复盘：</b>重跑好组 Top vs 差组倒序对比，检验规律是否成立。</li>
+      <li><b>规律回写模板：</b>仍成立的固化进必做项，失效的移入避坑项。</li>
+      <li><b>固定与可变：</b>信息顺序固定，画风/场景/产品可无限替换。</li>
+    </ol>
+  </div>
+
+  <!-- 【模式二/三启用】品类洞察区：默认整块删除；启用时用 .card + .tbl 填充赛道格局/TOP 商品/机会点
+  <div class="sec-title">五、品类洞察（赛道格局）</div>
+  复制 .card / .tbl 组件，禁止新造样式。
+  -->
+
+  <!-- 【模式三启用】差距解剖区：默认整块删除；启用时用 .tbl 逐维差距表 + checklist 优化动作清单
+  <div class="sec-title">六、我 vs 行业标杆 · 差距解剖与优化动作</div>
+  表格好/差行 class 规则不变；优化动作用 .checklist.do。
+  -->
+
+  <!-- ============ 数据论证区（报告后半，支撑上面的结论） ============ -->
+
+  <!-- E. 一句话核心结论 -->
+  <div class="sec-title">七、数据论证</div>
+  <div class="callout"><b>一句话核心结论：</b>{{本次复盘最有价值的发现}}</div>
+
+  <!-- F. 数据总览表：好组 tr.good / 差组 tr.bad -->
+  <div class="sec-sub" style="margin-top:16px;">数据总览（好组绿行 / 差组红行；区间值需标注）</div>
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead><tr><th>分组</th><th>视频</th><th>时长</th><th>钩子类型</th><th>产品出现</th><th>数字出现</th><th>信任素材</th><th>CTA 类型</th><th>落版时长</th></tr></thead>
+      <tbody>
+        <tr class="good"><td><span class="tag-good">好</span></td><td>{{视频1}}</td><td>{{12s}}</td><td>{{强利益}}</td><td>{{0.5s}}</td><td>{{2.1s}}</td><td>{{效果验证}}</td><td>{{进直播间}}</td><td>{{0.8s}}</td></tr>
+        <tr class="bad"><td><span class="tag-bad">差</span></td><td>{{视频A}}</td><td>{{}}</td><td>{{}}</td><td>{{}}</td><td>{{}}</td><td>{{}}</td><td>{{}}</td><td>{{}}</td></tr>
+        <!-- 每条视频一行，class 只允许 good / bad / 不填 -->
+      </tbody>
+    </table>
+  </div>
+
+  <!-- G. 关键差异 Top 3-5：复制整张 .card -->
+  <div class="sec-title" style="font-size:16px;">关键差异点 Top {{3-5}}</div>
+  <div class="grid">
+    <div class="card">
+      <h3>{{差异点名称，如"产品平均出现时间"}}</h3>
+      <div class="stats">
+        <div class="stat"><div class="num">{{1.2s}}</div><div class="lb">好组均值</div></div>
+        <div class="stat"><div class="num">{{5.8s}}</div><div class="lb">差组均值</div></div>
+        <div class="stat"><div class="num">{{差4.6秒}}</div><div class="lb">差距幅度</div></div>
+      </div>
+      <div class="field"><b>为什么影响数据：</b>{{业务解释}}</div>
+      <div class="case good">✅ 好例：{{}}</div>
+      <div class="case bad">❌ 差例：{{}}</div>
+      <div class="learn"><b>学习建议：</b>{{下一条怎么学，动词开头、可执行}}</div>
+    </div>
+  </div>
+
+  <!-- H. 同类型对照（控制变量，配帧图） -->
+  <div class="sec-title" style="font-size:16px;">同类型对照（排除画风干扰）</div>
+  <div class="duo">
+    <div class="card"><h3>好组代表帧</h3><img src="./{{好例帧图}}" alt="好例帧"><div class="field">{{同类型条件说明 + 结构动作}}</div></div>
+    <div class="card"><h3>差组代表帧</h3><img src="./{{差例帧图}}" alt="差例帧"><div class="field">{{对照说明}}</div></div>
+  </div>
+
+  <!-- I. 成交/千川补充分析（数据里有才保留，否则整块删除） -->
+  <div class="sec-title" style="font-size:16px;">成交 / 千川补充分析</div>
+  <div class="panel">
+    <div class="field">{{支付/转化/千川素材数据与结构关联结论；无数据则删除本区块}}</div>
+  </div>
+
+  <div class="foot">
+    数据口径：{{蝉妈妈 query 口径/时间窗/权限 period，或自家素材抽帧口径；区间值规范、样本剔除说明、统计方法（如 Pearson r）}}。<br>
+    本页由 doubao-video-comparison Skill 生成 · 模板先行：行动指引在前、数据论证在后 · 每轮回填→重跑→回写，模板持续迭代。
+  </div>
+</div>
+</body>
+</html>

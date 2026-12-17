@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "source_video": "evals/files/sample-live.mp4",
+  "session_id": "synthetic-smoke-test",
+  "sku": "教学模拟 SKU",
+  "target_platform": "教学模拟",
+  "clips": [
+    {
+      "id": "clip-approved",
+      "title": "已确认套切",
+      "mode": "套切",
+      "segments": [
+        {
+          "start": 0.5,
+          "end": 3.2
+        }
+      ],
+      "original_quote": "今天展示测试商品的客观外观。",
+      "content_tags": [
+        "教学模拟"
+      ],
+      "fabe": {
+        "feature": "教学模拟",
+        "advantage": "原直播未提供",
+        "benefit": "原直播未提供",
+        "evidence": "教学模拟"
+      },
+      "selection_reason": "验证套切渲染",
+      "risk_flags": [],
+      "approval_status": "approved"
+    },
+    {
+      "id": "clip-pending-combo",
+      "title": "未确认组合切",
+      "mode": "组合切",
+      "segments": [
+        {
+          "start": 3.3,
+          "end": 6.0
+        },
+        {
+          "start": 6.2,
+          "end": 9.2
+        }
+      ],
+      "original_quote": "这一段只用于验证套切时间戳。这里是第二个可组合的测试片段。",
+      "content_tags": [
+        "教学模拟"
+      ],
+      "fabe": {
+        "feature": "教学模拟",
+        "advantage": "原直播未提供",
+        "benefit": "原直播未提供",
+        "evidence": "教学模拟"
+      },
+      "selection_reason": "验证 pending 组合切不会被渲染",
+      "risk_flags": [
+        "组合语义待人工确认"
+      ],
+      "approval_status": "pending"
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "短视频诊断 S5"
+  short_description: "逐秒拆解一条带货视频的开头、卖点证据和节奏，给出补拍建议"
+  default_prompt: "使用 $doubao-video-diagnosis，拆解这条带货视频，点出前三秒最值得改的一处，给我一版能直接补拍的镜头。"

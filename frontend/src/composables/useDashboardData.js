@@ -1,14 +1,13 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { fetchAlerts, fetchOverview, fetchSystemMeta, fetchTrend, pollDashboard } from '@/api/modules/ops'
+import { fetchAlerts, fetchOverview, pollDashboard } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import { useAccountStore } from '@/stores/account'
 
 export function useDashboardData() {
   const accountStore = useAccountStore()
   const overview = ref({ summary: {}, accounts: [] })
-  const trend = ref({ buckets: [], points: [], accounts: [] })
   const alerts = ref([])
   const loading = ref(false)
   const errorMessage = ref('')
@@ -20,14 +19,11 @@ export function useDashboardData() {
 
   // 全域推广三视图：直播 / 商品 / 合计（合计 = 直播 + 商品，不落库）
   const view = ref('live')
-  const granularity = ref('day')
   // 统计周期：今天 / 昨天 / 最近3天 / 最近7天 / 最近15天 / 最近30天 / 上周 / 本月 / 上月 / 自定义
   // 具体起止日期由后端 resolve_period 统一换算（最近 N 天不含今天）
   const period = ref('today')
   // 自定义周期：['YYYY-MM-DD', 'YYYY-MM-DD']，没选全时先不请求，避免把空区间发到后端
   const customRange = ref([])
-  // 全域推广报表没有 time_granularity 参数，真实源只有日粒度
-  const supportsHourly = ref(true)
 
   const scopeParam = computed(() =>
     accountStore.isAll ? 'all' : accountStore.currentAccountId,
@@ -60,27 +56,17 @@ export function useDashboardData() {
     }
     const results = await Promise.allSettled([
       fetchOverview(params, config),
-      // 趋势是固定 7 天窗口，不跟随统计周期
-      fetchTrend(
-        {
-          advertiserIds: scopeParam.value,
-          promotionScope: view.value,
-          granularity: granularity.value,
-        },
-        config,
-      ),
       fetchAlerts(params, config),
     ])
 
     // 已经有更新的请求发出：本次结果整体丢弃
     if (seq !== requestSeq) return
 
-    const [overviewResult, trendResult, alertResult] = results
+    const [overviewResult, alertResult] = results
     if (overviewResult.status === 'fulfilled') {
       overview.value = overviewResult.value
       if (overviewResult.value.polling) polling.value = overviewResult.value.polling
     }
-    if (trendResult.status === 'fulfilled') trend.value = trendResult.value
     if (alertResult.status === 'fulfilled') alerts.value = alertResult.value.items || []
 
     const failures = results
@@ -91,31 +77,17 @@ export function useDashboardData() {
     if (failures.length) {
       // 接口失败时保留上一份可用数据，只提示一次真实原因
       errorMessage.value = describeApiError(failures[0])
-      ElMessage.warning(`刷新失败（${failures.length}/3 个请求），已保留上次数据：${errorMessage.value}`)
+      ElMessage.warning(`刷新失败（${failures.length}/2 个请求），已保留上次数据：${errorMessage.value}`)
     } else {
       errorMessage.value = ''
     }
     loading.value = false
   }
 
-  const loadMeta = async () => {
-    try {
-      const meta = await fetchSystemMeta({ silent: true })
-      supportsHourly.value = meta.supportsHourly !== false
-      if (!supportsHourly.value) granularity.value = 'day'
-    } catch (error) {
-      // 元信息拿不到时保持默认日粒度，不影响盯盘主流程
-      supportsHourly.value = false
-      granularity.value = 'day'
-    }
-  }
-
-  loadMeta()
   watch(
     [
       () => accountStore.currentAccountId,
       view,
-      granularity,
       period,
       customRange,
     ],
@@ -211,7 +183,6 @@ export function useDashboardData() {
 
   return {
     overview,
-    trend,
     alerts,
     loading,
     errorMessage,
@@ -222,8 +193,6 @@ export function useDashboardData() {
     manualRefresh,
     scopeParam,
     view,
-    granularity,
-    supportsHourly,
     period,
     customRange,
   }

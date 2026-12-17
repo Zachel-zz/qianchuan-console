@@ -230,7 +230,7 @@ def _automation_cycle() -> None:
             "errors": (stock.get("errors") or [])[:2],
             "targets": (stock.get("targets") or [])[:8],
         }
-        # 自动停投：每满 1 小时判一次，按整点节点幂等（同节点不重复执行动作）
+        # 自动停投：超过起判时长后每 30 分钟判一次，按判定节点幂等（同节点不重复执行动作）
         try:
             stop = auto_stop_service.cycle(db)
         except Exception as exc:
@@ -401,6 +401,34 @@ def _snapshot_loop(interval_seconds: int) -> None:
         _snapshot_cycle(force=True)
 
 
+def _session_bridge_loop(interval_seconds: int = 1800, lookback_hours: int = 48) -> None:
+    """定时重建「素材 → 直播场次」桥与场次小时表。
+
+    以前只有手动接口，12-01 之后没再跑过，素材库「直播时间段」因此一直是空的。
+    每轮只重建最近 lookback_hours 内的场次（先删后插，可重跑）；纯读本地快照，不打千川接口。
+    """
+    from datetime import timedelta
+
+    from app.services import m0_service
+
+    while True:
+        db = SessionLocal()
+        try:
+            since = utcnow() - timedelta(hours=lookback_hours)
+            stats = m0_service.rebuild_all(db, since=since)
+            _state["bridgeRows"] = (stats.get("bridge") or {}).get("bridgeRows")
+            _state["bridgeSessions"] = (stats.get("sessionHour") or {}).get("sessions")
+            _state["lastBridgeAt"] = datetime.now().isoformat(timespec="seconds")
+            _state["bridgeErrors"] = 0
+            logger.info("场次桥重建完成：%s", stats.get("bridge"))
+        except Exception as exc:  # 重建失败不影响快照/状态线程
+            _state["bridgeErrors"] = int(_state.get("bridgeErrors") or 0) + 1
+            logger.warning("场次桥重建失败：%s", exc)
+        finally:
+            db.close()
+        time.sleep(interval_seconds)
+
+
 def start() -> dict:
     """启动两条调度线程（幂等）。"""
     global _started
@@ -434,6 +462,12 @@ def start() -> dict:
         threading.Thread(
             target=_baseline_loop,
             name="live-pool-baseline",
+            daemon=True,
+        ).start()
+        # 场次桥线程：每 30 分钟用本地快照重建最近 48 小时的「素材 → 场次」归属
+        threading.Thread(
+            target=_session_bridge_loop,
+            name="live-session-bridge",
             daemon=True,
         ).start()
         _started = True
@@ -472,6 +506,12 @@ def snapshot() -> dict:
             lag = None
     return {
         "started": _started,
+        "sessionBridge": {
+            "lastBridgeAt": _state.get("lastBridgeAt"),
+            "bridgeRows": _state.get("bridgeRows"),
+            "sessions": _state.get("bridgeSessions"),
+            "errors": _state.get("bridgeErrors") or 0,
+        },
         "statusIntervalSeconds": settings.live_status_probe_seconds,
         "snapshotIntervalSeconds": settings.live_snapshot_seconds,
         "poolIntervalSeconds": material_pool_service.POOL_TTL_SECONDS,

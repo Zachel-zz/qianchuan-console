@@ -1,7 +1,7 @@
 """自动停投：与自动追投并列的另一套能力域，按「规则条目」组织而不是写死 if。
 
 当前启用第一条规则 SESSION_LOW_ROI（低 ROI 自动停投）：
-- 判定节奏：每满 1 小时判一次（满 1h/2h/3h... 各判一次），同一整点节点只执行一次；
+- 判定节奏：本场超过起判时长后立刻判第一次，之后每 30 分钟判一次，同一节点只执行一次；
 - 命中条件：本场净 ROI ≤ 直播目标 ROI × roiRatio（默认 0.65）；
 - 动作按任务是否已产生成交分流：
     无成交 → 结束（DISABLE，不可恢复）
@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 RULE_KEY = boost_config_service.STOP_SESSION_LOW_ROI
 # 平台一次最多改 10 个调控任务状态
 BATCH_SIZE = 10
+# 判定节奏固定 30 分钟一个节点（从「超过起判时长」那一刻起算）
+JUDGE_INTERVAL_MINUTES = 30
 # 动作 → 平台 opt_type：DISABLE=结束（不可恢复），PAUSE=暂停（可用 ENABLE 恢复）
 ACTION_OPT_TYPE = {"stop": "DISABLE", "pause": "PAUSE"}
 _STATE: dict = {"lastAt": None, "lastResult": None}
@@ -100,16 +102,19 @@ def runs(
 
 
 def _claim(
-    db: Session, advertiser_id: str, plan_id: str, session_start_at: str, hour_index: int
+    db: Session, advertiser_id: str, plan_id: str, session_start_at: str, node_index: int
 ) -> LiveAutoStopRun | None:
-    """抢占某个整点节点；唯一键冲突说明该节点已执行过。"""
+    """抢占某个判定节点；唯一键冲突说明该节点已执行过。
+
+    hour_index 列存的是节点序号（第 1 次=刚过起判时长，之后每 30 分钟 +1）。
+    """
     run = LiveAutoStopRun(
         advertiser_id=advertiser_id,
         scenario=RULE_KEY,
         rule=RULE_KEY,
         plan_id=plan_id,
         session_start_at=session_start_at,
-        hour_index=hour_index,
+        hour_index=node_index,
         status="running",
         real_execute=ab._real_execute(),
     )
@@ -126,7 +131,7 @@ def _claim(
                 LiveAutoStopRun.plan_id == plan_id,
                 LiveAutoStopRun.session_start_at == session_start_at,
                 LiveAutoStopRun.rule == RULE_KEY,
-                LiveAutoStopRun.hour_index == hour_index,
+                LiveAutoStopRun.hour_index == node_index,
             )
         ).first()
         if existing is not None:
@@ -141,7 +146,7 @@ def _finish(db: Session, run: LiveAutoStopRun, **fields) -> None:
 
 
 def _handled_task_ids(db: Session, advertiser_id: str, plan_id: str, session_start_at: str) -> set[str]:
-    """本场已处理过的任务（前几个整点节点停/暂停过的），后续节点不重复处理。"""
+    """本场已处理过的任务（前面几个判定节点停/暂停过的），后续节点不重复处理。"""
     rows = db.scalars(
         select(LiveAutoStopRun).where(
             LiveAutoStopRun.advertiser_id == advertiser_id,
@@ -281,18 +286,19 @@ def _run_target(
     if hours < min_hours:
         out.update(
             reasonCode="AUTO_STOP_UNDER_MIN_HOURS",
-            reason=f"本场已播 {hours:.2f} 小时，未到 {min_hours:g} 小时的判定节点",
+            reason=f"本场已播 {hours:.2f} 小时，未到起判时长 {min_hours:g} 小时",
         )
         summary["skipped"] += 1
         return out
-    hour_index = int(hours)
-    out["hourIndex"] = hour_index
+    # 过了起判时长立刻判第一次（节点 1），之后每满 30 分钟一个节点，节点序号做幂等键
+    node_index = int((minutes - min_hours * 60) // JUDGE_INTERVAL_MINUTES) + 1
+    out["hourIndex"] = node_index
 
-    run = _claim(db, advertiser_id, plan_id, session["startAt"], hour_index)
+    run = _claim(db, advertiser_id, plan_id, session["startAt"], node_index)
     if run is None:
         out.update(
             reasonCode="AUTO_STOP_NODE_DONE",
-            reason=f"本场第 {hour_index} 个整点节点已判定过，不重复执行",
+            reason=f"本场第 {node_index} 个判定节点（起判后每 {JUDGE_INTERVAL_MINUTES} 分钟一个）已判定过，不重复执行",
         )
         summary["skipped"] += 1
         return out

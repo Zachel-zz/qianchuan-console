@@ -1,0 +1,13 @@
+# 硅基新电商播客剪辑 · Edit e-commerce podcast interviews, highlights and pickup recordings
+
+> 播客剪辑 Skill、电商播客、商业访谈精剪、播客精华、音频剪辑。从电商访谈中提取精华开场，处理补录、配乐与剪口，保留原话上下文和修改依据。用于电商访谈的音频精剪、开场、章节与补录。直播带货录屏拆短片用直播切片。
+
+获授权的访谈录音、已有转录或带时间码的修改意见。实际剪辑需要本地音频工具。
+
+- [Skill](https://github.com/zhengzhentao86/silicon-ecommerce-podcast-edit/blob/main/SKILL.md)
+- [Install](https://github.com/zhengzhentao86/silicon-ecommerce-podcast-edit/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/silicon-ecommerce-podcast-edit/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/silicon-ecommerce-podcast-edit/blob/main/docs/FAQ.md)
+- [中文导航](https://zhengzhentao86.github.io/ai-ecommerce-skills/silicon-ecommerce-podcast-edit.html)
+
+MIT，详见仓库许可文件。

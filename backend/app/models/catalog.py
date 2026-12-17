@@ -176,6 +176,27 @@ class FactMaterialDaily(Base):
     roi: Mapped[float] = mapped_column(Float, default=0)
     pay_roi: Mapped[float] = mapped_column(Float, default=0)
     source_topic: Mapped[str] = mapped_column(String(48), default="")
+    # 千川素材播放/点击指标（2026-12-14 接入，来源 uni_promotion/data/get 素材主题）。
+    # 老数据没有这些字段，保持 NULL → 前端显示「—」，不能当 0。
+    # 比率类单位为百分数（29.38 = 29.38%）；avg_watch_sec 单位秒。
+    show_cnt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    click_cnt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ctr: Mapped[float | None] = mapped_column(Float, nullable=True)
+    play_cnt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    play_2s_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    play_3s_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    play_5s_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    play_10s_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    avg_watch_sec: Mapped[float | None] = mapped_column(Float, nullable=True)
+    play_finish_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    like_cnt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    comment_cnt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    follow_cnt: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # 千川官方素材标签（首发/优质/低效/搬运/低质，多个用「、」拼接）与视频类型（自选/智能优选）
+    material_advice: Mapped[str] = mapped_column(String(32), default="")
+    material_video_type: Mapped[str] = mapped_column(String(16), default="")
+    # 千川素材创建时间：替代「周内首次消耗」推断新素材的依据
+    material_create_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow, nullable=False
@@ -461,6 +482,40 @@ class ManualBackendOverall(Base):
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     overall_gmv: Mapped[float] = mapped_column(Float, nullable=False)
     note: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class DiagnosisVideoInsight(Base):
+    """素材原片拉片结论（多模态 LLM 产出，按诊断周缓存）。
+
+    一条素材在同一诊断周只拉一次片：同 (advertiser_id, material_id, week_start)
+    唯一；换周重拉（素材表现随时间变化，结论按周归档）。status：
+    - pending：已入队，拉片进行中；
+    - ok：insight_json 为结构化结论（卖点/人群/脚本结构/风险/可改点）；
+    - failed：error 记录失败原因（无原片 / 模型未配置 / 接口异常），不重试冒充成功。
+    """
+
+    __tablename__ = "diagnosis_video_insight"
+    __table_args__ = (
+        UniqueConstraint(
+            "advertiser_id", "material_id", "week_start", name="uq_diagnosis_video_insight"
+        ),
+        Index("ix_diagnosis_video_insight_week", "week_start"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    advertiser_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    material_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    week_start: Mapped[date] = mapped_column(Date, nullable=False)
+    material_name: Mapped[str] = mapped_column(String(255), default="")
+    section: Mapped[str] = mapped_column(String(8), default="")  # product|live
+    status: Mapped[str] = mapped_column(String(12), default="pending")
+    model: Mapped[str] = mapped_column(String(64), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    insight_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=utcnow, onupdate=utcnow, nullable=False

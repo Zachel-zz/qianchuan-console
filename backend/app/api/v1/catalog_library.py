@@ -13,16 +13,19 @@ from datetime import date
 import json
 from pathlib import Path
 import tempfile
+import threading
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
 from app.core.clock import utcnow
+from app.core.config import settings
 from app.core.permissions import Perm
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.models.catalog import BaselineDiffAlert, BaselineFreezeState
 from app.models.rbac import User
 from app.services import baseline_service
@@ -30,6 +33,12 @@ from app.services.catalog_library_service import (
     build_material_library,
     build_product_library,
     create_product_plan,
+)
+from app.services.diagnosis_service import build_weekly_diagnosis
+from app.services.diagnosis_report_service import render_report
+from app.services.llm_video_insight_service import (
+    analyze_week_materials,
+    list_week_insights,
 )
 from app.services.read_contract import catalog_as_of, read_meta
 
@@ -94,12 +103,16 @@ def material_library(
     keyword: str = "",
     sortBy: str = "cost",
     attached: str = "all",
+    ecpmFilter: str = "all",
     page: int = 1,
     pageSize: int = 20,
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
-    """素材库：以素材为主体，按所选时间范围聚合投放指标，并匹配直播间场次与商品计划投放数据。"""
+    """素材库：以素材为主体，按所选时间范围聚合投放指标，并匹配直播间场次与商品计划投放数据。
+
+    ecpmFilter=highClickLowCvr 时只返回「CTR 高于当期中位数、CVR 低于中位数」的素材。
+    """
     ids = _resolve(db, user, advertiserIds)
     try:
         payload = build_material_library(
@@ -109,14 +122,140 @@ def material_library(
             start_date=startDate,
             end_date=endDate,
             keyword=keyword.strip(),
-            sort_by=sortBy if sortBy in ("cost", "gmv", "settle", "roi") else "cost",
+            sort_by=sortBy if sortBy in ("cost", "gmv", "settle", "roi", "ecpm") else "cost",
             attached=attached if attached in ("all", "attached", "unattached") else "all",
+            ecpm_filter=ecpmFilter if ecpmFilter in ("all", "highClickLowCvr") else "all",
             page=page,
             page_size=pageSize,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return _with_freshness(db, ids, payload, "material")
+
+
+@router.get("/diagnosis")
+def material_diagnosis(
+    weekStart: str | None = None,
+    advertiserIds: str | None = None,
+    keyword: str = "",
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """素材诊断（自然周维度）：默认上一个完整自然周，环比上一周。
+
+    分析内容：两板块（推商品/推直播）诊断结论、投放数据环比、自然周内新素材
+    （本周首次产生消耗）投放数据与占比、内容类型占比（含新素材拆分）、
+    人群分析（来自原片拉片，未配置 LLM 时显式标注）。
+    weekStart 传任意一天即可，后端归整到所在周的周一；不传取上一个完整周。
+    """
+    ids = _resolve(db, user, advertiserIds)
+    week_day = date.fromisoformat(weekStart) if weekStart else None
+    try:
+        payload = build_weekly_diagnosis(
+            db,
+            ids,
+            week_start=week_day,
+            keyword=keyword.strip(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return payload
+
+
+class DiagnosisAnalyzePayload(BaseModel):
+    weekStart: str
+    section: str = "product"
+    limit: int = Field(default=10, ge=1, le=20)
+    pro: bool = False
+
+
+@router.post("/diagnosis/analyze-materials")
+def analyze_diagnosis_materials(
+    payload: DiagnosisAnalyzePayload,
+    advertiserIds: str | None = None,
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """后台批量拉片：对诊断周内该板块按消耗 TOP 的素材跑原片理解。
+
+    立即返回入队结果（单条 10~60 秒，进度查 GET /diagnosis/insights）。
+    """
+    ids = _resolve(db, user, advertiserIds)
+    try:
+        week_day = date.fromisoformat(payload.weekStart)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"weekStart 格式应为 YYYY-MM-DD：{exc}")
+    if payload.section not in ("product", "live"):
+        raise HTTPException(status_code=400, detail="section 只支持 product / live")
+
+    diagnosis = build_weekly_diagnosis(db, ids, week_start=week_day)
+    rows = (diagnosis.get("sections") or {}).get(payload.section, {}).get("materials") or []
+    if not rows:
+        return {"queued": 0, "note": "该板块本周无满足成本门槛的素材"}
+
+    # 后台线程同步执行；独立 DB 会话，避免与请求会话互相干扰
+    def _run() -> None:
+        session = SessionLocal()
+        try:
+            analyze_week_materials(
+                session,
+                "",
+                [
+                    {"advertiserId": row["advertiserId"], "materialId": row["materialId"], "name": row["name"]}
+                    for row in rows
+                ],
+                week_day,
+                section=payload.section,
+                limit=payload.limit,
+                pro=payload.pro,
+            )
+        finally:
+            session.close()
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"queued": min(len(rows), payload.limit), "total": len(rows)}
+
+
+@router.get("/diagnosis/insights")
+def diagnosis_insights(
+    weekStart: str,
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """查询某诊断周的原片拉片结论（含进行中/失败状态，前端轮询用）。"""
+    try:
+        week_day = date.fromisoformat(weekStart)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"weekStart 格式应为 YYYY-MM-DD：{exc}")
+    return {"items": list_week_insights(db, week_day)}
+
+
+@router.get("/diagnosis/report", response_class=HTMLResponse)
+def diagnosis_report(
+    kind: str = "week",
+    weekStart: str | None = None,
+    month: str | None = None,
+    advertiserIds: str | None = None,
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """周报 / 月报 HTML 导出：自包含单文件，浏览器另存即可归档。
+
+    kind=week 用 weekStart（YYYY-MM-DD，归整到所在周周一）；
+    kind=month 用 month（YYYY-MM）。月报环比上一自然月。
+    """
+    ids = _resolve(db, user, advertiserIds)
+    try:
+        html_text = render_report(
+            db,
+            ids,
+            kind=kind if kind in ("week", "month") else "week",
+            week_start=date.fromisoformat(weekStart) if weekStart else None,
+            month=month,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return HTMLResponse(content=html_text)
 
 
 @router.get("/products")
@@ -235,6 +374,39 @@ async def import_baseline(
         return baseline_service.import_workbook(
             db, tmp_path, advertiser_id=ids[0], original_name=file.filename, source=source
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        if tmp_path:
+            Path(tmp_path).unlink(missing_ok=True)
+
+
+@router.post("/doudian-import")
+async def import_doudian(
+    file: UploadFile = File(...),
+    advertiserId: str = Form(...),
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """导入抖店后台按周导出的 Excel（店铺×类目×载体 / 商品×载体 / 直播间×商品场次 / 挂车短视频 / 非挂车短视频）。
+
+    按表头自动识别是哪张表；同账户 + 同统计周期重复导入整段覆盖，幂等。
+    """
+    from app.services.doudian_import_service import import_doudian_workbook
+
+    ids = _resolve(db, user, advertiserId)
+    if len(ids) != 1:
+        raise HTTPException(status_code=400, detail="导入时请指定单个账户")
+    suffix = Path(file.filename or "doudian.xlsx").suffix or ".xlsx"
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="上传文件为空")
+    tmp_path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+            handle.write(content)
+            tmp_path = handle.name
+        return import_doudian_workbook(db, tmp_path, advertiser_id=ids[0])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

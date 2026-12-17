@@ -94,8 +94,8 @@
       <el-table-column label="计划" min-width="170">
         <template #default="{ row }"><span class="mono">{{ row.planId || '—' }}</span></template>
       </el-table-column>
-      <el-table-column label="整点" width="80">
-        <template #default="{ row }">满 {{ row.hourIndex }} 小时</template>
+      <el-table-column label="判定节点" width="90">
+        <template #default="{ row }">第 {{ row.hourIndex }} 次</template>
       </el-table-column>
       <el-table-column label="状态" width="95">
         <template #default="{ row }">

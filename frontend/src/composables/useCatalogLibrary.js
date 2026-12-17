@@ -19,6 +19,8 @@ export function useCatalogLibrary(fetcher, options = {}) {
   const onlyWithData = ref(false)
   // 素材库挂车筛选；商品库不使用该参数
   const attached = ref('attached')
+  // 素材库 eCPM 快捷筛选：all / highClickLowCvr（CTR 高于中位数、CVR 低于中位数）
+  const ecpmFilter = ref('all')
   // 商品库筛选：所属计划类型（self=商品自选 / full=全店托管 / all=全部）与有无消耗
   const planType = ref('all')
   const hasCost = ref('all')
@@ -67,6 +69,7 @@ export function useCatalogLibrary(fetcher, options = {}) {
     }
     if (onlyWithData.value) params.onlyWithData = true
     if (attached.value !== 'all') params.attached = attached.value
+    if (ecpmFilter.value !== 'all') params.ecpmFilter = ecpmFilter.value
     if (planType.value !== 'all') params.planType = planType.value
     if (hasCost.value !== 'all') params.hasCost = hasCost.value
     if (availableOnly.value) params.availableOnly = true
@@ -109,6 +112,7 @@ export function useCatalogLibrary(fetcher, options = {}) {
     sortBy.value = 'cost'
     onlyWithData.value = false
     attached.value = 'attached'
+    ecpmFilter.value = 'all'
     planType.value = 'all'
     hasCost.value = 'all'
     availableOnly.value = false
@@ -129,7 +133,7 @@ export function useCatalogLibrary(fetcher, options = {}) {
   }
 
   watch(
-    [() => accountStore.currentAccountId, period, customRange, sortBy, onlyWithData, attached, planType, hasCost, availableOnly, runGoodOnly],
+    [() => accountStore.currentAccountId, period, customRange, sortBy, onlyWithData, attached, ecpmFilter, planType, hasCost, availableOnly, runGoodOnly],
     () => {
       page.value = 1
       load()
@@ -149,6 +153,7 @@ export function useCatalogLibrary(fetcher, options = {}) {
     sortBy,
     onlyWithData,
     attached,
+    ecpmFilter,
     planType,
     hasCost,
     availableOnly,

@@ -1,0 +1,4 @@
+interface:
+  display_name: "品牌视频经营分析"
+  short_description: "把素材表现、原片证据与商品页承接放在一起，决定下一轮改创意还是改页面。"
+  default_prompt: "使用 $brand-video-analysis，广告点进来的人不少，商品页下单少，帮我排查素材和页面有没有脱节。"

@@ -14,6 +14,7 @@
 import copy
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -98,6 +99,7 @@ MATERIAL_TOPICS = {
     "live": "OVERALL_ROI_LIVE_MATERIAL_VIDEO",
     "product": "OVERALL_ROI_PRODUCT_MATERIAL",
 }
+# 成交/消耗类指标：两个 topic 同名
 MATERIAL_METRICS = [
     "stat_cost_for_overall_roi2",
     "total_order_settle_amount_for_roi2_1h",
@@ -108,6 +110,34 @@ MATERIAL_METRICS = [
     "total_refund_order_gmv_for_roi2_1h_all",
     "total_refund_order_count_for_roi2_1h",
 ]
+# 播放/互动指标：两个 topic 同名（字段名来自官方 config/get 接口，2026-12-14 实测）。
+# 比率类返回百分数（29.38 = 29.38%），平均观看时长单位秒。
+MATERIAL_PLAY_METRICS = [
+    "video_play_count_for_roi2_v2",
+    "video_play_finish_rate_for_roi2_v2",
+    "video_avg_watch_duration_for_roi2",
+    "video_play_duration_2s_rate_for_roi2",
+    "video_play_duration_3s_rate_for_roi2",
+    "video_play_duration_5s_rate_for_roi2",
+    "video_play_duration_10s_rate_for_roi2",
+    "video_like_count_for_roi2",
+    "video_comment_count_for_roi2_v2",
+    "video_follow_count_for_roi2",
+]
+# 展示/点击/点击率：两个 topic 字段名不同（直播侧 live_*_v2，商品侧 product_*）
+MATERIAL_CLICK_METRICS = {
+    "live": ["live_show_count_for_roi2_v2", "live_watch_count_for_roi2_v2", "live_cvr_rate_for_roi2_v2"],
+    "product": ["product_show_count_for_roi2", "product_click_count_for_roi2", "product_cvr_rate_for_roi2"],
+}
+# (展示次数, 点击次数, 点击率) 在各 topic 下的字段名
+MATERIAL_CLICK_FIELDS = {
+    "live": ("live_show_count_for_roi2_v2", "live_watch_count_for_roi2_v2", "live_cvr_rate_for_roi2_v2"),
+    "product": ("product_show_count_for_roi2", "product_click_count_for_roi2", "product_cvr_rate_for_roi2"),
+}
+# 素材维度：官方素材建议标签 / 自选或智能优选 / 素材创建时间（可替代「周内首次消耗」推断新素材）
+MATERIAL_EXTRA_DIMS = ["roi2_material_advice", "roi2_material_video_type", "material_create_time_v2"]
+MATERIAL_ADVICE_LABELS = {"4": "搬运素材", "5": "低效素材", "6": "首发素材", "8": "优质素材", "10": "低质素材"}
+MATERIAL_VIDEO_TYPE_LABELS = {"2": "自选投放视频", "3": "智能优选视频"}
 
 # SyncRun.source 用作同步范围标记，避免和指标同步的 source 混用
 RUN_SOURCES = {
@@ -348,39 +378,37 @@ def _pre_chengfang_days(
     ids = [str(item) for item in advertiser_ids]
     if not ids:
         return {}
-    quanyu_accounts = {
-        str(item)
-        for (item,) in db.execute(
-            select(FactProductBaseline.advertiser_id)
+    result: dict[date, set[str]] = {}
+    finish_limit = finish + timedelta(days=1)
+    for advertiser_id in dict.fromkeys(ids):
+        # 逐账户 min()，走既有 (advertiser_id, stat_date) 索引定位首行，
+        # 与原先 group_by 求 min 的结果完全等价，但不再整表分组扫描 20 万行基准。
+        earliest = db.scalar(
+            select(func.min(FactProductBaseline.stat_date)).where(
+                FactProductBaseline.advertiser_id == advertiser_id,
+                FactProductBaseline.source == "chengfang",
+                FactProductBaseline.source_level == "product",
+            )
+        )
+        if not earliest or earliest <= begin:
+            # 无基准行，或最早基准日不晚于查询起点：原先的逐日填充一天也不会命中
+            continue
+        # 仅当窗口内确有早于最早基准日的日期时，才需要「该账户是否有全域基准」这一条件；
+        # 存在性判断与原先的 DISTINCT 账户集合等价，且 LIMIT 1 走索引即停。
+        has_quanyu = db.scalar(
+            select(FactProductBaseline.id)
             .where(
-                FactProductBaseline.advertiser_id.in_(ids),
+                FactProductBaseline.advertiser_id == advertiser_id,
                 FactProductBaseline.source == "quanyu",
             )
-            .distinct()
-        ).all()
-    }
-    if not quanyu_accounts:
-        return {}
-    rows = db.execute(
-        select(
-            FactProductBaseline.advertiser_id,
-            func.min(FactProductBaseline.stat_date),
+            .limit(1)
         )
-        .where(
-            FactProductBaseline.advertiser_id.in_(sorted(quanyu_accounts)),
-            FactProductBaseline.source == "chengfang",
-            FactProductBaseline.source_level == "product",
-        )
-        .group_by(FactProductBaseline.advertiser_id)
-    ).all()
-    result: dict[date, set[str]] = {}
-    for advertiser_id, earliest in rows:
-        if not earliest:
+        if has_quanyu is None:
             continue
         day = begin
-        limit = min(earliest, finish + timedelta(days=1))
+        limit = min(earliest, finish_limit)
         while day < limit:
-            result.setdefault(day, set()).add(str(advertiser_id))
+            result.setdefault(day, set()).add(advertiser_id)
             day += timedelta(days=1)
     return result
 
@@ -1772,9 +1800,12 @@ def ensure_material_coverage(
 # --------------------------------------------------------------------------- #
 # 3. 素材日消耗拆分
 # --------------------------------------------------------------------------- #
-def _fetch_topic_rows(adv: str, token: str, stat_date: date, topic: str) -> tuple[list[dict], str]:
+def _fetch_topic_rows(
+    adv: str, token: str, stat_date: date, topic: str, plan_type: str = "product"
+) -> tuple[list[dict], str]:
     rows: list[dict] = []
     error = ""
+    page_retry = 0
     for page in range(1, MAX_PAGES + 1):
         body, err = _get(
             REPORT_PATH,
@@ -1782,9 +1813,13 @@ def _fetch_topic_rows(adv: str, token: str, stat_date: date, topic: str) -> tupl
                 "advertiser_id": adv,
                 "data_topic": topic,
                 "dimensions": json.dumps(
-                    ["stat_time_day", "material_id", "roi2_material_video_name"]
+                    ["stat_time_day", "material_id", "roi2_material_video_name"] + MATERIAL_EXTRA_DIMS
                 ),
-                "metrics": json.dumps(MATERIAL_METRICS),
+                "metrics": json.dumps(
+                    MATERIAL_METRICS
+                    + MATERIAL_PLAY_METRICS
+                    + MATERIAL_CLICK_METRICS.get(plan_type, MATERIAL_CLICK_METRICS["product"])
+                ),
                 "filters": json.dumps(
                     [{"field": "roi2_material_type_v3", "operator": 7, "values": ["3"]}]
                 ),
@@ -1801,7 +1836,18 @@ def _fetch_topic_rows(adv: str, token: str, stat_date: date, topic: str) -> tupl
         if body is None:
             error = err or "素材日报拉取失败"
             break
+        if body.get("code") != 0:
+            # 千川偶发 400153（同参数重试即过）。不当作「本页无数据」：否则会少行，
+            # 且整日重建时把没拉到的素材删掉。重试一次仍失败则标记 partial，只 upsert 不删。
+            msg = body.get("message") or f"code={body.get('code')}"
+            if page_retry == 0:
+                page_retry += 1
+                time.sleep(2)
+                continue
+            error = f"第{page}页 {msg}"
+            break
         data = body.get("data") or {}
+        page_retry = 0
         batch = data.get("rows") or []
         rows.extend(item for item in batch if isinstance(item, dict))
         total_page = int((data.get("page_info") or {}).get("total_page") or 1)
@@ -1810,7 +1856,90 @@ def _fetch_topic_rows(adv: str, token: str, stat_date: date, topic: str) -> tupl
     return rows, error
 
 
-def _accumulate_daily(rows: list[dict], stat_date: date) -> dict[str, dict]:
+# 播放/点击类字段的聚合方式：次数累加；比率按「播放次数」加权；点击率按 点击/展示 重算
+_PLAY_RATE_KEYS = (
+    ("play_2s_rate", "video_play_duration_2s_rate_for_roi2"),
+    ("play_3s_rate", "video_play_duration_3s_rate_for_roi2"),
+    ("play_5s_rate", "video_play_duration_5s_rate_for_roi2"),
+    ("play_10s_rate", "video_play_duration_10s_rate_for_roi2"),
+    ("play_finish_rate", "video_play_finish_rate_for_roi2_v2"),
+    ("avg_watch_sec", "video_avg_watch_duration_for_roi2"),
+)
+_PLAY_COUNT_KEYS = (
+    ("like_cnt", "video_like_count_for_roi2"),
+    ("comment_cnt", "video_comment_count_for_roi2_v2"),
+    ("follow_cnt", "video_follow_count_for_roi2"),
+)
+
+
+def _metric_num(metrics: dict, field: str) -> float:
+    """取指标原始数值：优先 Value（已是数字），退回 ValueStr 并剥掉千分位与 % 号。
+
+    不能用 _gv+_num：_gv 偏好 ValueStr（"29.38%"），_num 不剥 % 会把比率算成 0。
+    """
+    raw = metrics.get(field)
+    value = raw
+    if isinstance(raw, dict):
+        value = raw.get("Value")
+        if value is None:
+            value = raw.get("ValueStr")
+    try:
+        return float(str(value).replace(",", "").replace("%", ""))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _empty_play_bucket() -> dict:
+    return {
+        "show_cnt": 0.0,
+        "click_cnt": 0.0,
+        "play_cnt": 0.0,
+        "like_cnt": 0.0,
+        "comment_cnt": 0.0,
+        "follow_cnt": 0.0,
+        # 比率 × 播放次数 的累加，最后除以播放次数得加权均值
+        "play_2s_rate": 0.0,
+        "play_3s_rate": 0.0,
+        "play_5s_rate": 0.0,
+        "play_10s_rate": 0.0,
+        "play_finish_rate": 0.0,
+        "avg_watch_sec": 0.0,
+        "material_advice": "",
+        "material_video_type": "",
+        "material_create_time": "",
+    }
+
+
+def _accumulate_play(bucket: dict, metrics: dict, plan_type: str) -> None:
+    show_f, click_f, _ = MATERIAL_CLICK_FIELDS.get(plan_type, MATERIAL_CLICK_FIELDS["product"])
+    bucket["show_cnt"] += _metric_num(metrics, show_f)
+    bucket["click_cnt"] += _metric_num(metrics, click_f)
+    play_cnt = _metric_num(metrics, "video_play_count_for_roi2_v2")
+    bucket["play_cnt"] += play_cnt
+    for key, field in _PLAY_COUNT_KEYS:
+        bucket[key] += _metric_num(metrics, field)
+    for key, field in _PLAY_RATE_KEYS:
+        bucket[key] += _metric_num(metrics, field) * play_cnt
+
+
+def _finalize_play(bucket: dict) -> None:
+    """把加权累加收成最终值；没有播放数据的保持 None（展示「—」，不冒充 0）。"""
+    play_cnt = bucket.get("play_cnt") or 0.0
+    for key, _ in _PLAY_RATE_KEYS:
+        raw = bucket.get(key)
+        if raw is None or play_cnt <= 0:
+            bucket[key] = None
+        else:
+            bucket[key] = round(raw / play_cnt, 2)
+    for key in ("show_cnt", "click_cnt", "play_cnt", "like_cnt", "comment_cnt", "follow_cnt"):
+        if bucket.get(key) is None:
+            bucket[key] = None
+    show = bucket.get("show_cnt") or 0.0
+    click = bucket.get("click_cnt") or 0.0
+    bucket["ctr"] = round(click / show * 100, 2) if show > 0 else None
+
+
+def _accumulate_daily(rows: list[dict], stat_date: date, plan_type: str = "product") -> dict[str, dict]:
     """按 material_id 聚合；接口只返回有消耗素材，零消耗素材不会出现在这里。"""
     buckets: dict[str, dict] = {}
     for item in rows:
@@ -1835,11 +1964,22 @@ def _accumulate_daily(rows: list[dict], stat_date: date) -> dict[str, dict]:
                 "settle_order_count": 0.0,
                 "refund_amount": 0.0,
                 "refund_order_count": 0.0,
+                **_empty_play_bucket(),
             },
         )
         name = str(_gv(dims.get("roi2_material_video_name")) or "").strip()
         if name and not bucket["material_name"]:
             bucket["material_name"] = name[:255]
+        advice_raw = str(_gv(dims.get("roi2_material_advice")) or "").strip()
+        if advice_raw and advice_raw not in ("null", "-") and not bucket["material_advice"]:
+            codes = re.findall(r"\d+", advice_raw)
+            bucket["material_advice"] = "、".join(MATERIAL_ADVICE_LABELS.get(c, c) for c in codes)[:32]
+        vtype_raw = str(_gv(dims.get("roi2_material_video_type")) or "").strip()
+        if vtype_raw and not bucket["material_video_type"]:
+            bucket["material_video_type"] = MATERIAL_VIDEO_TYPE_LABELS.get(vtype_raw, vtype_raw)[:16]
+        created = str(_gv(dims.get("material_create_time_v2")) or "").strip()
+        if created and created not in ("null", "-") and not bucket["material_create_time"]:
+            bucket["material_create_time"] = created[:19]
         row_cost = _num(
             _first_value(
                 metrics, "stat_cost_for_overall_roi2", "stat_cost_for_roi2"
@@ -1860,6 +2000,9 @@ def _accumulate_daily(rows: list[dict], stat_date: date) -> dict[str, dict]:
         bucket["refund_order_count"] += _num(
             _gv(metrics.get("total_refund_order_count_for_roi2_1h"))
         )
+        _accumulate_play(bucket, metrics, plan_type)
+    for bucket in buckets.values():
+        _finalize_play(bucket)
     return buckets
 
 
@@ -1917,10 +2060,10 @@ def sync_material_daily(
         topic_materials = {"live": 0, "product": 0}
 
         for plan_type, topic in MATERIAL_TOPICS.items():
-            rows, error = _fetch_topic_rows(adv, token, stat_date, topic)
+            rows, error = _fetch_topic_rows(adv, token, stat_date, topic, plan_type)
             if error:
                 errors.append(f"{plan_type}: {error}")
-            buckets = _accumulate_daily(rows, stat_date)
+            buckets = _accumulate_daily(rows, stat_date, plan_type)
             topic_materials[plan_type] = len(buckets)
             for material_id, bucket in buckets.items():
                 # 推商品 topic 本身即「商品计划在投」的证据；只有商品计划里
@@ -1948,15 +2091,41 @@ def sync_material_daily(
                         "refund_amount": 0.0,
                         "refund_order_count": 0.0,
                         "source_topic": topic,
+                        # 播放/点击：先保留首行的加权累加原始值，合并后再 finalize
+                        "_play": None,
+                        "material_advice": "",
+                        "material_video_type": "",
+                        "material_create_time": "",
                     },
                 )
                 if bucket["material_name"] and not row["material_name"]:
                     row["material_name"] = bucket["material_name"]
+                for attr in ("material_advice", "material_video_type", "material_create_time"):
+                    if bucket[attr] and not row[attr]:
+                        row[attr] = bucket[attr]
                 for field in (
                     "cost", "gmv", "order_count", "settle_amount",
                     "settle_order_count", "refund_amount", "refund_order_count",
                 ):
                     row[field] += bucket[field]
+                # 播放/点击合并：同一素材可能同时出现在两个 topic（推商品被改判推直播），
+                # 次数直接相加；比率按各自播放次数还原成加权累加再相加。
+                play = row["_play"]
+                if play is None:
+                    play = row["_play"] = _empty_play_bucket()
+                for cnt_key in ("show_cnt", "click_cnt", "play_cnt", "like_cnt", "comment_cnt", "follow_cnt"):
+                    v = bucket.get(cnt_key)
+                    if v is not None:
+                        play[cnt_key] += v
+                b_play = bucket.get("play_cnt") or 0.0
+                for rate_key, _ in _PLAY_RATE_KEYS:
+                    v = bucket.get(rate_key)
+                    if v is not None:
+                        play[rate_key] += v * b_play
+
+        for row in daily.values():
+            if row["_play"] is not None:
+                _finalize_play(row["_play"])
 
         now = utcnow()
 
@@ -2006,6 +2175,30 @@ def sync_material_daily(
                     round(bucket["gmv"] / bucket["cost"], 4) if bucket["cost"] > 0 else 0.0
                 )
                 row.source_topic = bucket["source_topic"]
+                play = bucket.get("_play")
+                if play is not None:
+                    row.show_cnt = play["show_cnt"]
+                    row.click_cnt = play["click_cnt"]
+                    row.ctr = play["ctr"]
+                    row.play_cnt = play["play_cnt"]
+                    row.play_2s_rate = play["play_2s_rate"]
+                    row.play_3s_rate = play["play_3s_rate"]
+                    row.play_5s_rate = play["play_5s_rate"]
+                    row.play_10s_rate = play["play_10s_rate"]
+                    row.avg_watch_sec = play["avg_watch_sec"]
+                    row.play_finish_rate = play["play_finish_rate"]
+                    row.like_cnt = play["like_cnt"]
+                    row.comment_cnt = play["comment_cnt"]
+                    row.follow_cnt = play["follow_cnt"]
+                    row.material_advice = bucket["material_advice"]
+                    row.material_video_type = bucket["material_video_type"]
+                    ct = bucket["material_create_time"]
+                    try:
+                        row.material_create_time = (
+                            datetime.strptime(ct, "%Y-%m-%d %H:%M:%S") if ct else None
+                        )
+                    except ValueError:
+                        row.material_create_time = None
 
         ok = run_write(db, _apply, label=f"素材日报落库 {adv} {stat_date}")
         row_count = len(daily) if ok else 0

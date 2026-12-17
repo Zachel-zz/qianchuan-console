@@ -37,6 +37,12 @@ export const formatMoney = (value, digits = 2) => {
 // 兼容旧调用：空值显示「—」
 export const formatMoneyOrDash = (value, digits = 2) => formatMoney(value, digits)
 
+// 可选金额：空值显示「—」，有值加 ¥ 前缀，避免出现「¥—」
+export const formatMoneyOptional = (value, digits = 2) => {
+  const number = toNumber(value)
+  return number === null ? '—' : `¥${formatMoney(number, digits)}`
+}
+
 // ROI（汇总结算口径）：1 位小数，四舍五入；0 / 空 / 非数值一律显示「—」
 // 口径统一为 1h 净成交金额 ÷ 综合成本，与千川后台一致（如 67.5957 → 67.6）
 export const formatRoi = (value) => {

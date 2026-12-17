@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import statistics
 import time as _time
 from datetime import date, datetime, time, timedelta
 
@@ -34,6 +35,7 @@ from app.core.metric_fields import (
     OVERALL_COST_FIELD,
 )
 from app.models.m0 import BridgeMaterialSession
+from app.models.doudian import DoudianLiveRoomProductWeekly, DoudianProductCarrierWeekly, DoudianVideoCartWeekly
 from app.services import baseline_service, material_pool_service
 from app.services.dashboard_service import resolve_period
 from app.services.manual_backend_service import summarize as summarize_manual_backend
@@ -154,6 +156,92 @@ METRIC_SCOPE = {
 
 def empty_metrics() -> dict:
     return {field: 0.0 for field in METRIC_FIELDS}
+
+
+# 千川素材播放/点击指标（fact_material_daily 新增列）。次数直接求和；比率是百分数，
+# 跨天/跨侧合并时按「播放次数」加权，不能简单平均。老数据列为 NULL → 合并后仍为 None（显示「—」）。
+PLAY_COUNT_FIELDS = ("show_cnt", "click_cnt", "play_cnt", "like_cnt", "comment_cnt", "follow_cnt")
+PLAY_RATE_FIELDS = (
+    "play_2s_rate", "play_3s_rate", "play_5s_rate", "play_10s_rate",
+    "avg_watch_sec", "play_finish_rate",
+)
+
+
+def empty_play() -> dict:
+    return {field: 0.0 for field in PLAY_COUNT_FIELDS + PLAY_RATE_FIELDS}
+
+
+def _add_play(target: dict, source: dict) -> None:
+    """合并播放桶：source 里比率已是「率×播放次数」的加权累加值。"""
+    for field in PLAY_COUNT_FIELDS + PLAY_RATE_FIELDS:
+        value = source.get(field)
+        if value is not None:
+            target[field] += float(value)
+
+
+def _finalize_play(bucket: dict) -> dict:
+    play_cnt = float(bucket.get("play_cnt") or 0)
+    show_cnt = float(bucket.get("show_cnt") or 0)
+    click_cnt = float(bucket.get("click_cnt") or 0)
+    has_play = play_cnt > 0
+    rates = {
+        field: (round(float(bucket.get(field) or 0) / play_cnt, 2) if has_play else None)
+        for field in PLAY_RATE_FIELDS
+    }
+    return {
+        "showCount": int(show_cnt) if show_cnt else None,
+        "clickCount": int(click_cnt) if click_cnt else None,
+        "playCount": int(play_cnt) if play_cnt else None,
+        "likeCount": int(float(bucket.get("like_cnt") or 0)),
+        "commentCount": int(float(bucket.get("comment_cnt") or 0)),
+        "followCount": int(float(bucket.get("follow_cnt") or 0)),
+        "ctr": round(click_cnt / show_cnt * 100, 2) if show_cnt else None,
+        "play2sRate": rates["play_2s_rate"],
+        "play3sRate": rates["play_3s_rate"],
+        "play5sRate": rates["play_5s_rate"],
+        "play10sRate": rates["play_10s_rate"],
+        # 2 秒跳出率 = 100% − 2 秒播放率
+        "bounce2sRate": round(100 - rates["play_2s_rate"], 2) if rates["play_2s_rate"] is not None else None,
+        "avgWatchSec": rates["avg_watch_sec"],
+        "playFinishRate": rates["play_finish_rate"],
+        "available": has_play or show_cnt > 0,
+    }
+
+
+def _ecpm_block(cost: float, order_count: float, play: dict) -> dict:
+    """eCPM 分解：eCPM = 出价 × CTR × CVR × 1000。
+
+    字段来源全部是 fact_material_daily 同一批素材行：
+    - eCPM = 综合成本 ÷ 展示次数 × 1000（千次展现成本）
+    - 出价（反推）= 综合成本 ÷ 订单数，即实际转化成本；计划里填的目标出价不在库里
+    - CTR = 点击次数 ÷ 展示次数；CVR = 订单数 ÷ 点击次数
+    推直播侧展示/点击取直播间展现与直播间观看次数（即进房口径），推商品侧取商品曝光/点击。
+    展示缺失时 eCPM、CTR 为 None；点击为 0 时 CVR 为 None；无订单时出价为 None。
+    一律返回 None（前端显示「—」），不拿 0 冒充。
+    """
+    show = play.get("showCount")
+    click = play.get("clickCount")
+    ecpm = round(cost / show * 1000, 2) if show else None
+    ctr = round(click / show * 100, 2) if show and click is not None else None
+    cvr = round(order_count / click * 100, 2) if click else None
+    bid = round(cost / order_count, 2) if order_count else None
+    check = (
+        round(bid * (ctr / 100) * (cvr / 100) * 1000, 2)
+        if bid is not None and ctr is not None and cvr is not None
+        else None
+    )
+    return {
+        "ecpm": ecpm,
+        "bid": bid,
+        "ctr": ctr,
+        "cvr": cvr,
+        # 用 出价×CTR×CVR×1000 还原的 eCPM，与 ecpm 的差异只来自中间值四舍五入
+        "ecpmCheck": check,
+        "showCount": show,
+        "clickCount": click,
+        "orderCount": round(order_count, 2),
+        "cost": cost,
+    }
 
 
 def _add_metrics(target: dict, source: dict) -> None:
@@ -325,7 +413,56 @@ def _material_metrics(
             + float(item["live"].get(field, 0) or 0)
             for field in METRIC_FIELDS
         }
+    _attach_play_metrics(db, result, advertiser_ids, begin, finish)
     return result
+
+
+def _attach_play_metrics(
+    db: Session,
+    result: dict[tuple[str, str], dict],
+    advertiser_ids: list[str],
+    begin: date,
+    finish: date,
+) -> None:
+    """给每个素材补「播放/点击」桶（按 plan_type 分 live/product），以及千川官方素材标签与创建时间。"""
+    if not advertiser_ids:
+        return
+    M = FactMaterialDaily
+    count_cols = [func.coalesce(func.sum(getattr(M, f)), 0) for f in PLAY_COUNT_FIELDS]
+    rate_cols = [
+        func.coalesce(func.sum(getattr(M, f) * func.coalesce(M.play_cnt, 0)), 0)
+        for f in PLAY_RATE_FIELDS
+    ]
+    rows = db.execute(
+        select(
+            M.advertiser_id, M.material_id, M.plan_type,
+            *count_cols, *rate_cols,
+            func.max(M.material_advice), func.max(M.material_video_type), func.max(M.material_create_time),
+        )
+        .where(
+            M.advertiser_id.in_(advertiser_ids),
+            M.stat_date >= begin,
+            M.stat_date <= finish,
+        )
+        .group_by(M.advertiser_id, M.material_id, M.plan_type)
+    ).all()
+    for row in rows:
+        item = result.get((str(row[0]), str(row[1])))
+        if item is None:
+            continue
+        bucket = item.setdefault("play", {"live": empty_play(), "product": empty_play()})
+        side = bucket.get(str(row[2])) or bucket.setdefault(str(row[2]), empty_play())
+        offset = 3
+        values = {}
+        for index, field in enumerate(PLAY_COUNT_FIELDS):
+            values[field] = float(row[offset + index] or 0)
+        for index, field in enumerate(PLAY_RATE_FIELDS):
+            values[field] = float(row[offset + len(PLAY_COUNT_FIELDS) + index] or 0)
+        _add_play(side, values)
+        tail = offset + len(PLAY_COUNT_FIELDS) + len(PLAY_RATE_FIELDS)
+        for attr, raw in (("materialAdvice", row[tail]), ("materialVideoType", row[tail + 1]), ("materialCreateTime", row[tail + 2])):
+            if raw and not item.get(attr):
+                item[attr] = raw
 
 
 def _advertiser_meta(db: Session, advertiser_ids: list[str]) -> dict[str, dict]:
@@ -555,21 +692,47 @@ def _session_map(
         )
         .order_by(BridgeMaterialSession.session_start_at)
     ).all()
+    # 一场直播不会超过 36 小时：结束时间为空、且开播早于窗口前 36 小时的场次是旧版重建留下的
+    # 陈旧「未结束」场次，不能当成还在播把后面几天的素材都吸进来
+    stale_before = start_utc - timedelta(hours=36)
+    rows = [
+        row
+        for row in rows
+        if row.session_end_at is not None or row.session_start_at >= stale_before
+    ]
     rooms = _room_map(db, advertiser_ids)
     anchors = _advertiser_meta(db, advertiser_ids)
+    # 抖店导出的真实场次：开播时间相差 ≤15 分钟且时间窗重叠即视为同一场，用它的 room_id / 直播间名
+    doudian_rooms = _doudian_room_sessions(db, advertiser_ids, begin, finish)
+
+    def _real_room(adv: str, start_utc_at, end_utc_at) -> tuple[str, str]:
+        for item in doudian_rooms.get(adv) or []:
+            d_start = item["startAt"] - BEIJING_OFFSET if item["startAt"] else None
+            d_end = item["endAt"] - BEIJING_OFFSET if item["endAt"] else None
+            if d_start is None:
+                continue
+            if abs((d_start - start_utc_at).total_seconds()) <= 900 and (
+                end_utc_at is None or d_end is None or d_start <= end_utc_at
+            ):
+                return item["roomId"], item["roomName"]
+        return "", ""
+
     result: dict[tuple[str, str], list[dict]] = {}
     for row in rows:
         key = (str(row.advertiser_id), str(row.material_id))
         advertiser = anchors.get(str(row.advertiser_id)) or {}
         room = rooms.get(str(row.advertiser_id)) or {}
+        real_room_id, real_room_name = _real_room(str(row.advertiser_id), row.session_start_at, row.session_end_at)
         start_at = row.session_start_at + BEIJING_OFFSET if row.session_start_at else None
         end_at = row.session_end_at + BEIJING_OFFSET if row.session_end_at else None
         result.setdefault(key, []).append(
             {
                 "sessionId": row.session_id or "",
                 "livePlanId": row.plan_id or "",
-                "roomId": room.get("roomId") or "",
-                "roomName": room.get("roomName") or "",
+                # 有抖店真实场次就用真实直播间；没有则保留占位（room_01）并标注来源
+                "roomId": real_room_id or room.get("roomId") or "",
+                "roomName": real_room_name or room.get("roomName") or "",
+                "roomSource": "doudian" if real_room_id else ("placeholder" if room.get("roomId") else ""),
                 "anchorName": advertiser.get("anchorName") or room.get("roomName") or "",
                 "startAt": start_at.strftime("%Y-%m-%d %H:%M:%S") if start_at else "",
                 "endAt": end_at.strftime("%Y-%m-%d %H:%M:%S") if end_at else "",
@@ -585,6 +748,94 @@ def _session_map(
     return result
 
 
+def _doudian_room_sessions(
+    db: Session, advertiser_ids: list[str], begin: date, finish: date
+) -> dict[str, list[dict]]:
+    """抖店导出的真实直播场次（每场一个 room_id）。按账户分组，供场次桥对照真实直播间。"""
+    if not advertiser_ids:
+        return {}
+    M = DoudianLiveRoomProductWeekly
+    start_utc, end_utc = _window_utc(begin, finish)
+    rows = db.execute(
+        select(
+            M.advertiser_id, M.room_id, M.room_name, M.start_at, M.end_at, M.anchor_name,
+            func.count().label("products"), func.sum(M.pay_amount).label("pay"),
+        )
+        .where(
+            M.advertiser_id.in_(advertiser_ids),
+            M.start_at < end_utc,
+            or_(M.end_at.is_(None), M.end_at >= start_utc),
+        )
+        .group_by(M.advertiser_id, M.room_id, M.start_at)
+        .order_by(M.start_at)
+    ).all()
+    result: dict[str, list[dict]] = {}
+    for adv, room_id, room_name, start_at, end_at, anchor, products, pay in rows:
+        adv = str(adv)
+        if not result.get(adv):
+            result[adv] = []
+        result[adv].append(
+            {
+                "roomId": str(room_id),
+                "roomName": room_name or "",
+                "anchorName": anchor or "",
+                # 抖店导出的时间本身就是北京时间（naive），不要再加时区偏移
+                "startAt": start_at,
+                "endAt": end_at,
+                "products": int(products or 0),
+                "pay": round(float(pay or 0), 2),
+            }
+        )
+    return result
+
+
+def _doudian_video_map(
+    db: Session, advertiser_ids: list[str], aweme_ids: set[str], begin: date, finish: date
+) -> dict[tuple[str, str], dict]:
+    """抖店挂车短视频（店铺口径）按 (advertiser_id, 短视频ID=aweme_item_id) 索引；取与所选窗口重叠的最新周期。"""
+    if not advertiser_ids or not aweme_ids:
+        return {}
+    M = DoudianVideoCartWeekly
+    rows = db.scalars(
+        select(M)
+        .where(
+            M.advertiser_id.in_(advertiser_ids),
+            M.video_id.in_(aweme_ids),
+            M.period_start <= finish,
+            M.period_end >= begin,
+        )
+        .order_by(M.period_end.desc())
+    ).all()
+    result: dict[tuple[str, str], dict] = {}
+    for row in rows:
+        key = (str(row.advertiser_id), str(row.video_id))
+        if key in result:
+            continue
+        result[key] = {
+            "period": f"{row.period_start.isoformat()}~{row.period_end.isoformat()}",
+            "productId": row.product_id or "",
+            "productName": row.product_name or "",
+            "views": row.views,
+            # 抖店比率是小数，统一换成百分数给前端（与千川 play.* 口径一致）
+            "finishRate": round(row.finish_rate * 100, 2) if row.finish_rate is not None else None,
+            "liveEntries": row.live_entries,
+            "liveEntryCtr": round(row.live_entry_ctr * 100, 2) if row.live_entry_ctr is not None else None,
+            "avgWatchSec": row.avg_watch_sec,
+            "likes": row.likes,
+            "comments": row.comments,
+            "follows": row.follows,
+            "productClicks": row.product_clicks,
+            "productShows": row.product_shows,
+            "productCtr": round(row.product_ctr * 100, 2) if row.product_ctr is not None else None,
+            "payAmount": row.pay_amount,
+            "orders": row.orders,
+            "gpm": row.gpm,
+            "commission": row.commission,
+            "videoUrl": row.video_url or "",
+        }
+    return result
+
+
 def _material_base_rows(metrics: dict[tuple[str, str], dict], advertisers: dict[str, dict]) -> list[dict]:
     rows = []
     for key, item in metrics.items():
@@ -592,6 +843,13 @@ def _material_base_rows(metrics: dict[tuple[str, str], dict], advertisers: dict[
         live = _finalize_metrics(item["live"])
         product = _finalize_metrics(item["product"])
         advertiser = advertisers.get(item["advertiserId"]) or {}
+        play = item.get("play") or {}
+        merged = empty_play()
+        for side in play.values():
+            _add_play(merged, side)
+        play_total = _finalize_play(merged)
+        play_sides = {side: _finalize_play(bucket) for side, bucket in play.items()}
+        created = item.get("materialCreateTime")
         rows.append(
             {
                 "key": f"{item['advertiserId']}-{item['materialId']}",
@@ -606,6 +864,20 @@ def _material_base_rows(metrics: dict[tuple[str, str], dict], advertisers: dict[
                 "product": product,
                 "isDirectDeal": product["cost"] > 0,
                 "hasProduct": product["cost"] > 0,
+                # 千川播放/点击：合并推直播+推商品两侧；live/product 分侧在 playSides
+                "play": play_total,
+                "playSides": play_sides,
+                # eCPM = 出价 × CTR × CVR × 1000：合计与分侧各一份，缺字段为 None
+                "ecpm": {
+                    "total": _ecpm_block(total["cost"], total["orderCount"], play_total),
+                    "live": _ecpm_block(live["cost"], live["orderCount"], play_sides.get("live") or {}),
+                    "product": _ecpm_block(
+                        product["cost"], product["orderCount"], play_sides.get("product") or {}
+                    ),
+                },
+                "materialAdvice": item.get("materialAdvice") or "",
+                "materialVideoType": item.get("materialVideoType") or "",
+                "materialCreateTime": created.isoformat() if created else None,
             }
         )
     return rows
@@ -631,8 +903,10 @@ def build_material_library(
     keyword: str = "",
     sort_by: str = "cost",
     attached: str = "all",
+    ecpm_filter: str = "all",
     page: int = 1,
     page_size: int = 50,
+    all_pages: bool = False,
 ) -> dict:
     window = resolve_window(db, advertiser_ids, period, start_date, end_date)
     begin, finish = window.pop("begin"), window.pop("finish")
@@ -672,22 +946,72 @@ def build_material_library(
     elif attached == "unattached":
         rows = [row for row in rows if not _is_attached(row)]
 
+    # eCPM 诊断：中位数按「当前账户 + 时间范围 + 关键词 + 挂车筛选」后的全部素材算。
+    # CTR 用全部有展示的素材；CVR 只取有成交的素材 —— 全量素材里零成交占比过半，
+    # 直接取中位数会得到 0，「低于中位数」永远不成立。零成交属于「不转化」，不参与 CVR 基线，
+    # 也不进「高点击低转化」（那条素材要给调出价，先得确实有转化）。
+    ctr_values = [row["ecpm"]["total"]["ctr"] for row in rows if row["ecpm"]["total"]["ctr"] is not None]
+    cvr_values = [
+        row["ecpm"]["total"]["cvr"]
+        for row in rows
+        if row["ecpm"]["total"]["cvr"]
+    ]
+    ecpm_values = [row["ecpm"]["total"]["ecpm"] for row in rows if row["ecpm"]["total"]["ecpm"] is not None]
+    ecpm_baseline = {
+        "ctr": round(statistics.median(ctr_values), 2) if ctr_values else None,
+        "cvr": round(statistics.median(cvr_values), 2) if cvr_values else None,
+        "ecpm": round(statistics.median(ecpm_values), 2) if ecpm_values else None,
+        "ctrSamples": len(ctr_values),
+        "cvrSamples": len(cvr_values),
+        "ecpmSamples": len(ecpm_values),
+        "materials": len(rows),
+    }
+
+    # 高点击低转化：CTR 高于中位数、CVR 低于中位数（且确有成交）—— 素材吸量但承接不足，用于调低出价。
+    quick_filter = ecpm_filter if ecpm_filter in ("all", "highClickLowCvr") else "all"
+    if quick_filter == "highClickLowCvr":
+        median_ctr, median_cvr = ecpm_baseline["ctr"], ecpm_baseline["cvr"]
+        if median_ctr is None or median_cvr is None:
+            rows = []
+        else:
+            rows = [
+                row
+                for row in rows
+                if row["ecpm"]["total"]["ctr"] is not None
+                and row["ecpm"]["total"]["ctr"] > median_ctr
+                and row["ecpm"]["total"]["cvr"]
+                and row["ecpm"]["total"]["cvr"] < median_cvr
+            ]
+
     sort_key = {
         "cost": lambda row: row["total"]["cost"],
         "gmv": lambda row: row["total"]["gmv"],
         "settle": lambda row: row["total"]["settleAmount"],
         "roi": lambda row: row["total"]["roi"] or -1,
+        "ecpm": lambda row: row["ecpm"]["total"]["ecpm"] if row["ecpm"]["total"]["ecpm"] is not None else -1,
     }.get(sort_by, lambda row: row["total"]["cost"])
     rows.sort(key=lambda row: (sort_key(row), row["total"]["cost"]), reverse=True)
 
     total = len(rows)
-    size = max(1, min(int(page_size or 50), MAX_PAGE_SIZE))
+    if all_pages:
+        # 诊断用：不分页，一次返回全量（否则板块中位数只基于 TOP200，低消耗素材进不了诊断）
+        size = max(1, total)
+    else:
+        size = max(1, min(int(page_size or 50), MAX_PAGE_SIZE))
     current = max(1, int(page or 1))
     page_rows = rows[(current - 1) * size : current * size]
     page_keys = {(row["advertiserId"], row["materialId"]) for row in page_rows}
 
     relation = _relation_meta(db, advertiser_ids, page_keys)
     sessions = _session_map(db, advertiser_ids, page_keys, begin, finish)
+    # 抖店挂车视频（店铺口径）：按 aweme_item_id 对上千川素材
+    doudian_videos = _doudian_video_map(
+        db,
+        advertiser_ids,
+        {(meta.get("awemeItemId") or "").strip() for meta in relation.values() if meta.get("awemeItemId")},
+        begin,
+        finish,
+    )
 
     items = []
     for row in page_rows:
@@ -708,6 +1032,8 @@ def build_material_library(
             "awemeItemId": meta.get("awemeItemId") or "",
             "awemeUrl": meta.get("awemeUrl") or "",
             "awemeIds": meta.get("awemeIds") or "",
+            # 抖店口径的挂车视频数据（观看/完播/引流直播间/绑定商品/支付）；没导过抖店表时为 None
+            "doudian": doudian_videos.get((row["advertiserId"], (meta.get("awemeItemId") or "").strip())),
             "hasProduct": bool(products) or row["isDirectDeal"],
             "products": products,
             "productIds": [item["productId"] for item in products],
@@ -729,6 +1055,9 @@ def build_material_library(
     direct_cost = sum(row["product"]["cost"] for row in rows)
     direct_gmv = sum(row["product"]["gmv"] for row in rows)
     live_cost = sum(row["live"]["cost"] for row in rows)
+    # 整体 eCPM 只按有展示次数的素材汇总，另给有展示素材的消耗占比，避免拿部分样本当整体
+    show_cost = sum(row["ecpm"]["total"]["cost"] for row in rows if row["ecpm"]["total"]["showCount"])
+    show_total = sum(row["ecpm"]["total"]["showCount"] or 0 for row in rows)
     return {
         "advertiserIds": advertiser_ids,
         "window": window,
@@ -748,7 +1077,10 @@ def build_material_library(
             "directMaterials": sum(1 for row in rows if row["isDirectDeal"]),
             "liveCost": round(live_cost, 2),
             "withProduct": sum(1 for row in rows if _is_attached(row)),
+            "ecpm": round(show_cost / show_total * 1000, 2) if show_total else None,
+            "ecpmCoveredCost": round(show_cost, 2),
         },
+        "ecpmBaseline": {**ecpm_baseline, "quickFilter": quick_filter},
         "attached": attached,
         "total": total,
         "page": current,
@@ -1606,6 +1938,9 @@ def build_product_library(
     if tag:
         rows = [row for row in rows if tag in (row.get("tags") or "")]
 
+    # 抖店商品口径（店铺后台导出，周粒度）：曝光/点击/加购/成交/退款 + 分载体（直播/短视频/商品卡）
+    _attach_doudian_products(db, rows, begin, finish)
+
     sort_key = {
         "cost": lambda row: row["metrics"]["cost"],
         "gmv": lambda row: row["metrics"]["gmv"],
@@ -1803,6 +2138,68 @@ def build_product_library(
         "pageSize": size,
         "items": items,
     }
+
+
+def _attach_doudian_products(db: Session, rows: list[dict], begin: date, finish: date) -> None:
+    """给商品库行补 doudian = {period, total{...}, carriers{直播:{...}, 短视频:{...}}}。
+
+    抖店比率是小数（0.1628），这里换成百分数；只取与所选窗口重叠的最新一个导出周期。
+    没导过抖店表 → doudian = None，前端显示「—」。
+    """
+    keys = {(row["advertiserId"], row["productId"]) for row in rows}
+    if not keys:
+        return
+    M = DoudianProductCarrierWeekly
+    items = db.scalars(
+        select(M).where(M.period_start <= finish, M.period_end >= begin).order_by(M.period_end.desc())
+    ).all()
+    by_key: dict[tuple[str, str], list] = {}
+    for item in items:
+        k = (str(item.advertiser_id), str(item.product_id))
+        if k in keys:
+            by_key.setdefault(k, []).append(item)
+    for row in rows:
+        found = by_key.get((row["advertiserId"], row["productId"]))
+        if not found:
+            row["doudian"] = None
+            continue
+        period_end = max(item.period_end for item in found)
+        latest = [item for item in found if item.period_end == period_end and item.period_start == found[0].period_start]
+
+        def _sum(field: str) -> float | None:
+            values = [getattr(item, field) for item in latest]
+            values = [v for v in values if v is not None]
+            return round(sum(values), 2) if values else None
+
+        show, click, cart = _sum("show_cnt"), _sum("click_cnt"), _sum("cart_cnt")
+        carriers = {}
+        for item in latest:
+            carriers[item.carrier or "其他"] = {
+                "payAmount": item.pay_amount,
+                "orders": item.orders,
+                "showCnt": item.show_cnt,
+                "clickCnt": item.click_cnt,
+                "cartCnt": item.cart_cnt,
+                "ctr": round(item.ctr * 100, 2) if item.ctr is not None else None,
+                "clickCvr": round(item.click_cvr * 100, 2) if item.click_cvr is not None else None,
+                "refundAmount": item.refund_amount,
+            }
+        row["doudian"] = {
+            "period": f"{latest[0].period_start.isoformat()}~{period_end.isoformat()}",
+            "payAmount": _sum("pay_amount"),
+            "orders": _sum("orders"),
+            "buyers": _sum("buyers"),
+            "newBuyers": _sum("new_buyers"),
+            "showCnt": show,
+            "clickCnt": click,
+            "cartCnt": cart,
+            "ctr": round(click / show * 100, 2) if show and click is not None else None,
+            "clickCvr": round(_sum("orders") / click * 100, 2) if click and _sum("orders") is not None else None,
+            "cartRate": round(cart / click * 100, 2) if click and cart is not None else None,
+            "refundAmount": _sum("refund_amount"),
+            "gpm": _sum("gpm"),
+            "carriers": carriers,
+        }
 
 
 def _contains_product(row: dict, keyword: str) -> bool:

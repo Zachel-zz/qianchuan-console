@@ -1,0 +1,26 @@
+{
+  "status": "partial",
+  "works_exit_code": 3,
+  "comments_exit_code": 0,
+  "comments_stage": "not_requested",
+  "product_reviews": {
+    "requested": false
+  },
+  "input_identity": {
+    "mode": "explicit_works",
+    "creator": "",
+    "source_page": "",
+    "selection_file": "",
+    "videos": [
+      "https://www.douyin.com/video/7718366808093441254",
+      "https://www.douyin.com/video/7711262709660432315"
+    ],
+    "recent": 5,
+    "limit": 0,
+    "selected_ids": [],
+    "assets": "primary,caption",
+    "commerce_detail": false
+  },
+  "privacy_mode": "hash",
+  "finished_at": "2026-12-14T14:42:53+00:00"
+}

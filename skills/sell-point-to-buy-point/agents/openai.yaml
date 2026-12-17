@@ -1,0 +1,4 @@
+interface:
+  display_name: "卖点转买点 S1"
+  short_description: "把参数和功能翻译成用户在意的好处，标出证据、优先级和拍法。"
+  default_prompt: "使用 $sell-point-to-buy-point，这款杯子能单手开盖。帮我把卖点翻译成购买理由，别虚构功能。"

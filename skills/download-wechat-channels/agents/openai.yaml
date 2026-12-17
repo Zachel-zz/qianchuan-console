@@ -1,0 +1,4 @@
+interface:
+  display_name: "微信视频号下载"
+  short_description: "从视频号分享链接保存可访问的 MP4，检查文件与画质。仅处理有权下载的内容。"
+  default_prompt: "使用 $download-wechat-channels，把我自己发的视频号原片保存到本地，告诉我文件在哪里。"

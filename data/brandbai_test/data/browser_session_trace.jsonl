@@ -1,0 +1,5 @@
+{"at": "2026-12-14T14:38:33+00:00", "event": "browser_session_start", "session_id": "5ccdd2f5cebe4c68a23d87302b2a912f", "resume": false, "browser_context_mode": "shared_all_context", "browser_launches_total": 1}
+{"at": "2026-12-14T14:38:40+00:00", "event": "works_stage_start", "session_id": "5ccdd2f5cebe4c68a23d87302b2a912f"}
+{"at": "2026-12-14T14:42:45+00:00", "event": "works_stage_end", "session_id": "5ccdd2f5cebe4c68a23d87302b2a912f", "exit_code": 3}
+{"at": "2026-12-14T14:42:45+00:00", "event": "comments_stage_skipped", "session_id": "5ccdd2f5cebe4c68a23d87302b2a912f", "reason": "not_requested"}
+{"at": "2026-12-14T14:42:49+00:00", "event": "browser_session_end", "session_id": "5ccdd2f5cebe4c68a23d87302b2a912f", "works_exit_code": 3, "comments_exit_code": 0, "close_error_type": ""}

@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>不莱玫 · 大容量行李箱 Max · 人群匹配表</title>
+<style>）
+  使用说明（跨平台通用，详见 references/report-style-guide.md）：
+  1. 复制本文件后只替换 {占位} 与注释指定内容，禁止改 CSS / class / 配色；
+  2. 每张人群卡复制整张 .card；主攻=p-main（橙）、可测试=p-test（蓝）、叠加=p-pending（灰）；
+  3. 买点徽章 b-t1/b-t2/b-t3 与 S1 档位颜色保持一致，不得换色；
+  4. ✓ 已验证行必填真实内容侧证据（标题+互动量），无证据的人群降级或淘汰，不得伪造。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{商品名} · 人群匹配表</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  :root{
+    --bg:#faf8f5;--ink:#2b2b2b;--ink2:#4a453f;--muted:#8a8178;--line:#ece7e0;--line2:#e5dfd6;
+    --brown:#3d332b;--brown2:#6b5b4d;--brown3:#8a7a68;
+    --accent:#c25e3c;--accent-soft:#fde8e8;--accent-ink:#b03535;
+    --blue:#2f6bd6;--blue-soft:#e8f0fe;--blue-ink:#1f4a8a;
+    --green:#1f7a4d;--green-soft:#e3f2e8;--amber:#9a6a00;--amber-soft:#fdf0dc;
+    --gray:#9a9a9a;--gray-soft:#ececec;
+    --info:#f4f0ea;--bluebox:#eef4ff;--bluebox-line:#d4e0f5;
+    --radius:14px;--shadow:0 2px 8px rgba(90,70,50,.05);
+  }
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding:32px 16px 48px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .hero{background:linear-gradient(135deg,var(--brown) 0%,var(--brown2) 55%,var(--brown3) 100%);color:#fff;border-radius:16px;padding:26px 30px;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;right:-60px;top:-60px;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.06);}
+  .hero .brand{font-size:13px;letter-spacing:2px;opacity:.85;font-weight:600;}
+  .hero h1{font-size:26px;margin:6px 0 2px;font-weight:700;}
+  .hero .model{font-size:15px;opacity:.9;}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;}
+  .chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:4px 12px;font-size:12.5px;}
+  .chip b{font-weight:700;}
+  .how{margin-top:18px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:12.5px;color:#5a5148;}
+  .how b{color:var(--brown);}
+  .sec-title{font-size:18px;font-weight:700;margin:28px 0 12px;color:var(--brown);}
+  .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow);margin-bottom:12px;}
+  .card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+  .pname{font-size:16px;font-weight:800;color:var(--brown);}
+  .prio{font-size:12.5px;font-weight:800;border-radius:8px;padding:3px 10px;color:#fff;}
+  .p-main{background:var(--accent);} .p-test{background:var(--blue);} .p-pending{background:var(--gray);}
+  .rowline{font-size:13px;color:var(--ink2);margin:8px 0;line-height:1.65;}
+  .rowline b{color:var(--brown);}
+  .rowline .lb{display:inline-block;min-width:4.2em;color:var(--muted);font-weight:700;font-size:12.5px;}
+  .bps{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px;}
+  .bp{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:600;}
+  .b-t1{background:var(--accent-soft);color:var(--accent-ink);} .b-t2{background:var(--blue-soft);color:var(--blue-ink);} .b-t3{background:var(--gray-soft);color:#777;}
+  .verified{font-size:12px;color:var(--muted);background:#f4f7fb;border-radius:6px;padding:4px 10px;display:inline-block;}
+  .verified b{color:var(--green);}
+  .scores{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:#6f675e;}
+  .score-item{display:flex;align-items:center;gap:6px;}
+  .bar{width:64px;height:7px;border-radius:4px;background:#eee;overflow:hidden;}
+  .bar i{display:block;height:100%;border-radius:4px;background:var(--accent);}
+  .num-s{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .lay{font-size:12.5px;color:#6f675e;}
+  .lay b{color:var(--brown);}
+  .next{margin-top:14px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:13px;color:#5a5148;}
+  .next b{color:var(--brown);}
+  /* 样例兼容组件（预制 class，禁止自行扩展新 class） */
+  .imgs{display:flex;gap:12px;margin-top:16px;}
+  .imgs img{flex:1;min-width:0;border-radius:10px;max-height:200px;object-fit:cover;display:block;}
+  .num{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .foot{font-size:12px;color:#a29a90;margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div class="brand">不莱玫 Bromen · 抖音旗舰</div>
+    <h1>大容量行李箱 Max · 海盐蓝（王俊凯同款）</h1>
+    <div class="model">S2 人群匹配表 · ¥699 · 输入 = 买点库</div>
+    <div class="chips">
+      <span class="chip">同样尺寸 <b>更能装</b></span>
+      <span class="chip">好评率 <b>100%</b></span>
+      <span class="chip">拉杆箱新品榜 <b>第3名</b></span>
+      <span class="chip">王俊凯同款 · 买2赠14周边</span>
+    </div>
+    <div class="imgs">
+      <img src="./bulamai-main.jpg" alt="不莱玫海盐蓝行李箱">
+      <img src="./bulamai-open.jpg" alt="大容量收纳打开">
+    </div>
+  </div>
+
+  <div class="how"><b>人群怎么来：</b>从 Tier 1 买点（大容量能装 / 王俊凯同款周边）倒推 + 抖音内容侧验证。注意这个商品的特殊性：<b>同一只箱子有两拨完全不同的买家</b>——一拨为"装得多"，一拨为"偶像同款周边"。</div>
+
+  <div class="sec-title">4 张人群卡 · 主攻 2 / 可测试 1 / 叠加 1</div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">① 开学住校学生党（东西多 + 要耐造）</span><span class="prio p-main">主攻</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>16–22 岁，高中生 / 大学生住校生</b>。兴趣：刷开学收纳 vlog、宿舍好物；买箱子标准是"能装下一个学期的家当 + 经得住造"，最怕箱子半路炸开、轮子吵。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>开学东西多到合不上箱、旧箱拉杆晃轮子响。<b>动机：</b>同样尺寸更能装、扩容层塞得下返程行李、防爆拉链不爆开。<b>顾虑：</b>699 对学生偏贵、别是样子货。</div>
+    <div class="bps"><span class="bp b-t1">大容量能装/扩容层</span><span class="bp b-t1">防爆拉链+耐造</span><span class="bp b-t3">9 收纳分区</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"同样尺寸更能装，开学一个学期的家当一箱带走"</b>，用容量对比+装满拉拉链测试。</div>
+    <div class="rowline"><span class="lb">触达</span>开学季住校收纳 vlog、行李箱横评；话题 <b>#开学必备 #住校行李箱 #行李箱怎么选</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 准高一住校收拾行李 <b>32.6 万赞</b>；学生党测评 14.1 万赞；大一新生推荐 1.9 万赞</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div><div class="score-item">付费 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div><div class="score-item">规模 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">② 王俊凯追星女孩（买周边，不是买旅行箱）</span><span class="prio p-main">主攻 · 差异</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>18–28 岁，王俊凯粉丝</b>，核心追星群体。兴趣：蹲明星同款回流、收集周边、跑线下演唱会/应援；买这只箱子不是为了出差，是为了<b>带偶像周边去线下、攒同款</b>。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>限量同款蹲不到、周边没地方放。<b>动机：</b>王俊凯全球代言+买2赠14（立牌/光卡/演唱会攻略贴纸/耳机包），周边全套收集。<b>顾虑：</b>蹲不到原价、怕买到假周边。</div>
+    <div class="bps"><span class="bp b-t1">王俊凯同款</span><span class="bp b-t1">买2赠14周边</span><span class="bp b-t2">海盐蓝颜值</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"同款+全套周边开箱" </b>，这拨人不为功能付钱，为"和偶像有关"付钱——内容做周边展示/蹲回流攻略。</div>
+    <div class="rowline"><span class="lb">触达</span>粉丝开箱、应援 vlog、线下演唱会装备；话题 <b>#王俊凯同款 #不莱玫 #追星好物</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> "蹲回流同款开箱" <b>1.1 万赞</b>；追星痛箱线下 1.2k 赞</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div><div class="score-item">付费 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div><div class="score-item">规模 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">③ 妈妈给孩子买箱（送礼，买的人不用、用的人不买）</span><span class="prio p-test">可测试</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>40–50 岁家长</b>，孩子第一次住校/上大学。兴趣：看"开学准备"清单、看重品牌和口碑；掏钱的是妈妈，箱子是给孩子用。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>孩子第一次离家，想给最好最耐用的。<b>动机：</b>好评率100%、新品榜第3、正品保障、耐造。<b>顾虑：</b>别买贵了又怕买差、孩子不喜欢。</div>
+    <div class="bps"><span class="bp b-t3">好评率100%/榜单</span><span class="bp b-t1">耐造抗冲击</span><span class="bp b-t2">颜值（孩子喜欢）</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"好评率100% + 耐造 + 孩子喜欢的蓝色"</b>，打"妈妈给孩子准备开学"情绪。</div>
+    <div class="rowline"><span class="lb">触达</span>开学季家长向内容、情感向 vlog；话题 <b>#开学季 #妈妈的牵挂 #住校</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> "妈妈对你的牵挂"1.4 万赞；"给闺女买行李箱"多条 3k+ 赞</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">付费 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div><div class="score-item">规模 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">④ 旅行/出差整理党</span><span class="prio p-pending">叠加</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>25–35 岁，爱旅行/常出差</b>。兴趣：刷旅行打包攻略、收纳技巧；买箱子看分区是否合理、干湿分离。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>箱子里乱、找东西翻半天。<b>动机：</b>9 收纳分区、干湿分离、手机支架挂钩。<b>顾虑：</b>自重沉不沉。</div>
+    <div class="bps"><span class="bp b-t3">9 收纳分区</span><span class="bp b-t2">手机支架/挂钩</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"9 个分区，收拾完打开像样板间"</b>，用沉浸式收纳视频。</div>
+    <div class="rowline"><span class="lb">触达</span>旅行打包 vlog、收纳攻略；话题 <b>#旅行收纳 #出差必备</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 开箱收纳 4226 赞；行李箱整理类内容稳定存在</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">付费 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">规模 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div></div>
+  </div>
+
+  <div class="next"><b>这单的关键判断：</b>同一只箱子两拨买家，内容必须分两条线打——<b>学生线</b>讲"能装耐造"，<b>粉丝线</b>讲"同款周边"，不能混在一条视频里。开学季重点打学生党+妈妈送礼，应援期重点打粉丝线。</div>
+
+  <div class="foot">由「persona-mining」Skill 生成 · 输入 = 不莱玫买点库 · 抖音内容侧证据检索于 2026-10-28</div>
+</body>
+</html>

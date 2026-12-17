@@ -55,7 +55,7 @@ SCENARIOS: dict[str, dict] = {
         "domain": "STOP",
         "enabled": True,
         "model": SessionLowRoiStopRules,
-        "note": "每满 1 小时判定一次；命中后无成交任务结束、有成交任务暂停",
+        "note": "超过起判时长判第一次，之后每 30 分钟判一次；命中后无成交任务结束、有成交任务暂停",
     },
     BIG_EVENT: {
         "key": BIG_EVENT,

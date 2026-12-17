@@ -297,6 +297,20 @@
       </template>
       <template #default="{ row }">{{ showMoney(row, row.metrics.refundAmount) }}</template>
     </el-table-column>
+    <el-table-column label="抖店周数据" width="190">
+      <template #header>
+        <FieldHint :content="METRIC_HINTS.doudianImport" label="抖店周数据" />
+      </template>
+      <template #default="{ row }">
+        <div v-if="row.doudian" class="pdetail__doudian">
+          <div>支付 ¥{{ formatMoney(row.doudian.payAmount) }} · {{ row.doudian.orders ?? '—' }} 单</div>
+          <div>曝光 {{ formatNumber(row.doudian.showCnt) }} · 点击 {{ formatNumber(row.doudian.clickCnt) }} · 加购 {{ formatNumber(row.doudian.cartCnt) }}</div>
+          <div>CTR {{ formatPercentValue(row.doudian.ctr) }} · 点击成交 {{ formatPercentValue(row.doudian.clickCvr) }}</div>
+          <div class="muted">{{ row.doudian.period }}（店铺口径）</div>
+        </div>
+        <span v-else class="muted">—</span>
+      </template>
+    </el-table-column>
     <el-table-column label="视频素材" width="100" align="center">
       <template #default="{ row }">
         <div>{{ row.materialCount || 0 }}</div>
@@ -325,6 +339,7 @@ import {
   formatMoney,
   formatNumber,
   formatPercent,
+  formatPercentValue,
   formatRoi,
   formatUtcDateTime,
 } from '@/utils/format'
@@ -362,6 +377,12 @@ const isPromoTag = (tag) => PROMO_TAGS.some((kw) => (tag || '').includes(kw))
 </script>
 
 <style scoped>
+.pdetail__doudian {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--qc-ink-2);
+}
+
 .catalog-table {
   width: 100%;
   font-size: 12px;

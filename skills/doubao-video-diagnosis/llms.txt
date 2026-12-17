@@ -1,0 +1,13 @@
+# 短视频诊断 S5｜抖音爆款视频拆解、AI 拉片与带货视频分析
+
+> 单条短视频诊断、抖音爆款视频拆解、带货视频分析与 AI 拉片。用户给一条视频，问为什么火、开头留不住人、卖点哪里弱、下一版怎么拍时使用。结合画面和声音分析黄金三秒、前15秒及分镜，输出带时间点的 HTML 诊断报告。多条素材找共性优先用 S6，只要改写商品提示词用问问镇涛。Short video diagnosis, video teardown, why did this video go viral.
+
+一条有权分析的本地视频或可访问的抖音链接。完整报告需要能同时读画面与声音的视频理解工具，抽帧需 FFmpeg。
+
+- [Skill](https://github.com/zhengzhentao86/doubao-video-diagnosis/blob/main/SKILL.md)
+- [Installation](https://github.com/zhengzhentao86/doubao-video-diagnosis/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/doubao-video-diagnosis/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/doubao-video-diagnosis/blob/main/docs/FAQ.md)
+- [Related skills](https://zhengzhentao86.github.io/ai-ecommerce-skills/)
+
+License: MIT

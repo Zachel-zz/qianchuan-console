@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<!--
+  挖掘人群 · 人群匹配表报告模板（统一版式 v1，禁止修改 <style>）
+  使用说明（跨平台通用，详见 references/report-style-guide.md）：
+  1. 复制本文件后只替换 {占位} 与注释指定内容，禁止改 CSS / class / 配色；
+  2. 每张人群卡复制整张 .card；主攻=p-main（橙）、可测试=p-test（蓝）、叠加=p-pending（灰）；
+  3. 买点徽章 b-t1/b-t2/b-t3 与 S1 档位颜色保持一致，不得换色；
+  4. ✓ 已验证行必填真实内容侧证据（标题+互动量），无证据的人群降级或淘汰，不得伪造。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{商品名} · 人群匹配表</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  :root{
+    --bg:#faf8f5;--ink:#2b2b2b;--ink2:#4a453f;--muted:#8a8178;--line:#ece7e0;--line2:#e5dfd6;
+    --brown:#3d332b;--brown2:#6b5b4d;--brown3:#8a7a68;
+    --accent:#c25e3c;--accent-soft:#fde8e8;--accent-ink:#b03535;
+    --blue:#2f6bd6;--blue-soft:#e8f0fe;--blue-ink:#1f4a8a;
+    --green:#1f7a4d;--green-soft:#e3f2e8;--amber:#9a6a00;--amber-soft:#fdf0dc;
+    --gray:#9a9a9a;--gray-soft:#ececec;
+    --info:#f4f0ea;--bluebox:#eef4ff;--bluebox-line:#d4e0f5;
+    --radius:14px;--shadow:0 2px 8px rgba(90,70,50,.05);
+  }
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding:32px 16px 48px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .hero{background:linear-gradient(135deg,var(--brown) 0%,var(--brown2) 55%,var(--brown3) 100%);color:#fff;border-radius:16px;padding:26px 30px;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;right:-60px;top:-60px;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.06);}
+  .hero .brand{font-size:13px;letter-spacing:2px;opacity:.85;font-weight:600;}
+  .hero h1{font-size:26px;margin:6px 0 2px;font-weight:700;}
+  .hero .model{font-size:15px;opacity:.9;}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;}
+  .chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:4px 12px;font-size:12.5px;}
+  .chip b{font-weight:700;}
+  .how{margin-top:18px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:12.5px;color:#5a5148;}
+  .how b{color:var(--brown);}
+  .sec-title{font-size:18px;font-weight:700;margin:28px 0 12px;color:var(--brown);}
+  .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow);margin-bottom:12px;}
+  .card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+  .pname{font-size:16px;font-weight:800;color:var(--brown);}
+  .prio{font-size:12.5px;font-weight:800;border-radius:8px;padding:3px 10px;color:#fff;}
+  .p-main{background:var(--accent);} .p-test{background:var(--blue);} .p-pending{background:var(--gray);}
+  .rowline{font-size:13px;color:var(--ink2);margin:8px 0;line-height:1.65;}
+  .rowline b{color:var(--brown);}
+  .rowline .lb{display:inline-block;min-width:4.2em;color:var(--muted);font-weight:700;font-size:12.5px;}
+  .bps{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px;}
+  .bp{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:600;}
+  .b-t1{background:var(--accent-soft);color:var(--accent-ink);} .b-t2{background:var(--blue-soft);color:var(--blue-ink);} .b-t3{background:var(--gray-soft);color:#777;}
+  .verified{font-size:12px;color:var(--muted);background:#f4f7fb;border-radius:6px;padding:4px 10px;display:inline-block;}
+  .verified b{color:var(--green);}
+  .scores{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:#6f675e;}
+  .score-item{display:flex;align-items:center;gap:6px;}
+  .bar{width:64px;height:7px;border-radius:4px;background:#eee;overflow:hidden;}
+  .bar i{display:block;height:100%;border-radius:4px;background:var(--accent);}
+  .num-s{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .lay{font-size:12.5px;color:#6f675e;}
+  .lay b{color:var(--brown);}
+  .next{margin-top:14px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:13px;color:#5a5148;}
+  .next b{color:var(--brown);}
+  /* 样例兼容组件（预制 class，禁止自行扩展新 class） */
+  .imgs{display:flex;gap:12px;margin-top:16px;}
+  .imgs img{flex:1;min-width:0;border-radius:10px;max-height:200px;object-fit:cover;display:block;}
+  .num{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .foot{font-size:12px;color:#a29a90;margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- Hero：品牌、商品名、主攻/可测试人群摘要 -->
+  <div class="hero">
+    <div class="brand">{品牌}</div>
+    <h1>{商品名}</h1>
+    <div class="model">S2 人群匹配表 · 输入 = 上一步买点库</div>
+    <div class="chips">
+      <span class="chip">先打 <b>{主攻人群1}</b></span>
+      <span class="chip">可测试 <b>{可测试人群}</b></span>
+    </div>
+  </div>
+
+  <div class="how"><b>人群怎么来：</b>从 Tier 1/2 买点倒推 + 抖音内容侧核验。每张卡回答：<b>他们是谁</b>（画像+兴趣）、<b>用什么卖点打动</b>、<b>怎么触达</b>。</div>
+
+  <div class="sec-title">人群卡 · 主攻 {X} 张 / 可测试 {Y} 张</div>
+
+  <!-- 每张人群卡复制此整块 .card；优先级仅替换 prio 的修饰类 p-main/p-test -->
+  <div class="card">
+    <div class="card-head"><span class="pname">P-01 {人群标签}</span><span class="prio p-main">主攻</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>{年龄区间+身份+生活状态}</b>。兴趣：{刷什么内容、信什么、买同类看什么}。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>{}。<b>动机：</b>{}。<b>顾虑：</b>{对应内容侧负面信号}。</div>
+    <div class="bps"><span class="bp b-t1">BP-xx {买点}</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>{哪个买点+什么表达角度}</b>。</div>
+    <div class="rowline"><span class="lb">触达</span>{内容形态}；话题 <b>#标签1 #标签2</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> {典型视频标题+互动量}</span>
+    <div class="scores">
+      <div class="score-item">匹配 <div class="bar"><i style="width:90%"></i></div><span class="num-s">9</span></div>
+      <div class="score-item">付费 <div class="bar"><i style="width:80%"></i></div><span class="num-s">8</span></div>
+      <div class="score-item">规模 <div class="bar"><i style="width:90%"></i></div><span class="num-s">9</span></div>
+    </div>
+  </div>
+
+  <div class="sec-title">叠加人群</div>
+  <div class="card">
+    <div class="lay"><b>{叠加人群1}</b>（被哪个买点覆盖）· <b>{叠加人群2}</b></div>
+  </div>
+
+  <div class="next"><b>下一步 S3：</b>用主攻人群 × 主攻买点交叉，生成"具体到能开机就拍"的场景需求卡。</div>
+
+  <div class="foot">由「persona-mining」Skill 生成 · 输入 = 买点库 · 抖音内容侧证据检索于 {日期}</div>
+</div>
+</body>
+</html>

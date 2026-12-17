@@ -67,20 +67,6 @@
           </el-radio-button>
         </el-radio-group>
       </div>
-      <div class="scope-bar__group">
-        <span class="scope-bar__label">趋势粒度</span>
-        <el-radio-group v-model="granularity" size="small">
-          <el-radio-button value="day">按日</el-radio-button>
-          <el-radio-button value="hour" :disabled="!supportsHourly">按小时</el-radio-button>
-        </el-radio-group>
-        <el-tooltip
-          v-if="!supportsHourly"
-          content="全域推广报表接口无 time_granularity 参数，真实数据只有日粒度"
-          placement="top"
-        >
-          <span class="scope-bar__note">小时粒度仅模拟源可用</span>
-        </el-tooltip>
-      </div>
       <span class="scope-bar__note scope-bar__note--fill">
         <template v-if="view === 'total'">
           账户综合成本（含达人佣金）= 乘方计划综合成本（推直播间 + 推商品）+ 品牌投放消耗；品牌投放单独成列，
@@ -135,38 +121,8 @@
 
     <SummaryCards :summary="overview.summary" :view="view" class="summary-block" />
 
-    <div class="dash-grid">
-      <section class="panel">
-        <div class="panel__head">
-          <h2 class="panel__title">{{ metricMeta.title }}趋势</h2>
-          <span class="muted" style="font-size: 12px">
-            {{ granularity === 'day' ? '近 7 天累计（固定窗口）' : '当日累计（固定窗口）' }}
-            {{ metricMeta.prefix }}{{ metricMeta.value }} · {{ PROMOTION_SCOPE_LABEL[view] }}
-          </span>
-        </div>
-        <div class="panel__body">
-          <TrendChart
-            v-model:metric="metric"
-            :points="trend.points"
-            :accounts="trend.accounts"
-            :buckets="trend.buckets"
-            :granularity="granularity"
-            :scope-id="scopeParam"
-            :loading="loading"
-          />
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="panel__head">
-          <h2 class="panel__title">异常提示</h2>
-          <span class="tag-soft">{{ alerts.length }} 项</span>
-        </div>
-        <div class="panel__body">
-          <AlertPanel :alerts="alerts" />
-        </div>
-      </section>
-    </div>
+    <!-- 素材诊断（原「综合成本趋势」板块位置）：自然周口径，含环比 / 新素材 / 类型占比 / 人群 -->
+    <DiagnosisPanel />
 
     <section class="panel accounts-block">
       <div class="panel__head">
@@ -182,6 +138,16 @@
       />
     </section>
 
+    <section class="panel">
+      <div class="panel__head">
+        <h2 class="panel__title">异常提示</h2>
+        <span class="tag-soft">{{ alerts.length }} 项</span>
+      </div>
+      <div class="panel__body">
+        <AlertPanel :alerts="alerts" />
+      </div>
+    </section>
+
     <CreativeRankPanel />
 
     <AccountPlansDrawer v-model="drawerVisible" :account="activeAccount" />
@@ -195,22 +161,20 @@ import { computed, ref } from 'vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import RefreshControl from '@/components/common/RefreshControl.vue'
 import CreativeRankPanel from '@/components/creative/CreativeRankPanel.vue'
+import DiagnosisPanel from '@/components/dashboard/DiagnosisPanel.vue'
 import AccountPlansDrawer from '@/components/dashboard/AccountPlansDrawer.vue'
 import AccountTable from '@/components/dashboard/AccountTable.vue'
 import AlertPanel from '@/components/dashboard/AlertPanel.vue'
 import MaterialRankDrawer from '@/components/dashboard/MaterialRankDrawer.vue'
 import SummaryCards from '@/components/dashboard/SummaryCards.vue'
-import TrendChart from '@/components/dashboard/TrendChart.vue'
 import { useDashboardData } from '@/composables/useDashboardData'
-import { PROMOTION_SCOPES, PROMOTION_SCOPE_LABEL } from '@/constants'
-import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { PROMOTION_SCOPES } from '@/constants'
 import { useAccountStore } from '@/stores/account'
-import { formatMoney, formatRoi, formatUtcDateTime } from '@/utils/format'
+import { formatUtcDateTime } from '@/utils/format'
 
 const accountStore = useAccountStore()
 const {
   overview,
-  trend,
   alerts,
   loading,
   errorMessage,
@@ -220,8 +184,6 @@ const {
   nowTick,
   scopeParam,
   view,
-  granularity,
-  supportsHourly,
   period,
   customRange,
 } = useDashboardData()
@@ -235,7 +197,6 @@ const onDateRangeChange = ({ period: nextPeriod, startDate, endDate }) => {
   period.value = nextPeriod
 }
 
-const metric = ref('cost')
 const drawerVisible = ref(false)
 const activeAccount = ref(null)
 const materialVisible = ref(false)
@@ -277,31 +238,6 @@ const pollingText = computed(() => {
   const backoff = backoffCount.value ? ` · 限流退避 ${backoffCount.value} 家` : ''
   return `${mode}（在播 ${liveCount.value} 家）${backoff}`
 })
-const trendTotal = computed(() => {
-  const points = trend.value.points || []
-  if (metric.value === 'revenue') {
-    return points.reduce((sum, item) => sum + (item.revenue || 0), 0)
-  }
-  if (metric.value === 'roi') {
-    const cost = points.reduce((sum, item) => sum + (item.cost || 0), 0)
-    const settleReady = points.every(
-      (item) => item.settleAmount !== null && item.settleAmount !== undefined,
-    )
-    const settle = points.reduce((sum, item) => sum + (item.settleAmount || 0), 0)
-    return settleReady && cost > 0 ? settle / cost : 0
-  }
-  return points.reduce((sum, item) => sum + (item.cost || 0), 0)
-})
-const metricMeta = computed(() => {
-  if (metric.value === 'revenue') {
-    return { title: '成交', prefix: '¥', value: formatMoney(trendTotal.value) }
-  }
-  if (metric.value === 'roi') {
-    return { title: NET_SETTLE_ROI_LABEL, prefix: '', value: formatRoi(trendTotal.value) }
-  }
-  return { title: '综合成本', prefix: '¥', value: formatMoney(trendTotal.value) }
-})
-
 const openDrawer = (row) => {
   activeAccount.value = row
   drawerVisible.value = true
@@ -374,20 +310,7 @@ const openMaterialDrawer = (row) => {
   margin-bottom: 16px;
 }
 
-.dash-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(320px, 1fr);
-  gap: 16px;
-  margin-bottom: 16px;
-}
-
 .accounts-block {
   overflow: hidden;
-}
-
-@media (max-width: 1200px) {
-  .dash-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

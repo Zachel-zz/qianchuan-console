@@ -1,0 +1,176 @@
+{
+  "provider": "douyin_visible_chrome_page",
+  "status": "partial_metadata_unavailable",
+  "started_at": "2026-12-14T14:38:40+00:00",
+  "creator": "",
+  "source_page": "",
+  "selection_file": "",
+  "selection": "explicit_works",
+  "selection_description": "2 explicit work URLs",
+  "requested_recent_non_pinned": 5,
+  "requested_limit": 0,
+  "requested_work_ids": [],
+  "requested_assets": [
+    "caption",
+    "primary"
+  ],
+  "commerce_detail_requested": false,
+  "input_identity": {
+    "mode": "explicit_works",
+    "creator": "",
+    "source_page": "",
+    "selection_file": "",
+    "videos": [
+      "https://www.douyin.com/video/7718366808093441254",
+      "https://www.douyin.com/video/7711262709660432315"
+    ],
+    "recent": 5,
+    "limit": 0,
+    "selected_ids": [],
+    "assets": "primary,caption",
+    "commerce_detail": false
+  },
+  "zip_requested": false,
+  "cookies_exported": false,
+  "signature_generation": false,
+  "warnings": [
+    "1 selected works had no retrievable media metadata"
+  ],
+  "works": [
+    {
+      "aweme_id": "7718366808093441254",
+      "type": "视频",
+      "author": "Flower says wonderful官方旗舰店",
+      "title": "温柔韩系毛领大衣，氛围感满满 #拿捏韩剧氛围感的大衣 #冬季显高搭配 #时髦精的冬天这样穿 #韩系穿搭 #温柔风穿搭",
+      "create_time": 1797072312,
+      "publish_time": "2026-12-12T18:45:12+08:00",
+      "digg_count": 8,
+      "share_count": 2,
+      "comment_count": 0,
+      "collect_count": 3,
+      "recommend_count": 0,
+      "is_pinned": false,
+      "source_url": "https://www.douyin.com/video/7718366808093441254",
+      "cover_url": "https://p3-pc-sign.douyinpic.com/tos-cn-p-0015/oALACJ1Id5gBOBHJgFCbpfiQiAAegBj6cX5iiA~tplv-dy-resize-origshort-autoq-75:330.jpeg?lk3s=138a59ce&x-expires=2112616800&x-signature=a5ESNcO65C0ostDoMQNNFXTtGvs%3D&from=327834062&s=PackSourceEnum_AWEME_DETAIL&se=false&sc=cover&biz_tag=pcweb_cover&l=2026121422393358411F50EE9EA3BCDB75",
+      "music_title": "상자 속 이야기（降速版）",
+      "music_author": "RIEUN_Extra",
+      "music_unavailable_reason": "",
+      "creator_snapshot": {
+        "nickname": "Flower says wonderful官方旗舰店",
+        "platform_account": "flowersaysstudio",
+        "stable_creator_id": "MS4wLjABAAAAZdAgOb13mGoHqBHo9KLcP84tANH6qa9Kne-jMEKni4Z623hPVFDZdejGVncUo11b",
+        "profile_url": "https://www.douyin.com/user/MS4wLjABAAAAZdAgOb13mGoHqBHo9KLcP84tANH6qa9Kne-jMEKni4Z623hPVFDZdejGVncUo11b",
+        "bio": "Flowersays\n一家做衣服的花店～\n你知道世界上有多少种花吗？",
+        "followers": 19684,
+        "total_likes": 7602,
+        "snapshot_at": "2026-12-14T14:42:45+00:00",
+        "source": "current_work_detail"
+      },
+      "source_page_type": "selection",
+      "source_keyword": "",
+      "source_rank": 0,
+      "selection_reason": "明确作品",
+      "selection_rank": 1,
+      "local_folder": "03_作品素材\\001_20261212_Flower says wonderful官方旗_温柔韩系毛领大衣，氛围感满满 #拿捏韩剧氛围感的大衣 #冬季显高搭配 #时髦精的冬天这样穿_7718366808093441254",
+      "downloads": {
+        "video": {
+          "status": "downloaded",
+          "file": "视频.mp4",
+          "bytes": 1247176,
+          "host": "v26-web.douyinvod.com"
+        },
+        "cover": {
+          "status": "not_requested",
+          "file": "",
+          "bytes": 0
+        },
+        "music": {
+          "status": "not_requested",
+          "file": "",
+          "bytes": 0
+        },
+        "caption": {
+          "status": "created",
+          "file": "发布文案.txt",
+          "bytes": 156
+        }
+      },
+      "download_status": "完成"
+    },
+    {
+      "aweme_id": "7711262709660432315",
+      "type": "视频",
+      "author": "",
+      "title": "",
+      "create_time": 0,
+      "publish_time": "",
+      "digg_count": 0,
+      "share_count": 0,
+      "comment_count": 0,
+      "collect_count": 0,
+      "recommend_count": null,
+      "is_pinned": false,
+      "source_url": "https://www.douyin.com/video/7711262709660432315",
+      "source_page_type": "selection",
+      "source_keyword": "",
+      "source_rank": 0,
+      "selection_reason": "明确作品",
+      "selection_rank": 2,
+      "local_folder": "03_作品素材\\002_日期未知_作者未知_未命名作品_7711262709660432315",
+      "downloads": {
+        "video": {
+          "status": "not_available",
+          "file": "",
+          "bytes": 0
+        },
+        "cover": {
+          "status": "not_requested",
+          "file": "",
+          "bytes": 0
+        },
+        "music": {
+          "status": "not_requested",
+          "file": "",
+          "bytes": 0
+        },
+        "caption": {
+          "status": "not_available",
+          "file": "",
+          "bytes": 0
+        }
+      },
+      "download_status": "部分完成"
+    }
+  ],
+  "browser_context_mode": "shared_all_context",
+  "browser_launches_total": 1,
+  "browser_launches_owned": 0,
+  "profile_responses_observed": 4,
+  "visible_works_observed": 1,
+  "requested_scroll_rounds": 5,
+  "effective_scroll_budget": 10,
+  "pinned_selected": 0,
+  "recent_selected": 0,
+  "selection_complete": true,
+  "works_selected": 2,
+  "selected_work_ids": [
+    "7718366808093441254",
+    "7711262709660432315"
+  ],
+  "missing_selected_work_ids": [],
+  "missing_metadata_work_ids": [
+    "7711262709660432315"
+  ],
+  "selection_metadata": {
+    "contract": "brandbai.douyin.selection/v1",
+    "page_type": "explicit",
+    "selection_mode": "explicit_urls",
+    "selection_reason": "明确作品",
+    "download": {}
+  },
+  "finished_at": "2026-12-14T14:42:45+00:00",
+  "works_complete": 1,
+  "works_partial": 1,
+  "commerce_anchor_observation": null,
+  "commerce_detail_observation": null
+}

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MCM ELLA 迷你波士顿 · 人群匹配表</title>
+<style>）
+  使用说明（跨平台通用，详见 references/report-style-guide.md）：
+  1. 复制本文件后只替换 {占位} 与注释指定内容，禁止改 CSS / class / 配色；
+  2. 每张人群卡复制整张 .card；主攻=p-main（橙）、可测试=p-test（蓝）、叠加=p-pending（灰）；
+  3. 买点徽章 b-t1/b-t2/b-t3 与 S1 档位颜色保持一致，不得换色；
+  4. ✓ 已验证行必填真实内容侧证据（标题+互动量），无证据的人群降级或淘汰，不得伪造。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{商品名} · 人群匹配表</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  :root{
+    --bg:#faf8f5;--ink:#2b2b2b;--ink2:#4a453f;--muted:#8a8178;--line:#ece7e0;--line2:#e5dfd6;
+    --brown:#3d332b;--brown2:#6b5b4d;--brown3:#8a7a68;
+    --accent:#c25e3c;--accent-soft:#fde8e8;--accent-ink:#b03535;
+    --blue:#2f6bd6;--blue-soft:#e8f0fe;--blue-ink:#1f4a8a;
+    --green:#1f7a4d;--green-soft:#e3f2e8;--amber:#9a6a00;--amber-soft:#fdf0dc;
+    --gray:#9a9a9a;--gray-soft:#ececec;
+    --info:#f4f0ea;--bluebox:#eef4ff;--bluebox-line:#d4e0f5;
+    --radius:14px;--shadow:0 2px 8px rgba(90,70,50,.05);
+  }
+  body{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.7;padding:32px 16px 48px;}
+  .wrap{max-width:1080px;margin:0 auto;}
+  .hero{background:linear-gradient(135deg,var(--brown) 0%,var(--brown2) 55%,var(--brown3) 100%);color:#fff;border-radius:16px;padding:26px 30px;position:relative;overflow:hidden;}
+  .hero::after{content:"";position:absolute;right:-60px;top:-60px;width:240px;height:240px;border-radius:50%;background:rgba(255,255,255,.06);}
+  .hero .brand{font-size:13px;letter-spacing:2px;opacity:.85;font-weight:600;}
+  .hero h1{font-size:26px;margin:6px 0 2px;font-weight:700;}
+  .hero .model{font-size:15px;opacity:.9;}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;}
+  .chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:4px 12px;font-size:12.5px;}
+  .chip b{font-weight:700;}
+  .how{margin-top:18px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:12.5px;color:#5a5148;}
+  .how b{color:var(--brown);}
+  .sec-title{font-size:18px;font-weight:700;margin:28px 0 12px;color:var(--brown);}
+  .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;box-shadow:var(--shadow);margin-bottom:12px;}
+  .card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;}
+  .pname{font-size:16px;font-weight:800;color:var(--brown);}
+  .prio{font-size:12.5px;font-weight:800;border-radius:8px;padding:3px 10px;color:#fff;}
+  .p-main{background:var(--accent);} .p-test{background:var(--blue);} .p-pending{background:var(--gray);}
+  .rowline{font-size:13px;color:var(--ink2);margin:8px 0;line-height:1.65;}
+  .rowline b{color:var(--brown);}
+  .rowline .lb{display:inline-block;min-width:4.2em;color:var(--muted);font-weight:700;font-size:12.5px;}
+  .bps{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px;}
+  .bp{font-size:12px;border-radius:999px;padding:2px 10px;font-weight:600;}
+  .b-t1{background:var(--accent-soft);color:var(--accent-ink);} .b-t2{background:var(--blue-soft);color:var(--blue-ink);} .b-t3{background:var(--gray-soft);color:#777;}
+  .verified{font-size:12px;color:var(--muted);background:#f4f7fb;border-radius:6px;padding:4px 10px;display:inline-block;}
+  .verified b{color:var(--green);}
+  .scores{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12.5px;color:#6f675e;}
+  .score-item{display:flex;align-items:center;gap:6px;}
+  .bar{width:64px;height:7px;border-radius:4px;background:#eee;overflow:hidden;}
+  .bar i{display:block;height:100%;border-radius:4px;background:var(--accent);}
+  .num-s{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .lay{font-size:12.5px;color:#6f675e;}
+  .lay b{color:var(--brown);}
+  .next{margin-top:14px;background:var(--info);border-radius:12px;padding:12px 16px;font-size:13px;color:#5a5148;}
+  .next b{color:var(--brown);}
+  /* 样例兼容组件（预制 class，禁止自行扩展新 class） */
+  .imgs{display:flex;gap:12px;margin-top:16px;}
+  .imgs img{flex:1;min-width:0;border-radius:10px;max-height:200px;object-fit:cover;display:block;}
+  .num{font-weight:700;color:var(--brown);font-size:12.5px;}
+  .foot{font-size:12px;color:#a29a90;margin-top:30px;padding-top:14px;border-top:1px solid var(--line2);}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div class="brand">MCM · 轻奢入门</div>
+    <h1>ELLA 迷你 LAURETOS 波士顿包</h1>
+    <div class="model">S2 人群匹配表 · 干邑色经典老花 · 输入 = 买点库</div>
+    <div class="chips">
+      <span class="chip">经典 <b>干邑老花</b></span>
+      <span class="chip">手提+斜挎 <b>一包两背</b></span>
+      <span class="chip">对标 <b>LV nano speedy</b> 同包型</span>
+    </div>
+    <div class="imgs"><img src="./mcm-main.jpg" alt="MCM ELLA 迷你波士顿"></div>
+  </div>
+
+  <div class="how"><b>人群怎么来：</b>这是轻奢包品类，决策逻辑和前几个完全不同——不是"功能痛点"，是<b>"第一只大牌包的身份仪式感"</b>。从买点倒推 + 抖音内容侧验证。</div>
+
+  <div class="sec-title">4 张人群卡 · 主攻 2 / 可测试 1 / 叠加 1</div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">① 攒第一只轻奢包的职场新人</span><span class="prio p-main">主攻</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>22–28 岁，工作 1–3 年的女生</b>。兴趣：刷大牌包开箱、入门攻略、中古二手；买包看"经典老花不踩雷、背几年不过时、二手保值"，预算 1 万内想拥有人生第一只大牌包。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>怕买贵、怕买错款、怕过时背不出手。<b>动机：</b>MCM 是轻奢入门门槛、经典老花保值、波士顿包型对标 LV nano speedy。<b>顾虑：</b>这个价位会不会不够大牌、是不是过时款。</div>
+    <div class="bps"><span class="bp b-t1">经典老花/轻奢入门</span><span class="bp b-t3">一包两背</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"人生第一只大牌包选它不踩雷"</b>，用"和 LV 同包型、老花保值"降低决策焦虑。</div>
+    <div class="rowline"><span class="lb">触达</span>大牌包入门攻略、柜姐开箱对比；话题 <b>#第一个大牌包 #轻奢入门 #MCM</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> "人生第一个大牌包"<b>6 万赞</b>；大牌包合集 2.9 万赞</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div><div class="score-item">付费 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div><div class="score-item">规模 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">② 小个子精致女生（怕大包压身高）</span><span class="prio p-main">主攻</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>150–160 cm 女生</b>。兴趣：刷小个子穿搭、显高技巧；买包最怕"小包显矮、大包像偷背妈妈的"，对包身比例极度敏感。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>斜挎包过大不精致、压身高。<b>动机：</b>波士顿迷你不压个子、肩带多档调节、斜挎刚好卡腰线显瘦。<b>顾虑：</b>这么小能不能装下东西。</div>
+    <div class="bps"><span class="bp b-t1">迷你不压身高</span><span class="bp b-t2">小身材大容量</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"150 也能背的精致小包" </b>，拍不同身高上身对比+容量实测（塞得下手机气垫口红）。</div>
+    <div class="rowline"><span class="lb">触达</span>小个子穿搭、身高上身实测内容；话题 <b>#小个子穿搭 #迷你包 #斜挎包</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 柜姐反复讲"150 闭眼冲""不压身高"；上身对比内容稳定</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:80%"></i></div><span class="num">8</span></div><div class="score-item">付费 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">规模 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">③ 复古美拉德穿搭党</span><span class="prio p-test">可测试</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>25–35 岁，追复古/老钱风穿搭</b>。兴趣：美拉德色系、 vintage、秋冬大衣搭配；干邑色是她们的本命色。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>包要配大衣、不能太休闲。<b>动机：</b>干邑色=复古氛围感，一年四季耐看、搭大衣绝配。<b>顾虑：</b>夏天会不会太闷。</div>
+    <div class="bps"><span class="bp b-t1">干邑老花复古</span><span class="bp b-t3">四季百搭</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"干邑色配大衣的复古氛围感"</b>，做秋冬穿搭一套图。</div>
+    <div class="rowline"><span class="lb">触达</span>秋冬穿搭一衣多搭、美拉德色系内容；话题 <b>#美拉德 #复古穿搭 #老钱风</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 柜姐"干邑色复古氛围万年耐看"；美拉德内容是持续热点</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">付费 <div class="bar"><i style="width:70%"></i></div><span class="num">7</span></div><div class="score-item">规模 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span class="pname">④ 送礼人群（男友/纪念日）</span><span class="prio p-pending">叠加</span></div>
+    <div class="rowline"><span class="lb">画像</span><b>25–35 岁男性或生日/纪念日送礼场景</b>。买的人不懂包，要"不出错、有牌子、女生都爱"。</div>
+    <div class="rowline"><span class="lb">心理</span><b>痛点：</b>不懂女包怕买错色。<b>动机：</b>MCM 牌子硬、经典款不出错、礼盒有仪式感。<b>顾虑：</b>颜色/尺码会不会不合。</div>
+    <div class="bps"><span class="bp b-t3">品牌辨识度</span><span class="bp b-t3">经典款不出错</span></div>
+    <div class="rowline"><span class="lb">打动</span>主打 <b>"送女友不踩雷的第一只大牌包"</b>，拍礼盒开箱。</div>
+    <div class="rowline"><span class="lb">触达</span>礼物攻略、节日节点内容；话题 <b>#送女友礼物 #生日礼物</b>。</div>
+    <span class="verified"><b>✓ 已验证</b> 礼物标签内容稳定存在（MCM 礼盒开箱）</span>
+    <div class="scores"><div class="score-item">匹配 <div class="bar"><i style="width:60%"></i></div><span class="num">6</span></div><div class="score-item">付费 <div class="bar"><i style="width:90%"></i></div><span class="num">9</span></div><div class="score-item">规模 <div class="bar"><i style="width:50%"></i></div><span class="num">5</span></div></div>
+  </div>
+
+  <div class="next"><b>这单的关键判断：</b>MCM 的核心不是"包好不好用"，是<b>"第一只大牌包的身份感"</b>——内容要打"入门不踩雷+保值+小个子友好"，而不是讲材质参数。⚠ 注意：市面上有"平替 MCM"内容在分流，正品话术要强化"专柜/正品/保值"差异化。</div>
+
+  <div class="foot">由「persona-mining」Skill 生成 · 输入 = MCM 买点库 · 抖音内容侧证据检索于 2026-10-28</div>
+</body>
+</html>

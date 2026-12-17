@@ -1,0 +1,13 @@
+# 豆包爆款复刻 · Recreate reference video prompts in Doubao for Seedance and Kling
+
+> 豆包爆款复刻、豆包工作、视频反推提示词、可灵、Seedance。在豆包工作环境读取参考片，拆解动作、声音和镜头，生成适配目标模型的提示词。只在明确使用豆包工作或要求豆包专版时使用。需要通用反推时用 reverse-video-prompt。
+
+豆包工作中可读的参考片和目标视频模型。平台访问及生成额度由宿主提供。
+
+- [Skill](https://github.com/zhengzhentao86/doubao-reverse-video-prompt/blob/main/SKILL.md)
+- [Install](https://github.com/zhengzhentao86/doubao-reverse-video-prompt/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/doubao-reverse-video-prompt/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/doubao-reverse-video-prompt/blob/main/docs/FAQ.md)
+- [中文导航](https://zhengzhentao86.github.io/ai-ecommerce-skills/doubao-reverse-video-prompt.html)
+
+本仓库公开可见，未提供独立的开源许可证。商用、改编或再分发前请向作者确认授权。

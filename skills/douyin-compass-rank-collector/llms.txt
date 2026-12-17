@@ -1,0 +1,13 @@
+# 抖音罗盘爆款榜采集 · Collect authorized Douyin Compass rankings and summarize competitor videos
+
+> 抖音罗盘、抖店罗盘、行业榜单采集、竞品视频采集、爆款视频榜单。从有权限的抖店罗盘整理竞品视频榜单，保留指标口径，交付素材清单与共性分析。需要读取抖店后台行业排行时使用。只对比自有视频时用 S6。
+
+已授权的抖店罗盘账号、类目、时间、榜单与数量。飞书交付需要 lark-cli 及写入权限。
+
+- [Skill](https://github.com/zhengzhentao86/douyin-compass-rank-collector/blob/main/SKILL.md)
+- [Install](https://github.com/zhengzhentao86/douyin-compass-rank-collector/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/douyin-compass-rank-collector/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/douyin-compass-rank-collector/blob/main/docs/FAQ.md)
+- [中文导航](https://zhengzhentao86.github.io/ai-ecommerce-skills/douyin-compass-rank-collector.html)
+
+本仓库公开可见，未提供独立的开源许可证。商用、改编或再分发前请向作者确认授权。

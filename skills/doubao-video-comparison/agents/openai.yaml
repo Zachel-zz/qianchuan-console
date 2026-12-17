@@ -1,0 +1,4 @@
+interface:
+  display_name: "多视频对比复盘 S6"
+  short_description: "比较好差两组短视频的开头、证明动作与节奏，提炼可复拍模板"
+  default_prompt: "使用 $doubao-video-comparison，A 组是跑量素材，B 组是低消耗素材。对比开头和产品出场时间，找反例，再给一条下轮测试方案。"

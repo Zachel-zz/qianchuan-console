@@ -1,0 +1,13 @@
+# 多视频对比复盘 S6｜批量视频分析、千川素材复盘与爆款规律提取
+
+> 多视频对比复盘、批量视频分析、千川素材复盘、竞品对照与爆款模板提炼。用户问哪些素材能跑量、好差两组有何区别、同行比我强在哪、一个品类怎么拍时使用。可用自备文件、链接或表格，也可在具备授权时使用蝉妈妈或抖店罗盘，输出 HTML 对照报告与可复拍模板。只拆一条视频优先用 S5。Video comparison, A/B creative review, winning ad patterns.
+
+同口径的两组视频及分组依据，或带链接和指标的表格。自备素材无需蝉妈妈。抽帧需 FFmpeg，平台数据另需授权。
+
+- [Skill](https://github.com/zhengzhentao86/doubao-video-comparison/blob/main/SKILL.md)
+- [Installation](https://github.com/zhengzhentao86/doubao-video-comparison/blob/main/docs/INSTALLATION.md)
+- [Example](https://github.com/zhengzhentao86/doubao-video-comparison/blob/main/docs/EXAMPLES.md)
+- [FAQ](https://github.com/zhengzhentao86/doubao-video-comparison/blob/main/docs/FAQ.md)
+- [Related skills](https://zhengzhentao86.github.io/ai-ecommerce-skills/)
+
+License: MIT

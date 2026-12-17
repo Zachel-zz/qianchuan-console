@@ -69,6 +69,52 @@ class Settings(BaseSettings):
     material_video_proxy_headers: str = ""
     material_video_proxy_timeout: float = 15.0
 
+    # ---------- 原片拉片 LLM（OpenAI 兼容协议，智谱 GLM / 豆包 / Kimi 等均可接入） ----------
+    # 总开关：不配置 api_key 时拉片功能整体不可用，诊断面板显示「未配置」而非报错
+    material_llm_enabled: bool = True
+    # OpenAI 兼容 base_url：智谱 https://open.bigmodel.cn/api/paas/v4；火山方舟 https://ark.cn-beijing.volces.com/api/v3
+    material_llm_base_url: str = "https://open.bigmodel.cn/api/paas/v4"
+    material_llm_api_key: str = ""
+    # 默认拉片模型：日常批量周报用 GLM 5.3 Flash（低成本）；重点素材精拉建议 GLM 5.4 / Qwen 4 Max
+    material_llm_model: str = "glm-5.3-flash"
+    # 精拉模型（面板单条「深度拉片」按钮使用），留空则回落到 material_llm_model
+    material_llm_pro_model: str = ""
+    # 抽帧：每 N 秒一帧，最多取 max_frames 帧（控制 token 成本）
+    material_llm_frame_interval_sec: int = 3
+    material_llm_max_frames: int = 12
+    material_llm_timeout: float = 180.0
+
+    # ---------- 火山方舟（Doubao-Seed-2.1-lite）：拉片默认 provider ----------
+    # 配了 ark_api_key 就整体切到方舟（帧模式 + 视频模式都走方舟）；
+    # 留空时回退上面的智谱配置，回退只改 env、不改代码。key 只从环境变量读，不打日志不下发前端。
+    ark_base_url: str = "https://ark.cn-beijing.volces.com/api/v3"
+    ark_api_key: str = ""
+    # 模型 ID：方舟控制台「开通管理」里的模型名称，形如 doubao-seed-2-1-lite-260915
+    ark_model: str = "doubao-seed-2-1-lite-260915"
+    # 视频模式（第二档，默认开）：整段原片作为视频输入，服务端抽帧 + 听内嵌音频，
+    # 可替代本地 ASR；任何失败都降级到帧模式（第一档）。
+    material_llm_video_enabled: bool = True
+    # 视频抽帧率：2 fps 足够看清服装款式与字幕，再高 token 线性涨
+    material_llm_video_fps: int = 2
+    # 视频理解是长请求（11 秒片实测 2 分钟级），超时至少 600 秒
+    material_llm_video_timeout: float = 600.0
+    # 单视频输入 token 上限（方舟公示 80K）：上传前按 fps × 时长粗筛，超限直接降级帧模式
+    material_llm_video_token_limit: int = 80000
+
+    # ---------- 拉片前本地语音转写（faster-whisper，CPU） ----------
+    # 总开关：关闭后拉片只用画面，不跑 ASR（批量赶时间 / CPU 紧张时一键关）
+    material_asr_enabled: bool = True
+    # 独立环境解释器，留空用 <项目根>/.asr-venv/Scripts/python.exe（不污染 backend/.venv）
+    material_asr_python: str = ""
+    # 转写脚本，留空用 <backend>/data/asr_transcribe.py
+    material_asr_script: str = ""
+    # 输出/缓存目录，留空用 <backend>/data/asr_out；已有 <stem>.asr.json 直接复用
+    material_asr_out_dir: str = ""
+    material_asr_model: str = "small"
+    # 转写线程数：ASR 是 CPU 密集，默认只吃 4 线程，避免和抽帧/批量拉片抢满 CPU
+    material_asr_threads: int = 4
+    material_asr_timeout: float = 900.0
+
     # 飞书群机器人（只读 MVP）：长连接事件订阅，跟随后端进程启动
     feishu_bot_enabled: bool = True
     feishu_app_id: str = ""
@@ -196,6 +242,11 @@ class Settings(BaseSettings):
     @property
     def is_postgres(self) -> bool:
         return self.database_url.startswith("postgresql")
+
+    @property
+    def llm_uses_ark(self) -> bool:
+        """拉片是否走火山方舟：配了 ARK_API_KEY 就走方舟，否则回退智谱。"""
+        return bool((self.ark_api_key or "").strip())
 
 
 @lru_cache
