@@ -20,7 +20,7 @@ import logging
 import time
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
@@ -509,6 +509,13 @@ def capture(db: Session, advertiser_ids: list[str] | None = None, force: bool = 
                 }
                 continue
             today_new = today_new_ref.get("n", 0)
+            # 创建时间/入池时间回填：素材报表口径（material_create_time_v2），每轮补当天，
+            # 历史缺口按冷却时间补；不依赖用户打开素材排行，失败只降级
+            try:
+                created_sync = sync_report_create_times(db, advertiser_id, token)
+            except Exception as exc:  # noqa: BLE001 - 回填失败不影响素材池落库
+                created_sync = {"todayFilled": 0, "historyFilled": 0, "error": str(exc)[:120]}
+                logger.warning("素材创建时间回填失败 %s：%s", advertiser_id, exc)
             _POOL_STATE[advertiser_id] = {
                 "fetchedAt": now,
                 "total": len(merged),
@@ -516,6 +523,8 @@ def capture(db: Session, advertiser_ids: list[str] | None = None, force: bool = 
                 "unadded": sum(1 for item in merged.values() if not item["inPlan"]),
                 "errors": errors,
                 "todayNew": today_new,
+                "createTimeFilled": created_sync.get("todayFilled", 0)
+                + created_sync.get("historyFilled", 0),
             }
             summary["accounts"] += 1
             summary["items"] += len(merged)
@@ -577,10 +586,11 @@ def _persist(db: Session, advertiser_id: str, merged: dict[str, dict], now: date
                     # 首次采集整池都是历史存量，一律 NULL。
                     plan_joined_at=(now if (not is_first and bool(item["inPlan"])) else None),
                     material_created_at=created,
-                    # 入池时间：优先用素材报表/素材库创建时间作参考（平台没有入池字段），
-                    # 取不到就用本地观测时间，并写明来源；与 first_seen_at 分开存
-                    pool_joined_at=created or now,
-                    pool_joined_source="report_create_time" if created else "local_observed",
+                    # 入池时间只采信平台可核对的时间（素材报表 material_create_time_v2 /
+                    # 素材库 create_time）；平台没给就保持 NULL（未知）。绝不拿本地观测时间
+                    # 冒充，否则首次抓到的历史存量会全部算成「今天新入池」，把当天新增放大。
+                    pool_joined_at=created,
+                    pool_joined_source="report_create_time" if created else "",
                     is_baseline=bool(is_first),
                     seen=True,
                 )
@@ -594,15 +604,15 @@ def _persist(db: Session, advertiser_id: str, merged: dict[str, dict], now: date
             row.plan_joined_at = now
         if created is not None and row.material_created_at is None:
             row.material_created_at = created
-        # 历史行只做一次可追溯的升级：拿到平台创建时间后，把「本地观测入池」升级为
-        # 报表创建时间（平台参考值更准）；拿不到就保持 NULL（未知），
-        # 不拿本轮观测时间把存量素材算成「今天新入池」
-        if (
-            row.material_created_at is not None
-            and row.pool_joined_source != "report_create_time"
-        ):
-            row.pool_joined_at = row.material_created_at
-            row.pool_joined_source = "report_create_time"
+        # 入池时间只用平台创建时间：拿到就覆盖为平台值（旧版本可能把观测时间写进来），
+        # 平台没给的旧版「本地观测」行要清空，否则历史存量会一直被算成当天新增
+        if row.material_created_at is not None:
+            if row.pool_joined_source != "report_create_time":
+                row.pool_joined_at = row.material_created_at
+                row.pool_joined_source = "report_create_time"
+        elif row.pool_joined_source == "local_observed":
+            row.pool_joined_at = None
+            row.pool_joined_source = ""
         row.material_status = str(item.get("status") or "")
         # 平台部分计划不返回审核状态，别用空值抹掉已知的 PASS / REJECT
         row.audit_status = str(item.get("auditStatus") or "") or (row.audit_status or "")
@@ -820,9 +830,9 @@ def new_materials(
 ) -> dict:
     """当天新增素材：入池时间（pool_joined_at）落在北京时间今天的素材，按「已加入投放 / 未加入投放」分档。
 
-    平台没有「直播计划视频素材的入池创建时间」字段，因此入池时间在采集时单独记录：
-    优先取素材报表创建时间（material_create_time_v2 / 素材库 create_time）作参考，
-    取不到时用本地首次观测时间并写 pool_joined_source=local_observed。
+    pool_joined_at 只采信平台可核对的时间：素材报表 material_create_time_v2 或素材库
+    create_time。平台未给出时保持 NULL，计入 unknownJoinCount，**不用本地首次观测时间兜底**
+    （否则首次抓到的历史存量会被算成今天新增，把数量放大）。
     first_seen_at / plan_joined_at 保持原有语义，不参与本判定。
     """
     flags_map = status_flags if status_flags is not None else {}
@@ -832,10 +842,8 @@ def new_materials(
         "unadded": 0,
         "baselineAt": None,
         "available": bool(flags_map),
-        # 入池时间未知（历史存量，本字段上线前已入池）的在投素材，用于界面提示
+        # 入池时间未知（历史存量 / 平台未给创建时间）的在投素材，用于界面提示
         "unknownJoinCount": 0,
-        # 入池时间来自本地观测（平台未给出创建时间）的条数，便于核对口径
-        "localObservedCount": 0,
     }
     if window_start is None or not flags_map:
         return result
@@ -843,6 +851,8 @@ def new_materials(
     rows = db.scalars(
         select(LiveMaterialPoolItem).where(
             LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
+            # 只认平台创建时间口径，杜绝旧版本「本地观测时间」把历史存量算成当天新增
+            LiveMaterialPoolItem.pool_joined_source == "report_create_time",
             LiveMaterialPoolItem.pool_joined_at.is_not(None),
             LiveMaterialPoolItem.pool_joined_at >= start_utc,
         )
@@ -852,9 +862,6 @@ def new_materials(
     result["total"] = len(counted)
     result["added"] = sum(1 for row in counted if row.in_plan)
     result["unadded"] = sum(1 for row in counted if not row.in_plan)
-    result["localObservedCount"] = sum(
-        1 for row in counted if str(row.pool_joined_source or "") == "local_observed"
-    )
     joined = [row.pool_joined_at for row in rows if row.pool_joined_at]
     if joined:
         result["baselineAt"] = (min(joined) + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
@@ -871,9 +878,31 @@ def new_materials(
 
 
 def _parse_create_time(text: str) -> datetime | None:
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+    """平台时间统一解析成北京时间 naive；无法识别的格式返回 None。"""
+    raw = str(text or "").strip()
+    if not raw or raw in ("-", "None", "null"):
+        return None
+    # 报表偶尔回时间戳（秒/毫秒），先按数字处理，避免整列解析失败
+    if raw.isdigit():
+        number = int(raw)
         try:
-            return datetime.strptime(text, fmt)
+            moment = datetime.fromtimestamp(
+                number / 1000 if number > 10_000_000_000 else number, tz=TZ_CN
+            )
+            return moment.replace(tzinfo=None)
+        except (ValueError, OSError, OverflowError):
+            return None
+    for fmt in (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%d",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d",
+    ):
+        try:
+            return datetime.strptime(raw, fmt)
         except ValueError:
             continue
     return None
@@ -882,9 +911,9 @@ def _parse_create_time(text: str) -> datetime | None:
 def sync_material_create_times(db: Session, advertiser_id: str, rows: list[dict]) -> int:
     """把素材报表里的创建时间（material_create_time_v2）回写素材池。
 
-    素材盯盘/大屏链路本来就会拉这份报表（rows 里已带 createTime），回写不额外增加请求。
-    只补不覆盖：material_created_at 为空才写；入池时间优先升级为平台创建时间参考值，
-    已标记 report_create_time 的不再改写，first_seen_at 语义保持不变。
+    入参 rows 形如 [{materialId, createTime}]，来源可以是素材排行出数，也可以是采集时
+    单独拉的报表（sync_report_create_times）。只补不覆盖 material_created_at；
+    入池时间统一升级为平台创建时间参考值，first_seen_at 语义保持不变。
     """
     mapping: dict[str, datetime] = {}
     for item in rows or []:
@@ -928,6 +957,107 @@ def sync_material_create_times(db: Session, advertiser_id: str, rows: list[dict]
 
     run_write(db, _apply, label=f"回写素材创建时间 {advertiser_id}")
     return changed
+
+
+# 素材报表创建时间：当天补最近一轮，历史缺口按冷却时间补一次
+_CREATE_BACKFILL_AT: dict[str, float] = {}
+CREATE_BACKFILL_INTERVAL_SECONDS = 6 * 3600
+CREATE_BACKFILL_DAYS = 90
+CREATE_BACKFILL_MAX_PAGES = 30
+CREATE_TODAY_MAX_PAGES = 5
+
+
+def missing_create_time_count(db: Session, advertiser_id: str) -> int:
+    """素材池里还没有平台创建时间的素材数（入池时间也随之未知）。"""
+    total = db.scalar(
+        select(func.count(LiveMaterialPoolItem.id)).where(
+            LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
+            LiveMaterialPoolItem.material_created_at.is_(None),
+        )
+    )
+    return int(total or 0)
+
+
+def _report_create_time_rows(
+    advertiser_id: str,
+    token: str,
+    start: datetime,
+    end: datetime,
+    max_pages: int,
+) -> list[dict]:
+    """按素材报表口径拉 create_time（material_create_time_v2），返回 [{materialId, createTime}]。"""
+    rows: list[dict] = []
+    page = 1
+    while page <= max_pages:
+        body, _error = mbs._get(
+            mbs.DATA_PATH,
+            {
+                "advertiser_id": str(advertiser_id),
+                "data_topic": mbs.TOPIC,
+                "dimensions": json.dumps(["material_id", "material_create_time_v2"]),
+                "metrics": json.dumps(["stat_cost_for_overall_roi2"]),
+                "filters": json.dumps([{"field": "roi2_material_type_v3", "operator": 7, "values": ["3"]}]),
+                "start_time": start.strftime("%Y-%m-%d %H:%M:%S"),
+                "end_time": end.strftime("%Y-%m-%d %H:%M:%S"),
+                "order_by": json.dumps([{"type": 2, "field": "stat_cost_for_overall_roi2"}]),
+                "page": page,
+                "page_size": 200,
+            },
+            token,
+        )
+        _REQUESTS["n"] += 1
+        if not body:
+            break
+        data = body.get("data") or {}
+        for item in data.get("rows") or []:
+            dims = item.get("dimensions") or {}
+            material_id = str(mbs._gv(dims.get("material_id")) or "").strip()
+            create_time = str(mbs._gv(dims.get("material_create_time_v2")) or "").strip()
+            if not material_id or material_id in ("-", "None"):
+                continue
+            if not create_time or create_time in ("-", "None"):
+                continue
+            rows.append({"materialId": material_id, "createTime": create_time})
+        total_page = int((data.get("page_info") or {}).get("total_page") or 1)
+        if page >= total_page:
+            break
+        page += 1
+    return rows
+
+
+def sync_report_create_times(db: Session, advertiser_id: str, token: str) -> dict:
+    """素材池采集时回填创建时间/入池时间，不依赖用户打开素材排行。
+
+    - 每轮只查「今天」的报表（1-2 页），补齐当天新增素材的创建时间；
+    - 仍有缺口时按 6 小时冷却补一次 90 天历史（覆盖更早素材）；
+    - 报表只覆盖有消耗的素材，纯新且未消耗的素材要等出消耗后才补上，属平台数据限制。
+    """
+    result = {"missing": 0, "todayFilled": 0, "historyFilled": 0}
+    result["missing"] = missing_create_time_count(db, advertiser_id)
+    if result["missing"] <= 0:
+        return result
+    now_cn = datetime.now(TZ_CN).replace(tzinfo=None)
+    day_start = now_cn.replace(hour=0, minute=0, second=0, microsecond=0)
+    today_rows = _report_create_time_rows(
+        advertiser_id, token, day_start, now_cn, CREATE_TODAY_MAX_PAGES
+    )
+    result["todayFilled"] = sync_material_create_times(db, advertiser_id, today_rows)
+    result["missing"] = missing_create_time_count(db, advertiser_id)
+    if result["missing"] <= 0:
+        return result
+    if time.time() - _CREATE_BACKFILL_AT.get(str(advertiser_id), 0.0) < CREATE_BACKFILL_INTERVAL_SECONDS:
+        return result
+    history_rows = _report_create_time_rows(
+        advertiser_id,
+        token,
+        day_start - timedelta(days=CREATE_BACKFILL_DAYS),
+        now_cn,
+        CREATE_BACKFILL_MAX_PAGES,
+    )
+    result["historyFilled"] = sync_material_create_times(db, advertiser_id, history_rows)
+    result["missing"] = missing_create_time_count(db, advertiser_id)
+    _CREATE_BACKFILL_AT[str(advertiser_id)] = time.time()
+    return result
 
 
 def backfill_join_times(db: Session, advertiser_id: str, days: int = REPORT_BACKFILL_DAYS) -> dict:

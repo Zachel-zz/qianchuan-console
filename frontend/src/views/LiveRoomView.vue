@@ -109,7 +109,7 @@ import { budgetUsageOf, budgetWarningText, isBudgetWarning } from '@/utils/budge
 import { formatUtcDateTime } from '@/utils/format'
 
 const DEFAULT_NEW_MATERIAL_TIP =
-  '当天新增素材：入池时间（pool_joined_at）落在北京时间当天 00:00 后的去重素材数，分「已加入投放」与「未加入投放」两档。千川接口没有直播计划视频素材的入池创建时间，入池时间优先取素材报表创建时间（material_create_time_v2 / 素材库 create_time）作参考，取不到时用本系统首次观测时间并标明来源。本字段上线前已入池的历史存量入池时间未知，不计入并单独提示。未加入投放的素材全域也会自动测并消耗，但不可调控（不能追投）。'
+  '当天新增素材：入池时间（pool_joined_at）落在北京时间当天 00:00 后的去重素材数，分「已加入投放」与「未加入投放」两档。千川接口没有直播计划视频素材的入池创建时间，入池时间只采信平台可核对的时间：素材报表创建时间（material_create_time_v2）或素材库 create_time。平台未给出创建时间的素材记为「入池时间未知」，不计入当天新增并单独提示；不用本地首次观测时间兜底，避免历史存量被算成当天新增。未加入投放的素材全域也会自动测并消耗，但不可调控（不能追投）。'
 
 const board = ref({ rooms: [], skipped: [], notes: {}, generatedAt: null })
 const selectedIds = ref([])

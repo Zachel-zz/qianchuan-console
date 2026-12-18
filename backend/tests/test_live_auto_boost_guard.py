@@ -17,10 +17,11 @@ import app.models  # noqa: F401  注册全部 ORM 表
 from app.core.clock import utcnow
 from app.db.base import Base
 from app.models.advertising import Advertiser
-from app.models.live import LiveMaterialPoolItem
+from app.models.live import LiveAutoStopRun, LiveMaterialPoolItem
 from app.schemas import BoostPreviewRequest
 from app.services import (
     auto_boost_service,
+    auto_stop_service,
     boost_service,
     live_scheduler,
     material_board_service,
@@ -216,8 +217,9 @@ def test_persist_records_pool_joined_at_without_touching_first_seen(db):
     db.commit()
     row = db.query(LiveMaterialPoolItem).filter_by(material_id="m1").one()
     assert row.first_seen_at == now
-    assert row.pool_joined_at == now
-    assert row.pool_joined_source == "local_observed"
+    # 平台没给创建时间：入池时间保持未知，不拿观测时间冒充（否则历史存量会被算成今天新增）
+    assert row.pool_joined_at is None
+    assert row.pool_joined_source == ""
 
     # 第二轮平台给了创建时间：入池时间升级为平台参考值，first_seen_at 不动
     later = now + timedelta(minutes=5)
@@ -250,8 +252,31 @@ def test_sync_material_create_times_backfills_pool_from_report(db):
     assert row.first_seen_at is not None
 
 
-def test_new_materials_counts_today_pool_entries_not_platform_create_time(db):
-    """旧口径按 material_created_at 统计；新口径只认入池时间落在今天的素材。"""
+def test_persist_clears_legacy_local_observed_join_time(db):
+    """旧版本用首次观测时间充当入池时间的行，升级后必须清空等平台时间，不能继续计入新增。"""
+    now = utcnow()
+    db.add(_pool_item("legacy", pool_joined_at=now, pool_joined_source="local_observed"))
+    db.commit()
+
+    material_pool_service._persist(db, "adv", {"legacy": _merged_item()}, now + timedelta(minutes=5))
+    db.commit()
+    row = db.query(LiveMaterialPoolItem).filter_by(material_id="legacy").one()
+    assert row.pool_joined_at is None
+    assert row.pool_joined_source == ""
+
+
+def test_utc_window_converts_beijing_dates():
+    """日期筛选按北京时间自然日，转库内 UTC 时首尾各偏移 8 小时。"""
+    from app.api.v1.batch import _utc_window
+
+    start, end = _utc_window("2026-12-18", "2026-12-18")
+    assert start == datetime(2026, 12, 17, 16, 0, 0)
+    assert end == datetime(2026, 12, 18, 16, 0, 0)
+    assert _utc_window("", "") == (None, None)
+
+
+def test_new_materials_only_counts_platform_pool_join_today(db):
+    """只统计「平台创建时间落在今天」的入池素材：本地观测/未知一律不计入。"""
     today_start_cn = datetime.now(TZ_CN).replace(
         hour=0, minute=0, second=0, microsecond=0
     ).replace(tzinfo=None)
@@ -259,8 +284,9 @@ def test_new_materials_counts_today_pool_entries_not_platform_create_time(db):
     db.add(
         _pool_item(
             "today_joined",
+            material_created_at=now,
             pool_joined_at=now,
-            pool_joined_source="local_observed",
+            pool_joined_source="report_create_time",
         )
     )
     db.add(
@@ -272,12 +298,85 @@ def test_new_materials_counts_today_pool_entries_not_platform_create_time(db):
             pool_joined_source="report_create_time",
         )
     )
-    db.add(_pool_item("unknown_joined", pool_joined_at=None))
+    # 旧版本把首次观测时间当入池时间写入的脏数据：不允许再计入
+    db.add(_pool_item("legacy_observed", pool_joined_at=now, pool_joined_source="local_observed"))
+    db.add(_pool_item("unknown_joined", pool_joined_at=None, pool_joined_source=""))
     db.commit()
 
     result = material_pool_service.new_materials(db, "adv", today_start_cn, {"x": {}})
     assert result["total"] == 1
     assert result["added"] == 1
     assert result["unadded"] == 0
-    assert result["localObservedCount"] == 1
     assert result["unknownJoinCount"] == 1
+
+
+# ---------------- 创建时间解析 / 判定流水分页 ----------------
+
+
+def test_parse_create_time_accepts_report_formats():
+    """报表日期字段可能是秒级/毫秒级时间戳或多种文本格式，都要能解析。"""
+    parse = material_pool_service._parse_create_time
+    assert parse("2026-12-18 08:39:11") == datetime(2026, 12, 18, 8, 39, 11)
+    assert parse("2026-12-18 08:39") == datetime(2026, 12, 18, 8, 39)
+    assert parse("2026-12-18") == datetime(2026, 12, 18, 0, 0)
+    assert parse("2026-12-18T08:39:11") == datetime(2026, 12, 18, 8, 39, 11)
+    assert parse("2026/12/18 08:39:11") == datetime(2026, 12, 18, 8, 39, 11)
+    assert parse("") is None
+    assert parse("-") is None
+    moment = datetime(2026, 12, 18, 8, 39, 11, tzinfo=TZ_CN)
+    assert parse(str(int(moment.timestamp()))) == datetime(2026, 12, 18, 8, 39, 11)
+    assert parse(str(int(moment.timestamp() * 1000))) == datetime(2026, 12, 18, 8, 39, 11)
+
+
+def test_auto_stop_runs_paginates_and_filters_by_date(db):
+    base = datetime(2026, 12, 18, 2, 0, 0)
+    for index in range(3):
+        db.add(
+            LiveAutoStopRun(
+                advertiser_id="adv",
+                scenario="STOP_SESSION_LOW_ROI",
+                rule="STOP_SESSION_LOW_ROI",
+                plan_id=f"p{index}",
+                session_start_at="2026-12-18 10:00:00",
+                hour_index=1,
+                status="triggered",
+                created_at=base + timedelta(hours=index),
+            )
+        )
+    db.add(
+        LiveAutoStopRun(
+            advertiser_id="adv",
+            scenario="STOP_SESSION_LOW_ROI",
+            rule="STOP_SESSION_LOW_ROI",
+            plan_id="old",
+            session_start_at="2026-12-15 10:00:00",
+            hour_index=1,
+            status="triggered",
+            created_at=base - timedelta(days=3),
+        )
+    )
+    db.commit()
+
+    first = auto_stop_service.runs(
+        db,
+        advertiser_id="adv",
+        start=base - timedelta(hours=1),
+        end=base + timedelta(days=1),
+        page=1,
+        page_size=2,
+    )
+    assert first["total"] == 3
+    assert len(first["items"]) == 2
+    assert first["pageSize"] == 2
+    second = auto_stop_service.runs(
+        db,
+        advertiser_id="adv",
+        start=base - timedelta(hours=1),
+        end=base + timedelta(days=1),
+        page=2,
+        page_size=2,
+    )
+    assert len(second["items"]) == 1
+    # 不传区间时包含历史行
+    all_rows = auto_stop_service.runs(db, advertiser_id="adv", page=1, page_size=10)
+    assert all_rows["total"] == 4

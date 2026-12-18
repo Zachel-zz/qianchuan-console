@@ -10,12 +10,20 @@
     />
 
     <div class="big-event__toolbar">
+      <DateRangePicker
+        :period="period"
+        :model-value="customRange"
+        :extra-presets="ALL_PRESET"
+        @change="onDateRangeChange"
+      />
       <el-button type="primary" size="small" @click="openCreate">新增窗口</el-button>
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-      <span class="muted big-event__meta">共 {{ rows.length }} 个窗口，广告主留空表示全账户生效</span>
+      <span class="muted big-event__meta">
+        共 {{ filteredRows.length }} 个窗口，广告主留空表示全账户生效
+      </span>
     </div>
 
-    <el-table v-loading="loading" :data="rows" size="small" empty-text="暂无大场活动窗口">
+    <el-table v-loading="loading" :data="pageRows" size="small" empty-text="暂无大场活动窗口">
       <el-table-column label="生效范围" min-width="200">
         <template #default="{ row }">
           <el-tag v-if="!row.advertiserId" size="small" type="warning" effect="plain">全账户生效</el-tag>
@@ -48,6 +56,18 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="big-event__pager">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[10, 20, 50, 100, 200]"
+        :total="filteredRows.length"
+        size="small"
+        background
+        layout="total, sizes, prev, pager, next"
+      />
+    </div>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑大场活动窗口' : '新增大场活动窗口'" width="520px">
       <el-form label-position="top">
@@ -87,7 +107,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -96,9 +116,18 @@ import {
   fetchBigEventWindows,
   updateBigEventWindow,
 } from '@/api/modules/batch'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { useAccountStore } from '@/stores/account'
+import { resolvePresetRange } from '@/utils/dateRange'
 
 const accountStore = useAccountStore()
+
+// 窗口列表是「生效区间」，默认看全部；选了时间范围就按与区间有交集筛选
+const ALL_PRESET = [{ value: 'all', label: '全部', displayText: '全部时间' }]
+const period = ref('all')
+const customRange = ref([])
+const page = ref(1)
+const pageSize = ref(10)
 
 const rows = ref([])
 const loading = ref(false)
@@ -122,6 +151,39 @@ const advertiserOptions = computed(() =>
 
 const accountName = (advertiserId) =>
   advertiserOptions.value.find((item) => item.advertiserId === advertiserId)?.name || advertiserId
+
+const range = computed(() => {
+  if (period.value === 'custom') return customRange.value || []
+  return resolvePresetRange(period.value) || []
+})
+
+// 生效区间与所选时间范围有交集即保留；选的日期落在窗口内也算
+const filteredRows = computed(() => {
+  const [start, end] = range.value
+  if (!start || !end) return rows.value
+  return rows.value.filter((row) => {
+    const rowStart = row.startDate || ''
+    const rowEnd = row.endDate || rowStart
+    return rowStart <= end && rowEnd >= start
+  })
+})
+
+const pageRows = computed(() => {
+  const begin = (page.value - 1) * pageSize.value
+  return filteredRows.value.slice(begin, begin + pageSize.value)
+})
+
+const onDateRangeChange = ({ period: nextPeriod, startDate, endDate }) => {
+  if (nextPeriod === 'custom') customRange.value = [startDate, endDate]
+  period.value = nextPeriod
+  page.value = 1
+}
+
+// 筛选或数据变化后页码越界时回退到最后一页，避免出现空白页
+watch([filteredRows, pageSize], () => {
+  const maxPage = Math.max(1, Math.ceil(filteredRows.value.length / pageSize.value))
+  if (page.value > maxPage) page.value = maxPage
+})
 
 const load = async () => {
   loading.value = true
@@ -233,5 +295,11 @@ onMounted(load)
 
 .big-event__meta {
   font-size: 12px;
+}
+
+.big-event__pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
 }
 </style>
