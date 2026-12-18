@@ -1357,6 +1357,8 @@ def live_library_page(
     advertiser_id: str,
     keyword: str = "",
     tag_id: str = "",
+    sort: str = "",
+    order: str = "desc",
     page: int = 1,
     page_size: int = 10,
 ) -> dict:
@@ -1419,7 +1421,20 @@ def live_library_page(
             if any(tag["id"] in tag_ids for tag in tags_map.get(str(row.material_id), []))
         ]
 
-    rows.sort(key=lambda row: (-(row.cost_today or 0), str(row.material_id)))
+    if str(sort or "").strip().lower() in ("create_time", "createtime", "created_at"):
+        # 创建时间排序必须在全量结果上做，不能只排当前页；空值固定排最后
+        def _created(row: LiveMaterialPoolItem):
+            return row.pool_joined_at or row.material_created_at
+
+        descending = str(order or "desc").strip().lower() != "asc"
+        known = [row for row in rows if _created(row) is not None]
+        unknown = [row for row in rows if _created(row) is None]
+        known.sort(
+            key=lambda row: (_created(row), str(row.material_id)), reverse=descending
+        )
+        rows = known + unknown
+    else:
+        rows.sort(key=lambda row: (-(row.cost_today or 0), str(row.material_id)))
 
     total = len(rows)
     page = result["page"]

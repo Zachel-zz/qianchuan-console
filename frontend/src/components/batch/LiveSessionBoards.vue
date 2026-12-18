@@ -83,6 +83,15 @@
             <el-option v-for="tag in tagList" :key="tag.id" :label="tag.name" :value="tag.id" />
           </el-select>
           <el-button size="small" @click="openTagManager">标签管理</el-button>
+          <!-- 手动刷新：追投状态强制回源，绕过 60 秒快照缓存 -->
+          <el-button
+            size="small"
+            :loading="libraryLoading || taskLoading"
+            title="强制刷新素材与追投状态（跳过缓存）"
+            @click="refreshAll"
+          >
+            刷新
+          </el-button>
         </div>
       </div>
 
@@ -126,7 +135,7 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" width="150">
+        <el-table-column prop="createTime" label="创建时间" width="160" sortable="custom">
           <template #default="{ row }">
             <span class="muted">{{ row.createTime || '—' }}</span>
           </template>
@@ -241,7 +250,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { fetchControlTasks, fetchLiveLibrary } from '@/api/modules/batch'
 import { fetchMaterialRank } from '@/api/modules/ops'
@@ -408,18 +417,37 @@ const taskIndex = ref({})
 const pausedTaskIds = ref(new Set())
 // 曾在任务素材清单里、本次已不在任何任务清单里的素材
 const removedMaterialIds = ref(new Set())
+const taskLoading = ref(false)
+// 追投状态快照：后端 TTL 60 秒，切页先拿上次快照；过期时后端后台刷新，
+// 前端隔几秒再取一次，最多追 3 次，避免无限轮询
+const TASK_STALE_RETRY_MS = 4000
+const TASK_STALE_MAX_RETRIES = 3
+let taskStaleTimer = null
+let taskStaleRetries = 0
 
-const loadMaterialTasks = async () => {
+const scheduleTaskStaleRetry = () => {
+  if (taskStaleTimer || taskStaleRetries >= TASK_STALE_MAX_RETRIES) return
+  taskStaleRetries += 1
+  taskStaleTimer = setTimeout(() => {
+    taskStaleTimer = null
+    loadMaterialTasks(false)
+  }, TASK_STALE_RETRY_MS)
+}
+
+const loadMaterialTasks = async (force = false) => {
   taskIndex.value = {}
   pausedTaskIds.value = new Set()
   removedMaterialIds.value = new Set()
   if (!props.advertiserId || !props.planId) return
+  taskLoading.value = true
   try {
     const data = await fetchControlTasks(
       {
         advertiserId: props.advertiserId,
         planId: props.planId,
         marketingGoal: 'LIVE_PROM_GOODS',
+        // 手动刷新强制回源，绕过服务端 60 秒快照
+        refresh: force ? true : undefined,
       },
       { silent: true },
     )
@@ -436,10 +464,30 @@ const loadMaterialTasks = async () => {
     taskIndex.value = map
     pausedTaskIds.value = new Set((data?.pausedTaskIds || []).map(String))
     removedMaterialIds.value = new Set((data?.removedMaterialIds || []).map(String))
+    if (force || !data?.stale) taskStaleRetries = 0
+    if (!force && data?.stale) scheduleTaskStaleRetry()
   } catch (err) {
     taskIndex.value = {}
+  } finally {
+    taskLoading.value = false
   }
 }
+
+// 手动刷新：素材库 + 追投状态全部强制回源
+const refreshAll = () => {
+  taskStaleRetries = 0
+  if (taskStaleTimer) {
+    clearTimeout(taskStaleTimer)
+    taskStaleTimer = null
+  }
+  loadMaterials()
+  loadLibrary()
+  loadMaterialTasks(true)
+}
+
+onBeforeUnmount(() => {
+  if (taskStaleTimer) clearTimeout(taskStaleTimer)
+})
 
 const tasksOf = (row) => taskIndex.value[String(row.materialId)] || []
 
@@ -537,6 +585,25 @@ const loadLibrary = async () => {
   libraryLoading.value = true
   libraryError.value = ''
   try {
+    // 创建时间排序由服务端全量排序后再分页，不能只排当前页
+    if (sortState.value.key === 'createTime') {
+      const data = await fetchLiveLibrary({
+        advertiserId: props.advertiserId,
+        keyword: keyword.value.trim(),
+        tagId: tagFilter.value.join(','),
+        sort: 'create_time',
+        order: sortState.value.order || 'desc',
+        page: libraryPage.value,
+        pageSize: LIBRARY_PAGE_SIZE,
+      })
+      if (seq !== libraryRequestSeq) return
+      sortPool.value = null
+      libraryRows.value = data.items || []
+      libraryTotal.value = data.total || 0
+      auditExcluded.value = data.auditExcluded || 0
+      libraryError.value = data.domainError || ''
+      return
+    }
     if (sortState.value.key) {
       const data = await loadSortPool()
       if (seq !== libraryRequestSeq) return
@@ -570,19 +637,21 @@ const loadLibrary = async () => {
   }
 }
 
-// 表头三角：升序 / 降序各点各的，三列共享同一份排序状态
+// 表头三角：升序 / 降序各点各的，各列共享同一份排序状态；
+// 创建时间走服务端排序，消耗 / 净成交 / ROI 仍用本地全量池（指标来自本场报表）
 const handleSortChange = ({ prop, order }) => {
   const nextKey = order ? String(prop || '') : ''
   const nextOrder = order === 'ascending' ? 'asc' : order === 'descending' ? 'desc' : ''
   if (sortState.value.key === nextKey && sortState.value.order === nextOrder) return
   sortState.value = { key: nextKey, order: nextOrder }
+  if (nextKey === 'createTime') sortPool.value = null
   libraryPage.value = 1
   loadLibrary()
 }
 
 const handlePageChange = () => {
-  // 已排序时数据全在本地池里，翻页只切片，不再请求
-  if (!sortState.value.key) loadLibrary()
+  // 服务端排序 / 未排序时翻页要重新请求；本地排序池只切片，不再请求
+  if (sortState.value.key === 'createTime' || !sortState.value.key) loadLibrary()
 }
 
 const applySearch = () => {
@@ -647,6 +716,11 @@ const reload = () => {
   const hadSort = Boolean(sortState.value.key)
   sortState.value = { key: '', order: '' }
   sortPool.value = null
+  taskStaleRetries = 0
+  if (taskStaleTimer) {
+    clearTimeout(taskStaleTimer)
+    taskStaleTimer = null
+  }
   clearSelection()
   if (hadSort) tableRef.value?.clearSort()
   loadMaterials()
