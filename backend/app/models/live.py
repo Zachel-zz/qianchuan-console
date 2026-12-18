@@ -126,6 +126,10 @@ class LiveMaterialPoolItem(Base):
     __table_args__ = (
         UniqueConstraint("advertiser_id", "material_id", name="uq_material_pool_item"),
         Index("ix_material_pool_adv_seen", "advertiser_id", "seen"),
+        # 大屏「当天新增」按 pool_joined_at 过滤；明细按 in_plan + 未回填过滤。
+        # 600MB+ 的库上不带索引会全表扫，直接拖慢大屏与明细接口。
+        Index("ix_material_pool_adv_joined", "advertiser_id", "pool_joined_at"),
+        Index("ix_material_pool_adv_inplan", "advertiser_id", "in_plan"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

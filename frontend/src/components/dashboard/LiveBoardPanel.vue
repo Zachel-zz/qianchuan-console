@@ -3,7 +3,7 @@
     <div class="panel__head live-board__head">
       <div class="live-board__title">
         <h2 class="panel__title">直播间实时大屏</h2>
-        <span class="tag-soft">{{ rooms.length }} 个直播间</span>
+        <span class="tag-soft">{{ boardUnavailable ? '暂无快照' : `${rooms.length} 个直播间` }}</span>
         <span v-if="selectedIds.length" class="live-board__filter-note">
           已选 {{ rooms.length }}/{{ allRooms.length }}
         </span>
@@ -46,7 +46,7 @@
       type="warning"
       :closable="false"
       show-icon
-      title="大屏刷新失败，展示的是上一次成功的数据"
+      :title="alertTitle"
       :description="errorMessage"
     />
 
@@ -58,10 +58,20 @@
       <div v-else-if="!rooms.length" class="live-board__empty">
         <el-icon class="live-board__empty-icon"><VideoCamera /></el-icon>
         <p class="live-board__empty-title">
-          {{ selectedIds.length ? '选中的直播间已不在播' : '当前没有正在直播的直播间' }}
+          {{
+            boardUnavailable
+              ? '暂无可用快照，请稍后重试'
+              : selectedIds.length
+                ? '选中的直播间已不在播'
+                : '当前没有正在直播的直播间'
+          }}
         </p>
         <p class="live-board__empty-desc">
-          <template v-if="selectedIds.length">
+          <template v-if="boardUnavailable">
+            本次取数超时或失败，且该账户范围还没有成功过的数据；这不是「直播间全空」，
+            请稍后点「刷新」重试。
+          </template>
+          <template v-else-if="selectedIds.length">
             刷新后已下播或读取失败的直播间不再展示，可在上方选择器重新选择。
           </template>
           <template v-else>
@@ -334,6 +344,16 @@ const board = ref({ rooms: [], liveCount: 0, notes: {}, generatedAt: null, skipp
 const materialSort = ref('cost')
 const loading = ref(false)
 const errorMessage = ref('')
+// 服务端明确没有可用快照：页头计数与空态都不能显示 0 / 「没有在播」
+const boardUnavailable = computed(() => board.value?.hasSnapshot === false)
+// 横幅标题：回退快照时写清快照时间；没有快照时明确说「暂无可用快照」，不冒充上次数据
+const alertTitle = computed(() => {
+  if (board.value?.hasSnapshot === false) return '暂无可用快照，请稍后重试'
+  const at = board.value?.snapshotAt || board.value?.generatedAt
+  return at
+    ? `大屏刷新失败，展示 ${formatUtcDateTime(at)} 的上一次成功快照`
+    : '大屏刷新失败，展示的是上一次成功的数据'
+})
 const countdown = ref(0)
 let pollTimer = null
 let countdownTimer = null
@@ -551,16 +571,49 @@ const load = async (manual = false) => {
         { silent: true },
       )
       if (seq !== requestSeq) return
+      // 后端明确「没有成功快照」时不能把上一轮的 0 当成数据展示，直接置空由页面提示
+      if (data?.hasSnapshot === false) {
+        board.value = {
+          ...data,
+          rooms: [],
+          skipped: data?.skipped || [],
+          hasSnapshot: false,
+        }
+        errorMessage.value = data?.notes?.reason || '暂无可用快照，请稍后重试'
+        emit('board-loaded', board.value)
+        return
+      }
       applyBoard(data)
       lastFetchAt = Date.now()
-      errorMessage.value = hasReadFailure(data) && !(data?.rooms || []).length
-        ? '本次刷新有账户读取失败，已保留上一次成功的数据'
-        : ''
+      if (data?.stale) {
+        // 回退快照：横幅写清快照时间，明细入口仍可用（快照里的未知条数照常显示）
+        errorMessage.value =
+          [data?.staleDetail, data?.notes?.stale].filter(Boolean).join('；') ||
+          '本次刷新失败，已回退上一次成功快照'
+      } else {
+        errorMessage.value = hasReadFailure(data) && !(data?.rooms || []).length
+          ? '本次刷新有账户读取失败，已保留上一次成功的数据'
+          : ''
+      }
       // 页面顶部的选择器 / 四个统计与卡片共用这一份 board，不另取数
       emit('board-loaded', board.value)
     } catch (error) {
       if (seq !== requestSeq) return
-      // 失败保留上一份数据，不把大屏清空
+      // 客户端超时/断网：有上次数据就保留；没有就明确提示「暂无可用快照」，不显示 0
+      const hasPrevious = Boolean(board.value?.generatedAt) && (board.value?.rooms || []).length > 0
+      if (!hasPrevious) {
+        board.value = {
+          ...(board.value || {}),
+          rooms: [],
+          skipped: [],
+          generatedAt: null,
+          hasSnapshot: false,
+          stale: true,
+        }
+        errorMessage.value = `暂无可用快照，请稍后重试（${describeApiError(error)}）`
+        emit('board-loaded', board.value)
+        return
+      }
       errorMessage.value = describeApiError(error)
     } finally {
       if (seq === requestSeq) loading.value = false
