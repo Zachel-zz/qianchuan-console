@@ -5,15 +5,16 @@
 # 做的事：
 #   1) 以本脚本所在目录的上一级作为仓库根目录，校验它确实是 git 仓库；
 #   2) 有未提交改动立即中止（不 stash、不 reset、不覆盖任何本地改动）；
-#   3) git fetch origin → 切到 master → git pull --ff-only origin master；
-#   4) 前端存在 frontend\dist（8000 同源模式）时自动 npm run build；5173 开发模式只提示刷新；
-#   5) 安全重启：计划任务 QianchuanOps-Web + 管理员 → scripts\restart-hidden.ps1；
+#   3) 更新前调用 scripts\backup_db.ps1 在线备份数据库；备份失败立即中止，不 fetch/pull；
+#   4) git fetch origin → 切到 master → git pull --ff-only origin master；
+#   5) 前端存在 frontend\dist（8000 同源模式）时自动 npm run build；5173 开发模式只提示刷新；
+#   6) 安全重启：计划任务 QianchuanOps-Web + 管理员 → scripts\restart-hidden.ps1；
 #      没有计划任务时，仅在确认端口上的进程属于本项目后，结束旧进程并用 启动.bat 拉起。
 #
 #   git 解析：优先 PATH；找不到时回退 GitHub Desktop 自带 git 与常见安装目录，找到后全部用绝对路径调用。
 #
-# 边界：不修改数据库、不 force push、不切换或删除其它分支、不动 backend\data 下的运行时数据。
-# 退出码：0 成功；1 环境/仓库校验失败；2 有未提交改动；3 git 操作失败；4 前端构建失败；5 重启失败；6 需手动重启。
+# 边界：不修改数据库内容（备份只读源库）、不 force push、不切换或删除其它分支、不动 backend\data 下的运行时数据。
+# 退出码：0 成功；1 环境/仓库校验失败；2 有未提交改动；3 git 操作失败；4 前端构建失败；5 重启失败；6 需手动重启；7 备份失败。
 
 param(
     [string]$Branch = 'master',
@@ -212,6 +213,20 @@ function Resolve-Npm {
     return $npm
 }
 
+function Resolve-PowerShellHost {
+    if ($PSHOME) {
+        foreach ($name in @('powershell.exe', 'pwsh.exe', 'pwsh')) {
+            $candidate = Join-Path $PSHOME $name
+            if (Test-Path $candidate) { return $candidate }
+        }
+    }
+    foreach ($name in @('powershell.exe', 'pwsh')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd -and $cmd.Source) { return $cmd.Source }
+    }
+    return ''
+}
+
 function Start-Launcher {
     $batPath = Join-Path $root '启动.bat'
     if (-not (Test-Path $batPath)) {
@@ -262,11 +277,11 @@ function Show-Summary {
     Write-Host '==========================================================' -ForegroundColor Cyan
 }
 
-# ---------------- 1/7 环境检查 ----------------
+# ---------------- 1/8 环境检查 ----------------
 Write-Host '==========================================================' -ForegroundColor Cyan
 Write-Host ' 千川盯盘后台 · 一键更新到 master 最新' -ForegroundColor Cyan
 Write-Host '==========================================================' -ForegroundColor Cyan
-Write-Step '[1/7] 检查运行环境'
+Write-Step '[1/8] 检查运行环境'
 
 $script:GitExe = Resolve-GitExe
 if (-not $script:GitExe) {
@@ -288,8 +303,8 @@ if ($versionLines.Count -gt 0) { $gitVersion = $versionLines[0].Trim() }
 if (-not $gitVersion) { $gitVersion = '版本未知' }
 Write-Ok "git：$script:GitExe（$gitVersion）"
 
-# ---------------- 2/7 仓库校验 ----------------
-Write-Step '[2/7] 校验仓库目录'
+# ---------------- 2/8 仓库校验 ----------------
+Write-Step '[2/8] 校验仓库目录'
 
 $topRes = Invoke-Git -Arguments @('rev-parse', '--show-toplevel')
 if ($topRes.Code -ne 0) {
@@ -311,8 +326,8 @@ if ($topPath -ne $rootPath) {
 }
 Write-Ok "仓库根目录：$rootPath"
 
-# ---------------- 3/7 未提交改动检查 ----------------
-Write-Step '[3/7] 检查本地是否有未提交改动'
+# ---------------- 3/8 未提交改动检查 ----------------
+Write-Step '[3/8] 检查本地是否有未提交改动'
 
 $statusRes = Invoke-Git -Arguments @('status', '--porcelain=v1')
 if ($statusRes.Code -ne 0) {
@@ -333,8 +348,51 @@ if ($dirty.Count -gt 0) {
 }
 Write-Ok '工作区干净，没有未提交改动'
 
-# ---------------- 4/7 fetch + 切换 master + pull ----------------
-Write-Step '[4/7] 拉取 origin 最新代码'
+# ---------------- 4/8 更新前备份数据库 ----------------
+Write-Step '[4/8] 备份数据库（更新前）'
+
+$dbPath = Join-Path $root 'backend\data\qianchuan_ops.db'
+if (-not (Test-Path $dbPath)) {
+    Write-Note "数据库文件不存在：$dbPath"
+    Write-Note '视为新装环境，跳过备份，继续更新。'
+} else {
+    $backupScript = Join-Path $root 'scripts\backup_db.ps1'
+    if (-not (Test-Path $backupScript)) {
+        Stop-WithError "找不到备份脚本：$backupScript" @(
+            '请确认 scripts 目录完整（可能被杀毒软件隔离），或联系运维。',
+            '为避免没有备份就更新，本次没有执行 git fetch/pull。'
+        ) 7
+    }
+    $backupHost = Resolve-PowerShellHost
+    if (-not $backupHost) {
+        Stop-WithError '找不到可用的 PowerShell，无法执行更新前备份。' @(
+            '请从开始菜单重新打开 PowerShell 后再运行，或联系运维。',
+            '为避免没有备份就更新，本次没有执行 git fetch/pull。'
+        ) 7
+    }
+    $backupArgs = @('-NoProfile')
+    if ($env:OS -eq 'Windows_NT') { $backupArgs += @('-ExecutionPolicy', 'Bypass') }
+    $backupArgs += @('-File', $backupScript, '-NoPause')
+    Write-Note '正在在线备份数据库（不需要停后端）...'
+    $backupExit = 1
+    try {
+        & $backupHost @backupArgs
+        $backupExit = $LASTEXITCODE
+    } catch {
+        Write-Warn "调用备份脚本失败：$($_.Exception.Message)"
+    }
+    if ($backupExit -ne 0) {
+        Stop-WithError '更新前的数据库备份失败，已中止更新。' @(
+            '尚未执行 git fetch/pull，本地代码保持原样。',
+            '请检查磁盘空间和数据库文件权限，或先双击 备份数据库.bat 查看详细原因。',
+            '修复后重新双击 更新到最新.bat。'
+        ) 7
+    }
+    Write-Ok '更新前数据库备份完成'
+}
+
+# ---------------- 5/8 fetch + 切换 master + pull ----------------
+Write-Step '[5/8] 拉取 origin 最新代码'
 
 $curRes = Invoke-Git -Arguments @('rev-parse', '--abbrev-ref', 'HEAD')
 $curBranch = ''
@@ -438,9 +496,9 @@ if ($newHash -ne $oldHash) {
 }
 
 if (-not $changed) {
-    Write-Step '[5/7] 前端构建'
+    Write-Step '[6/8] 前端构建'
     Write-Note '代码没有变化，跳过前端构建。'
-    Write-Step '[6/7] 重启服务'
+    Write-Step '[7/8] 重启服务'
     Write-Note '代码没有变化，无需重启，现有服务继续运行。'
     Show-Summary -OldShort $oldShort -NewHash $newHash -FileCount 0 -CommitCount 0 -ServiceText '无需重启（代码无变化）'
     Exit-AfterPause 0
@@ -457,8 +515,8 @@ if ($frontendDepsChanged.Count -gt 0) {
     Write-Warn '前端依赖清单有变化，若构建失败请先在 frontend 目录执行 npm install。'
 }
 
-# ---------------- 5/7 前端构建 ----------------
-Write-Step '[5/7] 前端构建'
+# ---------------- 6/8 前端构建 ----------------
+Write-Step '[6/8] 前端构建'
 $distDir = Join-Path $root 'frontend\dist'
 $frontendDir = Join-Path $root 'frontend'
 
@@ -497,8 +555,8 @@ if (Test-Path $distDir) {
     Write-Note '前端源码已更新，浏览器刷新页面即可（Vite 会热更新）；若页面没变化，重启后刷新。'
 }
 
-# ---------------- 6/7 重启服务 ----------------
-Write-Step '[6/7] 重启服务'
+# ---------------- 7/8 重启服务 ----------------
+Write-Step '[7/8] 重启服务'
 
 $isAdmin = Test-IsAdmin
 $taskExists = Test-TaskExists $TaskName
@@ -610,7 +668,7 @@ if ($taskExists) {
     }
 }
 
-# ---------------- 7/7 结果汇总 ----------------
-Write-Step '[7/7] 结果汇总'
+# ---------------- 8/8 结果汇总 ----------------
+Write-Step '[8/8] 结果汇总'
 Show-Summary -OldShort $oldShort -NewHash $newHash -FileCount $fileList.Count -CommitCount $commitCount -ServiceText $serviceText
 Exit-AfterPause $exitCode
