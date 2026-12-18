@@ -115,9 +115,11 @@ class LiveMaterialPoolItem(Base):
     - video/get：千川素材库本地上传视频（含未加入投放），有 create_time 与 source。
 
     因此「是否已加入投放」= material_id 是否出现在上面第一份清单里；
-    「入池时间」记 pool_joined_at：优先取素材报表创建时间（平台没有入池创建时间字段），
-    取不到时用本地首次观测时间并标注来源；「当天新增」按它判定。
-    历史存量（本字段上线前已入池）保持 NULL，不拿首次观测时间冒充。
+    「入池时间」记 pool_joined_at，写入一次后固定：「当天新增」按它判定，
+    「视频」页的「创建时间」列也显示它。老素材取素材报表创建时间
+    （material_create_time_v2 / 素材库 create_time）；部署后首次观测到 in_plan=1
+    的新素材取当时的观测时间（LiveMaterialPoolDeploy 提供部署基线用于区分历史行）。
+    历史行绝不用部署后的时间重新标记，拿不到时间就保持 NULL。
     """
 
     __tablename__ = "live_material_pool_items"
@@ -146,16 +148,32 @@ class LiveMaterialPoolItem(Base):
     # 平台素材创建时间（报表 material_create_time_v2 / 素材库 create_time），UTC。
     # 用于「视频素材」表的「创建时间」列展示，观测时间不参与。
     material_created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # 素材入池时间（UTC）：平台没有「直播计划视频素材的入池创建时间」字段，因此优先用
-    # 素材报表创建时间（material_create_time_v2 / 素材库 create_time）作参考值，
-    # 取不到时用本地首次观测时间，并在 pool_joined_source 写明来源便于追溯。
-    # 与 first_seen_at（首次观测）分开存，互不覆盖；历史存量不回填，保持 NULL。
+    # 素材入池时间（UTC），固定值：写入一次后不再回写。
+    # - 历史存量：由素材报表创建时间（material_create_time_v2 / 素材库 create_time）回填；
+    # - 部署后首次观测到 in_plan=1 的素材：写首次观测时间（pool_joined_source=local_observed）；
+    # - 平台与本地都拿不到时保持 NULL（未知），绝不用部署前的时间冒充。
+    # 与 first_seen_at（首次观测）分开存，互不覆盖。
     pool_joined_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     pool_joined_source: Mapped[str] = mapped_column(String(24), default="")
     # 首次采集（服务第一次看到该账户）写入的存量素材，不算「新增」
     is_baseline: Mapped[bool] = mapped_column(Boolean, default=False)
     # 最近一次采集是否仍在池里（素材会被删除/下架）
     seen: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class LiveMaterialPoolDeploy(Base):
+    """素材池「入池时间」口径的部署基线（单行，id=1）。
+
+    用来区分「历史行」和「部署后新入池」：只有 first_seen_at >= deployed_at 的素材，
+    才允许把首次观测到 in_plan=1 的时刻写成入池时间；历史行只能用素材报表创建时间回填，
+    拿不到就保持 NULL。部署时间一旦写入不再变化，保证迁移可重复执行且结果一致。
+    """
+
+    __tablename__ = "live_material_pool_deploy"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    deployed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    note: Mapped[str] = mapped_column(String(200), default="")
 
 
 class LiveMaterialAddRecord(Base):

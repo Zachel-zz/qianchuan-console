@@ -17,7 +17,7 @@ import app.models  # noqa: F401  注册全部 ORM 表
 from app.core.clock import utcnow
 from app.db.base import Base
 from app.models.advertising import Advertiser
-from app.models.live import LiveAutoStopRun, LiveMaterialPoolItem
+from app.models.live import LiveAutoStopRun, LiveMaterialPoolDeploy, LiveMaterialPoolItem
 from app.schemas import BoostPreviewRequest
 from app.services import (
     auto_boost_service,
@@ -210,18 +210,24 @@ def test_status_cycle_without_open_does_not_trigger_automation(monkeypatch):
 
 # ---------------- 入池时间口径 ----------------
 
+def _deploy_marker(db, at: datetime) -> None:
+    db.add(LiveMaterialPoolDeploy(id=1, deployed_at=at, note="test"))
+    db.commit()
 
-def test_persist_records_pool_joined_at_without_touching_first_seen(db):
+
+def test_persist_new_row_after_deploy_records_local_join_and_freezes(db):
+    """部署后首次观测到 in_plan=1 的新素材：直接写入池时间，之后固定不再改写。"""
     now = utcnow()
+    _deploy_marker(db, now - timedelta(hours=1))
+
     material_pool_service._persist(db, "adv", {"m1": _merged_item()}, now)
     db.commit()
     row = db.query(LiveMaterialPoolItem).filter_by(material_id="m1").one()
     assert row.first_seen_at == now
-    # 平台没给创建时间：入池时间保持未知，不拿观测时间冒充（否则历史存量会被算成今天新增）
-    assert row.pool_joined_at is None
-    assert row.pool_joined_source == ""
+    assert row.pool_joined_at == now
+    assert row.pool_joined_source == "local_observed"
 
-    # 第二轮平台给了创建时间：入池时间升级为平台参考值，first_seen_at 不动
+    # 后续报表给了创建时间：只补材料创建时间，入池时间（创建时间列展示值）保持固定
     later = now + timedelta(minutes=5)
     material_pool_service._persist(
         db, "adv", {"m1": _merged_item(createTime="2026-12-01 08:00:00")}, later
@@ -229,40 +235,142 @@ def test_persist_records_pool_joined_at_without_touching_first_seen(db):
     db.commit()
     db.refresh(row)
     assert row.first_seen_at == now
-    expected = datetime(2026, 12, 1, 0, 0, 0)  # 北京时间 08:00 → UTC 00:00
-    assert row.pool_joined_at == expected
+    assert row.pool_joined_at == now
+    assert row.pool_joined_source == "local_observed"
+    assert row.material_created_at == datetime(2026, 12, 1, 0, 0, 0)
+
+
+def test_persist_history_row_never_gets_today_join_time(db):
+    """历史行（部署基线之前首次观测）即使现在在投，也不能被盖上「今天」。"""
+    now = utcnow()
+    _deploy_marker(db, now)
+    db.add(
+        _pool_item(
+            "hist",
+            first_seen_at=now - timedelta(days=3),
+            pool_joined_at=None,
+            pool_joined_source="",
+        )
+    )
+    db.commit()
+
+    material_pool_service._persist(db, "adv", {"hist": _merged_item()}, now)
+    db.commit()
+    row = db.query(LiveMaterialPoolItem).filter_by(material_id="hist").one()
+    assert row.pool_joined_at is None
+    assert row.pool_joined_source == ""
+
+    # 只能由素材报表创建时间回填（一次性），且回填后固定
+    material_pool_service.sync_material_create_times(
+        db, "adv", [{"materialId": "hist", "createTime": "2026-12-10 09:00:00"}]
+    )
+    db.commit()
+    db.refresh(row)
+    assert row.pool_joined_at == datetime(2026, 12, 10, 1, 0, 0)
     assert row.pool_joined_source == "report_create_time"
-    assert row.material_created_at == expected
+    material_pool_service._persist(db, "adv", {"hist": _merged_item()}, now + timedelta(minutes=5))
+    db.commit()
+    db.refresh(row)
+    assert row.pool_joined_at == datetime(2026, 12, 10, 1, 0, 0)
 
 
-def test_sync_material_create_times_backfills_pool_from_report(db):
-    """报表里的 material_create_time_v2 回写素材池：创建时间与入池时间一次补齐。"""
-    db.add(_pool_item("m2", pool_joined_at=utcnow(), pool_joined_source="local_observed"))
+def test_sync_material_create_times_does_not_overwrite_frozen_values(db):
+    """创建时间/入池时间写入一次后固定：已有值不再回写。"""
+    joined = utcnow()
+    db.add(
+        _pool_item(
+            "local_row",
+            first_seen_at=joined,
+            pool_joined_at=joined,
+            pool_joined_source="local_observed",
+        )
+    )
+    db.add(
+        _pool_item(
+            "report_row",
+            material_created_at=joined,
+            pool_joined_at=joined,
+            pool_joined_source="report_create_time",
+        )
+    )
     db.commit()
 
     changed = material_pool_service.sync_material_create_times(
-        db, "adv", [{"materialId": "m2", "createTime": "2026-12-18 08:39:11"}]
+        db,
+        "adv",
+        [
+            {"materialId": "local_row", "createTime": "2026-12-18 08:39:11"},
+            {"materialId": "report_row", "createTime": "2026-12-18 08:39:11"},
+        ],
     )
     db.commit()
-    row = db.query(LiveMaterialPoolItem).filter_by(material_id="m2").one()
-    assert changed >= 1
-    assert row.material_created_at == datetime(2026, 12, 18, 0, 39, 11)
-    assert row.pool_joined_at == datetime(2026, 12, 18, 0, 39, 11)
-    assert row.pool_joined_source == "report_create_time"
-    assert row.first_seen_at is not None
+    local = db.query(LiveMaterialPoolItem).filter_by(material_id="local_row").one()
+    report = db.query(LiveMaterialPoolItem).filter_by(material_id="report_row").one()
+    assert local.pool_joined_at == joined
+    assert local.pool_joined_source == "local_observed"
+    assert local.material_created_at == datetime(2026, 12, 18, 0, 39, 11)
+    assert report.pool_joined_at == joined
+    assert report.pool_joined_source == "report_create_time"
+    # 只有补了创建时间的那一行算变更
+    assert changed == 1
 
 
-def test_persist_clears_legacy_local_observed_join_time(db):
-    """旧版本用首次观测时间充当入池时间的行，升级后必须清空等平台时间，不能继续计入新增。"""
+def test_migration_clears_history_rows_and_is_idempotent(tmp_path, monkeypatch):
+    """迁移：清掉历史行的本地入池时间，保留部署后的行；重复执行结果一致。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import app.db.init_db as init_db
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'migrate.db'}", future=True)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     now = utcnow()
-    db.add(_pool_item("legacy", pool_joined_at=now, pool_joined_source="local_observed"))
-    db.commit()
+    session = factory()
+    session.add(
+        _pool_item(
+            "history",
+            first_seen_at=now - timedelta(days=3),
+            pool_joined_at=now,
+            pool_joined_source="local_observed",
+        )
+    )
+    session.add(
+        _pool_item(
+            "post_deploy",
+            first_seen_at=now + timedelta(minutes=1),
+            pool_joined_at=now + timedelta(minutes=1),
+            pool_joined_source="local_observed",
+        )
+    )
+    session.commit()
+    session.close()
 
-    material_pool_service._persist(db, "adv", {"legacy": _merged_item()}, now + timedelta(minutes=5))
-    db.commit()
-    row = db.query(LiveMaterialPoolItem).filter_by(material_id="legacy").one()
-    assert row.pool_joined_at is None
-    assert row.pool_joined_source == ""
+    monkeypatch.setattr(init_db, "SessionLocal", factory)
+    init_db._migrate_material_pool_join()
+    init_db._migrate_material_pool_join()
+
+    session = factory()
+    history = session.query(LiveMaterialPoolItem).filter_by(material_id="history").one()
+    post = session.query(LiveMaterialPoolItem).filter_by(material_id="post_deploy").one()
+    baseline = session.get(LiveMaterialPoolDeploy, 1)
+    assert history.pool_joined_at is None
+    assert history.pool_joined_source == ""
+    assert post.pool_joined_at is not None
+    assert post.pool_joined_source == "local_observed"
+    assert baseline is not None
+    first_deploy = baseline.deployed_at
+    session.close()
+
+    init_db._migrate_material_pool_join()
+    session = factory()
+    assert session.get(LiveMaterialPoolDeploy, 1).deployed_at == first_deploy
+    assert (
+        session.query(LiveMaterialPoolItem).filter_by(material_id="history").one().pool_joined_at
+        is None
+    )
+    session.close()
+    engine.dispose()
 
 
 def test_utc_window_converts_beijing_dates():
@@ -275,18 +383,36 @@ def test_utc_window_converts_beijing_dates():
     assert _utc_window("", "") == (None, None)
 
 
-def test_new_materials_only_counts_platform_pool_join_today(db):
-    """只统计「平台创建时间落在今天」的入池素材：本地观测/未知一律不计入。"""
+def test_new_materials_counts_post_deploy_local_rows_and_excludes_history(db):
+    """当天新增 = 报表口径 + 部署后本地观测口径；历史行误标 local_observed 要排除。"""
     today_start_cn = datetime.now(TZ_CN).replace(
         hour=0, minute=0, second=0, microsecond=0
     ).replace(tzinfo=None)
     now = utcnow()
+    _deploy_marker(db, now - timedelta(hours=1))
     db.add(
         _pool_item(
-            "today_joined",
+            "report_today",
             material_created_at=now,
             pool_joined_at=now,
             pool_joined_source="report_create_time",
+        )
+    )
+    db.add(
+        _pool_item(
+            "local_today",
+            first_seen_at=now,
+            pool_joined_at=now,
+            pool_joined_source="local_observed",
+        )
+    )
+    # 历史行被误标成 local_observed：first_seen 早于部署基线，必须排除
+    db.add(
+        _pool_item(
+            "history_mislabeled",
+            first_seen_at=now - timedelta(days=3),
+            pool_joined_at=now,
+            pool_joined_source="local_observed",
         )
     )
     db.add(
@@ -298,14 +424,12 @@ def test_new_materials_only_counts_platform_pool_join_today(db):
             pool_joined_source="report_create_time",
         )
     )
-    # 旧版本把首次观测时间当入池时间写入的脏数据：不允许再计入
-    db.add(_pool_item("legacy_observed", pool_joined_at=now, pool_joined_source="local_observed"))
     db.add(_pool_item("unknown_joined", pool_joined_at=None, pool_joined_source=""))
     db.commit()
 
     result = material_pool_service.new_materials(db, "adv", today_start_cn, {"x": {}})
-    assert result["total"] == 1
-    assert result["added"] == 1
+    assert result["total"] == 2
+    assert result["added"] == 2
     assert result["unadded"] == 0
     assert result["unknownJoinCount"] == 1
 

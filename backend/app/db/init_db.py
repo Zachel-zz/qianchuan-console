@@ -206,28 +206,82 @@ def _ensure_extra_columns() -> None:
                         connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
                     except Exception as exc:  # 并发启动时可能已被其他进程补上
                         print(f"补列 {table}.{name} 跳过: {exc}")
-        # 旧版本把「本地首次观测时间」写成入池时间，会把历史存量算成当天新增，
-        # 升级时统一纠正：有平台创建时间的改成平台值，没有的清空等素材报表回填
-        if "live_material_pool_items" in tables:
+
+
+def _migrate_material_pool_join() -> None:
+    """素材池入池时间口径迁移（幂等）：先落部署基线，再把部署前的历史行改回未知。
+
+    规则（用户 2026-12-18 确认）：
+    - 部署基线只写一次，之后恒定，用来区分「历史行」和「部署后新入池」；
+    - 历史行有平台创建时间的，入池时间改成平台创建时间（一次性回填，可追溯）；
+    - 历史行的「本地观测时间」一律清空，绝不能让老行被盖上「今天」，这是数量放大的根因；
+    - 部署后新入池的行（first_seen_at >= 部署时间）保持写入时的固定值，不再改写。
+    迁移可重复执行：每条的 WHERE 都带来源/时间条件，第二次执行不会改动任何行。
+    """
+    from sqlalchemy import text
+
+    from app.core.clock import utcnow
+    from app.models.live import LiveMaterialPoolDeploy
+
+    db = SessionLocal()
+    try:
+        baseline = db.get(LiveMaterialPoolDeploy, 1)
+        if baseline is None:
+            baseline = LiveMaterialPoolDeploy(
+                id=1, deployed_at=utcnow(), note="入池时间口径上线基线"
+            )
+            db.add(baseline)
             try:
-                connection.execute(
-                    text(
-                        "UPDATE live_material_pool_items "
-                        "SET pool_joined_at = material_created_at, "
-                        "pool_joined_source = 'report_create_time' "
-                        "WHERE pool_joined_source = 'local_observed' "
-                        "AND material_created_at IS NOT NULL"
-                    )
-                )
-                connection.execute(
-                    text(
-                        "UPDATE live_material_pool_items "
-                        "SET pool_joined_at = NULL, pool_joined_source = '' "
-                        "WHERE pool_joined_source = 'local_observed'"
-                    )
-                )
-            except Exception as exc:
-                print(f"纠正入池时间口径跳过: {exc}")
+                db.commit()
+            except Exception:
+                # 并发启动时可能已被其它进程写入，回滚后重读即可
+                db.rollback()
+                baseline = db.get(LiveMaterialPoolDeploy, 1)
+        if baseline is None:
+            print("入池时间口径迁移跳过：部署基线不可用")
+            return
+        deploy_at = baseline.deployed_at
+        params = {"deploy": deploy_at}
+        history = "COALESCE(first_seen_at, '1970-01-01 00:00:00') < :deploy"
+        # 1) 历史行：有平台创建时间 → 入池时间固定为平台值（来源可追溯）
+        db.execute(
+            text(
+                "UPDATE live_material_pool_items "
+                "SET pool_joined_at = material_created_at, "
+                "pool_joined_source = 'report_create_time' "
+                "WHERE material_created_at IS NOT NULL "
+                "AND (pool_joined_at IS NULL "
+                "OR pool_joined_source NOT IN ('report_create_time')) "
+                f"AND {history}"
+            ),
+            params,
+        )
+        # 2) 历史行：本地观测时间一律清空，等报表回填；报表也没有就保持未知
+        db.execute(
+            text(
+                "UPDATE live_material_pool_items "
+                "SET pool_joined_at = NULL, pool_joined_source = '' "
+                "WHERE pool_joined_source = 'local_observed' "
+                f"AND {history}"
+            ),
+            params,
+        )
+        # 3) 旧版本遗留：有入池时间但没有来源标记、且平台创建时间未知 → 清空
+        db.execute(
+            text(
+                "UPDATE live_material_pool_items "
+                "SET pool_joined_at = NULL "
+                "WHERE pool_joined_source = '' "
+                "AND pool_joined_at IS NOT NULL "
+                "AND material_created_at IS NULL"
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        print(f"入池时间口径迁移失败: {exc}")
+    finally:
+        db.close()
 
 
 def _seed_rbac(db: Session) -> None:
@@ -448,6 +502,7 @@ def init_database(with_metrics: bool = True) -> None:
     create_schema()
     columns_added = _ensure_metric_columns()
     _ensure_extra_columns()
+    _migrate_material_pool_join()
     db = SessionLocal()
     try:
         seed_all(db, with_metrics=with_metrics)

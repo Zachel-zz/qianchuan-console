@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.db.session import run_write
-from app.models.live import LiveAwemeMaterial, LiveMaterialPoolItem
+from app.models.live import LiveAwemeMaterial, LiveMaterialPoolDeploy, LiveMaterialPoolItem
 from app.services import material_board_service as mbs
 
 logger = logging.getLogger(__name__)
@@ -552,6 +552,16 @@ def _local_create_time(item: dict) -> datetime | None:
     return None
 
 
+def deploy_baseline(db: Session) -> datetime | None:
+    """入池时间口径的部署基线（单行，只读）。
+
+    由启动迁移 init_db._migrate_material_pool_join 写入；拿不到时返回 None，
+    调用方按「历史行」处理（不做本地入池时间兜底），宁可少算也不放大。
+    """
+    row = db.get(LiveMaterialPoolDeploy, 1)
+    return row.deployed_at if row is not None else None
+
+
 def _persist(db: Session, advertiser_id: str, merged: dict[str, dict], now: datetime) -> None:
     existing = {
         row.material_id: row
@@ -560,14 +570,23 @@ def _persist(db: Session, advertiser_id: str, merged: dict[str, dict], now: date
         ).all()
     }
     is_first = not existing
+    deploy_at = deploy_baseline(db)
     for row in existing.values():
         row.seen = False
     for material_id, item in merged.items():
         row = existing.get(material_id)
         created = _local_create_time(item)
         if row is None:
-            # 服务接入前就存在的素材没有可信的抓取时间，宁可不算也不能虚增；
-            # 未加入投放的存量会在「未加入投放（池内）」里单独展示。
+            # 新行：first_seen_at 记真实的首次观测时刻（不再用平台创建时间顶替），
+            # 它同时是「部署后新入池」的判定依据。
+            # 入池时间只写一次：平台创建时间优先；没有就取本次观测（部署后才允许），
+            # 且必须确实在计划里（in_plan=1）才算入池。
+            if created is not None:
+                joined_at, joined_source = created, "report_create_time"
+            elif item["inPlan"] and deploy_at is not None:
+                joined_at, joined_source = now, "local_observed"
+            else:
+                joined_at, joined_source = None, ""
             db.add(
                 LiveMaterialPoolItem(
                     advertiser_id=advertiser_id,
@@ -580,17 +599,14 @@ def _persist(db: Session, advertiser_id: str, merged: dict[str, dict], now: date
                     cover_url=str(item.get("coverUrl") or "")[:500],
                     duration=item.get("duration") or 0,
                     cost_today=float(item.get("costToday") or 0),
-                    first_seen_at=created or now,
+                    first_seen_at=now,
                     last_seen_at=now,
                     # 采集开始后首次出现就在计划里 → 就是「加入计划」的时刻；
                     # 首次采集整池都是历史存量，一律 NULL。
                     plan_joined_at=(now if (not is_first and bool(item["inPlan"])) else None),
                     material_created_at=created,
-                    # 入池时间只采信平台可核对的时间（素材报表 material_create_time_v2 /
-                    # 素材库 create_time）；平台没给就保持 NULL（未知）。绝不拿本地观测时间
-                    # 冒充，否则首次抓到的历史存量会全部算成「今天新入池」，把当天新增放大。
-                    pool_joined_at=created,
-                    pool_joined_source="report_create_time" if created else "",
+                    pool_joined_at=joined_at,
+                    pool_joined_source=joined_source,
                     is_baseline=bool(is_first),
                     seen=True,
                 )
@@ -604,15 +620,22 @@ def _persist(db: Session, advertiser_id: str, merged: dict[str, dict], now: date
             row.plan_joined_at = now
         if created is not None and row.material_created_at is None:
             row.material_created_at = created
-        # 入池时间只用平台创建时间：拿到就覆盖为平台值（旧版本可能把观测时间写进来），
-        # 平台没给的旧版「本地观测」行要清空，否则历史存量会一直被算成当天新增
-        if row.material_created_at is not None:
-            if row.pool_joined_source != "report_create_time":
+        # 入池时间只写一次，写入后固定（平台创建时间不变，观测时间也不该漂移）：
+        # 1) 平台创建时间已知 → 用平台值（老素材的固定创建时间）；
+        # 2) 否则仅当本行是部署后首次观测、且现在确实在计划里 → 记首次观测时间；
+        # 3) 历史行（first_seen_at < 部署基线）永远不会被盖上「今天」。
+        if row.pool_joined_at is None:
+            if row.material_created_at is not None:
                 row.pool_joined_at = row.material_created_at
                 row.pool_joined_source = "report_create_time"
-        elif row.pool_joined_source == "local_observed":
-            row.pool_joined_at = None
-            row.pool_joined_source = ""
+            elif (
+                deploy_at is not None
+                and row.first_seen_at is not None
+                and row.first_seen_at >= deploy_at
+                and row.in_plan
+            ):
+                row.pool_joined_at = now
+                row.pool_joined_source = "local_observed"
         row.material_status = str(item.get("status") or "")
         # 平台部分计划不返回审核状态，别用空值抹掉已知的 PASS / REJECT
         row.audit_status = str(item.get("auditStatus") or "") or (row.audit_status or "")
@@ -830,9 +853,12 @@ def new_materials(
 ) -> dict:
     """当天新增素材：入池时间（pool_joined_at）落在北京时间今天的素材，按「已加入投放 / 未加入投放」分档。
 
-    pool_joined_at 只采信平台可核对的时间：素材报表 material_create_time_v2 或素材库
-    create_time。平台未给出时保持 NULL，计入 unknownJoinCount，**不用本地首次观测时间兜底**
-    （否则首次抓到的历史存量会被算成今天新增，把数量放大）。
+    pool_joined_at 是写入一次后固定的值：
+    - 老素材（部署基线之前就在池里）：取素材报表 material_create_time_v2 / 素材库 create_time；
+    - 部署后首次观测到 in_plan=1 的新素材：取首次观测时间（pool_joined_source=local_observed），
+      不依赖素材报表；
+    - 两者都拿不到时保持 NULL，计入 unknownJoinCount，绝不用部署前的时间冒充。
+    历史行即使被误标 local_observed 也会按部署基线排除。
     first_seen_at / plan_joined_at 保持原有语义，不参与本判定。
     """
     flags_map = status_flags if status_flags is not None else {}
@@ -848,17 +874,32 @@ def new_materials(
     if window_start is None or not flags_map:
         return result
     start_utc = window_start - timedelta(hours=8)
+    deploy_at = deploy_baseline(db)
     rows = db.scalars(
         select(LiveMaterialPoolItem).where(
             LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
-            # 只认平台创建时间口径，杜绝旧版本「本地观测时间」把历史存量算成当天新增
-            LiveMaterialPoolItem.pool_joined_source == "report_create_time",
+            LiveMaterialPoolItem.pool_joined_source.in_(
+                ("report_create_time", "local_observed")
+            ),
             LiveMaterialPoolItem.pool_joined_at.is_not(None),
             LiveMaterialPoolItem.pool_joined_at >= start_utc,
         )
     ).all()
-    # 已删除的素材不计入「新增」（加入过又被删除，不是可投放素材）
-    counted = [row for row in rows if not (row.in_plan and row.material_status == "DELETED")]
+
+    def _usable(row: LiveMaterialPoolItem) -> bool:
+        # 已删除的素材不计入「新增」（加入过又被删除，不是可投放素材）
+        if row.in_plan and row.material_status == "DELETED":
+            return False
+        # 本地观测口径只认部署基线之后首次观测的行；历史行被误标的一律排除
+        if str(row.pool_joined_source or "") == "local_observed":
+            return (
+                deploy_at is not None
+                and row.first_seen_at is not None
+                and row.first_seen_at >= deploy_at
+            )
+        return True
+
+    counted = [row for row in rows if _usable(row)]
     result["total"] = len(counted)
     result["added"] = sum(1 for row in counted if row.in_plan)
     result["unadded"] = sum(1 for row in counted if not row.in_plan)
@@ -909,11 +950,11 @@ def _parse_create_time(text: str) -> datetime | None:
 
 
 def sync_material_create_times(db: Session, advertiser_id: str, rows: list[dict]) -> int:
-    """把素材报表里的创建时间（material_create_time_v2）回写素材池。
+    """把素材报表里的创建时间（material_create_time_v2）回写素材池（一次性，不覆盖）。
 
     入参 rows 形如 [{materialId, createTime}]，来源可以是素材排行出数，也可以是采集时
-    单独拉的报表（sync_report_create_times）。只补不覆盖 material_created_at；
-    入池时间统一升级为平台创建时间参考值，first_seen_at 语义保持不变。
+    单独拉的报表（sync_report_create_times）。material_created_at 与 pool_joined_at
+    都只在为空时写入，写入后固定：平台创建时间不变，部署后的观测入池时间也不该漂移。
     """
     mapping: dict[str, datetime] = {}
     for item in rows or []:
@@ -948,7 +989,8 @@ def sync_material_create_times(db: Session, advertiser_id: str, rows: list[dict]
             if row.material_created_at is None:
                 row.material_created_at = created
                 touched = True
-            if row.pool_joined_source != "report_create_time":
+            # 入池时间只补一次，写入后固定：已有值（平台值或部署后的观测值）一律不动
+            if row.pool_joined_at is None and row.pool_joined_source != "local_observed":
                 row.pool_joined_at = created
                 row.pool_joined_source = "report_create_time"
                 touched = True
@@ -968,11 +1010,16 @@ CREATE_TODAY_MAX_PAGES = 5
 
 
 def missing_create_time_count(db: Session, advertiser_id: str) -> int:
-    """素材池里还没有平台创建时间的素材数（入池时间也随之未知）。"""
+    """还缺「可展示的固定时间」的素材数。
+
+    入池时间与创建时间都为空才算缺口：部署后新入池的行已经有固定的观测时间，
+    不再为它们反复拉报表回写。
+    """
     total = db.scalar(
         select(func.count(LiveMaterialPoolItem.id)).where(
             LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
             LiveMaterialPoolItem.material_created_at.is_(None),
+            LiveMaterialPoolItem.pool_joined_at.is_(None),
         )
     )
     return int(total or 0)
@@ -1382,9 +1429,9 @@ def live_library_page(
         material_id = str(row.material_id)
         tags = tags_map.get(material_id, [])
         audit = str(row.audit_status or "").upper()
-        # 创建时间取平台素材创建时间（报表 material_create_time_v2 / 素材库 create_time），
-        # 库内存 UTC，接口统一转北京时间字符串给前端直接展示；未知返回空串
-        created_at = row.material_created_at
+        # 创建时间显示固定值：老素材=报表创建时间，部署后新入池=首次入池观测时间，
+        # 都冻结在 pool_joined_at；未知时回退平台创建时间，仍未知则为空串
+        created_at = row.pool_joined_at or row.material_created_at
         items.append(
             {
                 "materialId": material_id,

@@ -109,7 +109,7 @@ import { budgetUsageOf, budgetWarningText, isBudgetWarning } from '@/utils/budge
 import { formatUtcDateTime } from '@/utils/format'
 
 const DEFAULT_NEW_MATERIAL_TIP =
-  '当天新增素材：入池时间（pool_joined_at）落在北京时间当天 00:00 后的去重素材数，分「已加入投放」与「未加入投放」两档。千川接口没有直播计划视频素材的入池创建时间，入池时间只采信平台可核对的时间：素材报表创建时间（material_create_time_v2）或素材库 create_time。平台未给出创建时间的素材记为「入池时间未知」，不计入当天新增并单独提示；不用本地首次观测时间兜底，避免历史存量被算成当天新增。未加入投放的素材全域也会自动测并消耗，但不可调控（不能追投）。'
+  '当天新增素材：各账户今天新入池素材数之和（按素材 ID 去重），分「已加入投放」与「未加入投放」两档。入池时间是写入一次后固定的值：老素材取素材报表创建时间（material_create_time_v2 / 素材库 create_time），部署后首次观测到加入投放的新素材取当时的观测时间，不依赖反复回写；历史行绝不用部署后的时间重新标记。平台与本地都拿不到时间的素材记为「入池时间未知」，不计入当天新增并单独提示。未加入投放的素材全域也会自动测并消耗，但不可调控（不能追投）。'
 
 const board = ref({ rooms: [], skipped: [], notes: {}, generatedAt: null })
 const selectedIds = ref([])
@@ -184,6 +184,15 @@ const newMaterialJoinUnknownNote = computed(() => {
   const rooms = considerRooms.value.filter((room) => room.newMaterialJoinUnknownNote)
   return rooms.length ? rooms[0].newMaterialJoinUnknownNote : ''
 })
+// 各账户拆分：卡片总数 = 各账户之和，方便逐个账户与千川后台核对
+const newMaterialBreakdown = computed(() => {
+  const items = considerRooms.value
+    .filter((room) => (room.newMaterialCount || 0) > 0)
+    .map((room) => `${room.advertiserName || room.advertiserId} ${room.newMaterialCount}`)
+  if (!items.length) return ''
+  const shown = items.slice(0, 6).join(' · ')
+  return `分账户：${shown}${items.length > 6 ? ` 等 ${items.length} 个账户` : ''}`
+})
 const failureTotal = computed(
   () => errorSkipped.value.length + partialFailedRooms.value.length,
 )
@@ -222,6 +231,7 @@ const statItems = computed(() => [
     sub: [
       newMaterialPendingNote.value ||
         `已加入投放 ${newMaterialAddedTotal.value} · 未加入投放 ${newMaterialUnaddedTotal.value}（池内未加入 ${materialPoolUnaddedTotal.value}）`,
+      newMaterialBreakdown.value,
       newMaterialJoinUnknownNote.value,
     ]
       .filter(Boolean)
