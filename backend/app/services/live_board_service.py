@@ -68,9 +68,11 @@ SESSION_TOTALS_ERROR_TTL_SECONDS = 30
 # 整份大屏响应短缓存：多标签页 / 多人同时看盘时同一参数只算一次
 BOARD_CACHE_TTL_SECONDS = 45
 NEW_MATERIAL_NOTE = (
-    "当天新增素材 = 北京时间当天 00:00 起、平台素材创建时间（material_create_time_v2）落在当天的去重素材数，"
-    "分「已加入投放」与「未加入投放」两档。创建时间是平台原值，与素材何时加入计划无关；"
-    "本系统观测到的加入计划时间仅作参考展示，不参与统计。报表未覆盖、创建时间未知的素材不计入并在页面单独提示。"
+    "当天新增素材 = 北京时间当天 00:00 起、入池时间（pool_joined_at）落在今天的去重素材数，"
+    "分「已加入投放」与「未加入投放」两档。千川接口没有直播计划视频素材的入池创建时间，"
+    "入池时间优先取素材报表创建时间（material_create_time_v2 / 素材库 create_time）作参考，"
+    "取不到时用本系统首次观测到该素材的时间，并在入库时写明来源（report_create_time / local_observed）。"
+    "本字段上线前已入池的历史存量入池时间未知，不计入并在页面单独提示。"
     "未加入投放档反映的是「抓到了但还没加入全域投放」的素材——它们全域也会自动测并消耗，但不可调控（不能追投）。"
 )
 MATERIAL_COUNT_NOTE = (
@@ -2580,8 +2582,8 @@ def _build_room(
         "素材池尚未完成首次采集（5 分钟一轮），当天新增素材数暂按 0 计"
     )
     join_unknown_note = (
-        f"另有 {new_material['unknownCreateCount']} 条已加入投放的素材创建时间未知（报表未覆盖），不计入当天新增"
-        if new_material.get("unknownCreateCount")
+        f"另有 {new_material['unknownJoinCount']} 条已加入投放的素材入池时间未知（历史存量，本字段上线前已入池），不计入当天新增"
+        if new_material.get("unknownJoinCount")
         else ""
     )
     # 并发预取的汇总只有在窗口与最终窗口一致时才可复用（推定口径拿不到提前量）

@@ -142,10 +142,13 @@ _EXTRA_COLUMNS = {
     },
     # 素材审核状态：与 material_status 分开存，DELIVERY_OK 里仍可能有 REJECT
     # plan_joined_at：采集开始后观测到的「加入计划」时刻；历史存量保持 NULL
+    # pool_joined_at：入池时间（优先素材报表创建时间，取不到用本地观测时间）
     "live_material_pool_items": {
         "audit_status": "VARCHAR(24) DEFAULT ''",
         "plan_joined_at": "DATETIME",
         "material_created_at": "DATETIME",
+        "pool_joined_at": "DATETIME",
+        "pool_joined_source": "VARCHAR(24) DEFAULT ''",
     },
     # 调控任务后台对账快照：状态/预算/时长/起止时间/当前素材/外部变更标记
     "control_task_material_snapshots": {

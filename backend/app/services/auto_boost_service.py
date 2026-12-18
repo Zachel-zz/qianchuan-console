@@ -396,6 +396,17 @@ def _candidates(db: Session, advertiser_id: str, plan_id: str) -> list[str]:
     return [str(row.material_id) for row in _candidate_rows(db, advertiser_id, plan_id)]
 
 
+def _split_controllable(
+    material_ids: list[str], allowed: set[str]
+) -> tuple[list[str], list[str]]:
+    """逐条对照当轮可调控集合：返回 (可提交素材, 需剔除素材)，保持原顺序。"""
+    kept: list[str] = []
+    dropped: list[str] = []
+    for material_id in material_ids:
+        (kept if str(material_id) in allowed else dropped).append(str(material_id))
+    return kept, dropped
+
+
 
 def _last_event(
     db: Session, advertiser_id: str, plan_id: str, action: str, scenario: str = "NEW_MATERIAL"
@@ -1132,6 +1143,93 @@ def _run_target(
             AdPlan.advertiser_id == advertiser_id, AdPlan.plan_id == plan_id
         )
     ).first() or ""
+    lead = f"命中 {RULE_TIER_LABELS.get(tier, tier)}（{basis}）"
+
+    # 提交前逐条校验：用「当轮新鲜」的可调控集合，而不是 5 分钟滞后的素材池。
+    # 一条智选/跨业务域素材不能拖死整批：非法素材单独剔除并落流水，合法素材照常建单。
+    # 被剔除的素材不累计失败次数，下一轮平台清单刷新后仍会重新参与（刚 add 的素材自愈）。
+    fresh_allowed, fresh_error = mbs.live_plan_material_ids(db, advertiser_id, fresh=True)
+    if fresh_error:
+        reason = f"{lead}，但无法获取当轮可调控素材集合，本轮不提交：{fresh_error}"
+        _save(
+            db,
+            advertiser_id,
+            plan_id,
+            action="judge",
+            decision="skip",
+            reason_code="BOOST_DOMAIN_UNAVAILABLE",
+            reason=reason,
+            snapshot=snapshot,
+            material_ids=material_ids,
+            dedupe=True,
+            tier=tier,
+            condition=condition,
+        )
+        out.update(
+            decision="skip",
+            reasonCode="BOOST_DOMAIN_UNAVAILABLE",
+            reason=reason,
+            ruleTier=tier,
+            ruleCondition=condition,
+        )
+        return out
+    kept, dropped = _split_controllable(material_ids, fresh_allowed)
+    if dropped:
+        drop_reason = (
+            f"{lead}；{len(dropped)} 条素材不在当轮可调控集合，已单独剔除："
+            + "、".join(dropped[:5])
+            + (f" 等 {len(dropped)} 条" if len(dropped) > 5 else "")
+        )
+        _save(
+            db,
+            advertiser_id,
+            plan_id,
+            action="judge",
+            decision="skip",
+            reason_code="MATERIAL_NOT_CONTROLLABLE",
+            reason=drop_reason,
+            snapshot=snapshot,
+            material_ids=dropped,
+            dedupe=True,
+            tier=tier,
+            condition=condition,
+        )
+        out["droppedMaterials"] = dropped[:20]
+        out["droppedReason"] = "MATERIAL_NOT_CONTROLLABLE"
+        summary["dropped"] += len(dropped)
+        logger.info(
+            "自动追投剔除不可调控素材 %s：%s", advertiser_id, dropped
+        )
+    if not kept:
+        reason = (
+            f"{lead}；本轮候选 {len(material_ids)} 条均不在当轮可调控集合"
+            "（智选商品/跨业务域等素材不能追投），本轮不提交"
+        )
+        _save(
+            db,
+            advertiser_id,
+            plan_id,
+            action="judge",
+            decision="skip",
+            reason_code="MATERIAL_NOT_CONTROLLABLE",
+            reason=reason,
+            snapshot=snapshot,
+            material_ids=material_ids,
+            dedupe=True,
+            tier=tier,
+            condition=condition,
+        )
+        out.update(
+            decision="skip",
+            reasonCode="MATERIAL_NOT_CONTROLLABLE",
+            reason=reason,
+            ruleTier=tier,
+            ruleCondition=condition,
+        )
+        return out
+    if len(kept) != len(material_ids):
+        material_ids = kept
+        out["candidates"] = len(material_ids)
     payload = BoostPreviewRequest(
         advertiserId=advertiser_id,
         materialIds=material_ids,
@@ -1147,11 +1245,12 @@ def _run_target(
         namePrefix=NAME_PREFIX,
     )
     try:
-        preview = boost_service.build_preview(db, payload)
+        preview = boost_service.build_preview(
+            db, payload, allowed_material_ids=fresh_allowed
+        )
     except Exception as exc:  # 校验接口抛错也要落库说明原因
         preview = {"blockers": [str(exc)], "calls": []}
     blockers = list(preview.get("blockers") or [])
-    lead = f"命中 {RULE_TIER_LABELS.get(tier, tier)}（{basis}）"
     if blockers:
         reason = f"{lead}，但调控校验未通过：" + "；".join(blockers)
         _save(
@@ -1223,7 +1322,9 @@ def _run_target(
                 break
             time.sleep(delay)
             try:
-                retry_preview = boost_service.build_preview(db, payload)
+                retry_preview = boost_service.build_preview(
+                    db, payload, allowed_material_ids=fresh_allowed
+                )
             except Exception:  # 重试失败保持原判定
                 continue
             retry_calls = retry_preview.get("calls") or []
@@ -1304,6 +1405,7 @@ def cycle(db: Session, force: bool = False) -> dict:
         "boostFailed": 0,
         "blocked": 0,
         "sandbox": 0,
+        "dropped": 0,
         "stopped": 0,
         "stopFailed": 0,
         "requests": 0,
@@ -1379,9 +1481,10 @@ def cycle(db: Session, force: bool = False) -> dict:
     _STATE["lastAt"] = summary["at"]
     _STATE["lastResult"] = summary
     logger.info(
-        "自动追投[%s]：候选 %s / 沙盘 %s / 成功 %s / 失败 %s / 阻断 %s / 停投 %s / 请求 %s",
-        summary["mode"], summary["candidates"], summary["sandbox"], summary["boosted"],
-        summary["boostFailed"], summary["blocked"], summary["stopped"], summary["requests"],
+        "自动追投[%s]：候选 %s / 剔除不可调控 %s / 沙盘 %s / 成功 %s / 失败 %s / 阻断 %s / 停投 %s / 请求 %s",
+        summary["mode"], summary["candidates"], summary["dropped"], summary["sandbox"],
+        summary["boosted"], summary["boostFailed"], summary["blocked"], summary["stopped"],
+        summary["requests"],
     )
     return summary
 

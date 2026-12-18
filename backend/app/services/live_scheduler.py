@@ -37,6 +37,12 @@ _started = False
 _first_snapshot_done = threading.Event()
 # 每轮快照落库后触发一次自动化线程（素材池 / 加素材 / 追投 / 停投）
 _automation_pending = threading.Event()
+# 触发原因与涉及账户：开播立即轮要强制刷新素材池，常规快照轮用 TTL 跳过重复采集
+_automation_reasons: set[str] = set()
+_automation_accounts: set[str] = set()
+_automation_guard = threading.Lock()
+AUTOMATION_REASON_SNAPSHOT = "snapshot"
+AUTOMATION_REASON_LIVE_START = "live_start"
 AUTOMATION_MIN_GAP_SECONDS = 30
 # 基线线程：每轮只处理一个账户，账户之间留间隔，属于低优先级后台任务
 BASELINE_BATCH_GAP_SECONDS = 20
@@ -69,7 +75,21 @@ _state: dict = {
     "lastAddResult": None,
     "lastAutoBoostAt": None,
     "lastAutoBoostResult": None,
+    "lastAutomationAt": None,
+    "lastAutomationTrigger": None,
 }
+
+# 自动化线程本轮结束后至少间隔多少秒才接受下一轮（开播立即轮不受限）
+_last_automation_ts = {"at": 0.0}
+
+
+def _request_automation(reason: str, advertiser_ids: list[str] | None = None) -> None:
+    """登记一次自动化触发（快照轮 / 开播立即轮），由自动化线程串行执行。"""
+    with _automation_guard:
+        _automation_reasons.add(reason)
+        if advertiser_ids:
+            _automation_accounts.update(str(item) for item in advertiser_ids if item)
+    _automation_pending.set()
 
 
 def _status_cycle() -> None:
@@ -81,6 +101,12 @@ def _status_cycle() -> None:
         _state["lastStatusResult"] = result
         if result.get("changed"):
             logger.info("直播状态变更 %s 条：%s", result["changed"], result)
+        opened = [str(item) for item in result.get("opened") or [] if item]
+        if opened:
+            # 开播立即一轮：不等下一个 5 分钟快照。自动化线程会强制刷新素材池后
+            # 依次跑「自动加素材 → 自动追投」，与常规轮次串行，不会并发。
+            logger.info("检测到开播 %s，立即触发一轮素材池/加素材/追投", opened)
+            _request_automation(AUTOMATION_REASON_LIVE_START, opened)
     except Exception as exc:  # 单轮失败不影响下一轮
         _state["statusErrors"] += 1
         logger.warning("状态探测失败: %s", exc)
@@ -115,7 +141,7 @@ def _snapshot_cycle(force: bool = False) -> None:
         _first_snapshot_done.set()
         # 素材池 / 自动加素材 / 追投 / 停投整体挪到自动化线程：
         # 抖音主页翻页单轮要几分钟，留在快照线程里会把 300 秒节奏拖成 6-10 分钟。
-        _automation_pending.set()
+        _request_automation(AUTOMATION_REASON_SNAPSHOT)
     except Exception as exc:
         _state["snapshotErrors"] += 1
         logger.warning("素材快照失败: %s", exc)
@@ -127,13 +153,21 @@ def _snapshot_cycle(force: bool = False) -> None:
         db.close()
 
 
-def _automation_cycle() -> None:
-    """素材池 / 自动加素材 / 追投 / 停投：低优先级线程，失败不影响快照节奏。"""
+def _automation_cycle(
+    force_pool: bool = False, advertiser_ids: list[str] | None = None
+) -> None:
+    """素材池 / 自动加素材 / 追投 / 停投：低优先级线程，失败不影响快照节奏。
+
+    force_pool=True 用于开播立即轮：跳过 5 分钟 TTL，只刷新本轮开播的账户，
+    保证「开播 → 采集 → 加素材 → 追投」在同一轮里看到的是最新素材。
+    """
     db = SessionLocal()
     try:
         # 素材池（全域抓取到的全部素材，含未加入投放），5 分钟 TTL；
         # 抖音主页只抓增量，全量历史由独立的日切基线线程补。
-        pool = material_pool_service.capture(db)
+        pool = material_pool_service.capture(
+            db, advertiser_ids=advertiser_ids or None, force=force_pool
+        )
         _state["lastPoolAt"] = datetime.now().isoformat(timespec="seconds")
         _state["lastPoolResult"] = {
             "accounts": pool.get("accounts"),
@@ -184,6 +218,7 @@ def _automation_cycle() -> None:
             "boosted": boost.get("boosted"),
             "boostFailed": boost.get("boostFailed"),
             "blocked": boost.get("blocked"),
+            "dropped": boost.get("dropped"),
             "stopped": boost.get("stopped"),
             "requests": boost.get("requests"),
             "settings": boost.get("settings"),
@@ -256,15 +291,37 @@ def _automation_cycle() -> None:
 
 
 def _automation_loop() -> None:
-    """自动化线程：等快照落库信号后执行一轮，轮间至少留 30 秒，不抢快照的节奏。"""
+    """自动化线程：等触发信号后执行一轮，轮间至少留 30 秒，不抢快照的节奏。
+
+    开播立即轮（live_start）优先执行，并强制刷新素材池；常规快照轮如果距上一轮
+    不足 AUTOMATION_MIN_GAP_SECONDS 就跳过，避免同一批素材在几十秒内重复采集/建单
+    （5 分钟轮询本身仍然保留，下播后 resolve_targets 自然返回空）。
+    """
     limiter.mark_background()
     while True:
         _automation_pending.wait()
         _automation_pending.clear()
+        with _automation_guard:
+            reasons = set(_automation_reasons)
+            _automation_reasons.clear()
+            accounts = sorted(_automation_accounts)
+            _automation_accounts.clear()
+        if not reasons:
+            # 事件与原因之间的竞态：下一轮重新等信号，不执行空轮
+            continue
+        live_start = AUTOMATION_REASON_LIVE_START in reasons
+        if not live_start and time.time() - _last_automation_ts["at"] < AUTOMATION_MIN_GAP_SECONDS:
+            logger.info(
+                "自动化轮次距上次不足 %s 秒，跳过本轮重复执行", AUTOMATION_MIN_GAP_SECONDS
+            )
+            continue
         try:
-            _automation_cycle()
+            _automation_cycle(force_pool=live_start, advertiser_ids=accounts or None)
         except Exception as exc:
             logger.warning("素材池/自动化线程失败: %s", exc)
+        _last_automation_ts["at"] = time.time()
+        _state["lastAutomationAt"] = datetime.now().isoformat(timespec="seconds")
+        _state["lastAutomationTrigger"] = "live_start" if live_start else "snapshot"
         time.sleep(AUTOMATION_MIN_GAP_SECONDS)
 
 
