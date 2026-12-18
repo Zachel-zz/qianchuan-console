@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from app.db.session import SessionLocal
 from app.models.advertising import Advertiser
 from app.models.ops import ControlTaskMaterialSnapshot
 from app.services import (
+    live_board_snapshot_service,
     live_snapshot_service,
     live_status_service,
     material_board_service,
@@ -111,6 +113,12 @@ _TASK_DETAIL_CACHE: dict[str, dict] = {}
 _SESSION_TOTALS_CACHE: dict[str, dict] = {}
 # 整份大屏响应短缓存（45s）：多标签页/多人同参数看盘只算一次
 _BOARD_CACHE: dict[str, dict] = {}
+# 后台构建线程池与同 key 在途任务：慢请求不重复打接口，超时直接回退快照
+_BOARD_BUILD_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="live-board-build")
+_BOARD_INFLIGHT: dict[str, object] = {}
+_BOARD_INFLIGHT_LOCK = threading.Lock()
+# 分段耗时：单个直播间超过该秒数就按 WARNING 打日志，方便定位卡在哪一步
+BOARD_SLOW_ROOM_SECONDS = 8.0
 # 计划级直播画面素材 ID 缓存：control_task/list 里的 room_info.material_id 不是
 # 任务实际使用的 LIVE_ROOM 素材 ID（实测两者不同），必须按计划查 /ad/material/get。
 _ROOM_MATERIAL_CACHE: dict[str, dict] = {}
@@ -2421,10 +2429,15 @@ def _build_room(
     """构建单个直播间卡片；stagger_seconds 用于多房间冷启动错峰发车。"""
     if stagger_seconds > 0:
         time.sleep(stagger_seconds)
+    room_started = time.perf_counter()
+    # 分段耗时：状态解析 / 素材报表 / 任务 / 账户汇总 / 素材池 / 聚合
+    stage_seconds: dict[str, float] = {}
     missing: dict[str, str] = {}
     errors: list[str] = []
 
+    status_started = time.perf_counter()
     session = live_status_service.resolve_session(db, account.advertiser_id)
+    stage_seconds["status"] = time.perf_counter() - status_started
     advertiser_id = account.advertiser_id
     plan_id = str(account.delivery_plan_id or "")
     # 素材报表 / 本场账户汇总 / 调控任务三者互不依赖，并发执行（各自独立 DB 会话）。
@@ -2432,26 +2445,32 @@ def _build_room(
     prelim_window_start = _status_window_start(session)
 
     def _load_materials():
+        started = time.perf_counter()
         thread_db = SessionLocal()
         try:
             return material_board_service.get_session_payload(
                 thread_db, advertiser_id, LIVE_MATERIAL_SOURCES
             )
         finally:
+            stage_seconds["materials"] = time.perf_counter() - started
             thread_db.close()
 
     def _load_tasks():
+        started = time.perf_counter()
         thread_db = SessionLocal()
         try:
             return _control_tasks(thread_db, advertiser_id, plan_id)
         finally:
+            stage_seconds["tasks"] = time.perf_counter() - started
             thread_db.close()
 
     def _load_totals(window_start):
+        started = time.perf_counter()
         thread_db = SessionLocal()
         try:
             return _session_totals(thread_db, advertiser_id, window_start)
         finally:
+            stage_seconds["totals"] = time.perf_counter() - started
             thread_db.close()
 
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -2575,9 +2594,11 @@ def _build_room(
     # 全域素材池：已加入投放 / 未加入投放的状态映射（纯读库，不发上游请求）
     pool_flags = material_pool_service.flags(db, account.advertiser_id)
     pool_state = material_pool_service.state(db, account.advertiser_id)
+    pool_started = time.perf_counter()
     new_material = _session_new_materials(
         db, account.advertiser_id, datetime.now().replace(hour=0, minute=0, second=0, microsecond=0), pool_flags
     )
+    stage_seconds["pool"] = time.perf_counter() - pool_started
     new_material_note = "" if new_material["available"] else (
         "素材池尚未完成首次采集（5 分钟一轮），当天新增素材数暂按 0 计"
     )
@@ -2591,7 +2612,11 @@ def _build_room(
     if prelim_window_start is not None and prelim_window_start == session_window_start:
         session_account = prefetched_totals
     else:
+        fallback_started = time.perf_counter()
         session_account = _session_totals(db, account.advertiser_id, session_window_start)
+        stage_seconds["totals"] = stage_seconds.get("totals", 0.0) + (
+            time.perf_counter() - fallback_started
+        )
 
     if session_account:
         st = session_account["totals"]
@@ -2816,6 +2841,23 @@ def _build_room(
         "missing": missing,
         "errors": errors,
     }
+    total_seconds = time.perf_counter() - room_started
+    stage_text = (
+        f"状态={stage_seconds.get('status', 0):.2f}s "
+        f"素材={stage_seconds.get('materials', 0):.2f}s "
+        f"任务={stage_seconds.get('tasks', 0):.2f}s "
+        f"汇总={stage_seconds.get('totals', 0):.2f}s "
+        f"素材池={stage_seconds.get('pool', 0):.2f}s"
+    )
+    slow = total_seconds >= BOARD_SLOW_ROOM_SECONDS
+    logger.log(
+        logging.WARNING if slow else logging.INFO,
+        "大屏分段耗时 room=%s total=%.2fs %s 聚合=%.2fs",
+        advertiser_id,
+        total_seconds,
+        stage_text,
+        max(total_seconds - sum(stage_seconds.values()), 0.0),
+    )
     return room
 
 
@@ -2956,6 +2998,111 @@ def build_control_tasks(db, advertiser_id: str, force: bool = False) -> dict:
     }
 
 
+def _stale_board(
+    advertiser_ids: list[str] | None,
+    reason: str,
+    detail: str = "",
+    elapsed: float = 0.0,
+    material_sort: str = "cost",
+    material_limit: int = DEFAULT_MATERIAL_LIMIT,
+) -> dict:
+    """回退上一次成功快照；没有快照时明确 hasSnapshot=false，绝不返回全 0 冒充。"""
+    snap = live_board_snapshot_service.load(advertiser_ids)
+    reason_text = "超时" if reason == "timeout" else "失败"
+    if snap:
+        board = dict(snap["board"])
+        notes = dict(board.get("notes") or {})
+        notes["stale"] = (
+            f"本次刷新{reason_text}（耗时 {elapsed:.1f}s），展示 {snap['snapshotAt']}（UTC）"
+            "的上一次成功快照"
+        )
+        board.update(
+            {
+                "stale": True,
+                "hasSnapshot": True,
+                "snapshotAt": snap["snapshotAt"],
+                # 数据截至时间用快照时间，不能显示成刚刚
+                "generatedAt": snap["snapshotAt"],
+                "staleReason": reason,
+                "staleDetail": detail,
+                "notes": notes,
+                "cacheHit": False,
+                "cacheAgeSeconds": 0,
+            }
+        )
+        return board
+    return {
+        "generatedAt": None,
+        "windowMinutes": WINDOW_MINUTES,
+        "materialSort": material_sort,
+        "materialLimit": material_limit,
+        "sampleIntervalSeconds": live_snapshot_service.SAMPLE_INTERVAL_SECONDS,
+        "statusProbeIntervalSeconds": live_status_service.STATUS_PROBE_INTERVAL_SECONDS,
+        "liveCount": 0,
+        "crossDayCount": 0,
+        "rooms": [],
+        "skipped": [],
+        "hasSnapshot": False,
+        "stale": True,
+        "snapshotAt": None,
+        "staleReason": reason,
+        "staleDetail": detail,
+        "cacheHit": False,
+        "cacheAgeSeconds": 0,
+        "notes": {
+            "stale": "暂无可用快照，请稍后重试",
+            "reason": f"本次刷新{reason_text}，且该账户范围还没有成功过快照",
+        },
+    }
+
+
+def _build_board_with_own_session(
+    advertiser_ids: list[str] | None, material_sort: str, material_limit: int
+) -> dict:
+    """后台线程里构建：必须用独立会话，不能复用请求线程的 DB Session。"""
+    db = SessionLocal()
+    try:
+        return _build_board_uncached(db, advertiser_ids, material_sort, material_limit)
+    finally:
+        db.close()
+
+
+def _forget_inflight(board_key: str, future) -> None:
+    with _BOARD_INFLIGHT_LOCK:
+        if _BOARD_INFLIGHT.get(board_key) is future:
+            _BOARD_INFLIGHT.pop(board_key, None)
+
+
+def _submit_board_build(
+    board_key: str, advertiser_ids: list[str] | None, material_sort: str, material_limit: int
+):
+    """同参数只跑一个构建任务；超时返回时它仍在后台跑，完成后照常落快照。"""
+    with _BOARD_INFLIGHT_LOCK:
+        future = _BOARD_INFLIGHT.get(board_key)
+        if future is None or future.done():
+            future = _BOARD_BUILD_POOL.submit(
+                _build_board_with_own_session, advertiser_ids, material_sort, material_limit
+            )
+            _BOARD_INFLIGHT[board_key] = future
+            future.add_done_callback(
+                lambda done, key=board_key, ids=advertiser_ids: _on_build_done(key, ids, done)
+            )
+    return future
+
+
+def _on_build_done(board_key: str, advertiser_ids: list[str] | None, future) -> None:
+    _forget_inflight(board_key, future)
+    try:
+        value = future.result()
+    except Exception:  # 构建失败已由等待方记录，这里只负责清理
+        return
+    try:
+        live_board_snapshot_service.save(advertiser_ids, value)
+        _BOARD_CACHE[board_key] = {"at": time.time(), "value": value}
+    except Exception as exc:
+        logger.warning("大屏构建完成后落快照失败：%s", exc)
+
+
 def build_board(
     db,
     advertiser_ids: list[str] | None = None,
@@ -2970,6 +3117,9 @@ def build_board(
 
     refresh=False 时整份响应缓存 45 秒：同一参数（同一切片、多个标签页/多个用户）
     在缓存期内只算一次，避免重复触发账户汇总与任务列表回源。
+
+    构建放到后台线程并设硬超时：超过 settings.live_board_build_timeout_seconds 就回退
+    上一次成功快照（stale=true + snapshotAt），避免前端 30 秒超时后只剩空数据。
     """
     board_key = "|".join(
         [
@@ -2984,10 +3134,57 @@ def build_board(
             value = dict(cached_board["value"])
             value["cacheHit"] = True
             value["cacheAgeSeconds"] = int(time.time() - cached_board["at"])
+            value.setdefault("hasSnapshot", True)
+            value.setdefault("stale", False)
+            value.setdefault("snapshotAt", value.get("generatedAt"))
             return value
-    value = _build_board_uncached(db, advertiser_ids, material_sort, material_limit)
+
+    started = time.time()
+    timeout = float(getattr(settings, "live_board_build_timeout_seconds", 25.0) or 25.0)
+    future = _submit_board_build(board_key, advertiser_ids, material_sort, material_limit)
+    try:
+        value = future.result(timeout=timeout)
+    except FuturesTimeoutError:
+        elapsed = time.time() - started
+        logger.warning(
+            "大屏构建超时 %.1fs（阈值 %.0fs，scope=%s），回退上一次成功快照",
+            elapsed,
+            timeout,
+            board_key,
+        )
+        return _stale_board(
+            advertiser_ids,
+            "timeout",
+            f"构建超过 {timeout:.0f} 秒",
+            elapsed,
+            material_sort,
+            max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
+        )
+    except Exception as exc:
+        elapsed = time.time() - started
+        logger.exception("大屏构建失败 scope=%s：%s", board_key, exc)
+        return _stale_board(
+            advertiser_ids,
+            "error",
+            str(exc)[:200],
+            elapsed,
+            material_sort,
+            max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
+        )
+
+    snapshot_at = str(value.get("generatedAt") or "")
+    live_board_snapshot_service.save(advertiser_ids, value)
     _BOARD_CACHE[board_key] = {"at": time.time(), "value": value}
-    return {**value, "cacheHit": False, "cacheAgeSeconds": 0}
+    return {
+        **value,
+        "cacheHit": False,
+        "cacheAgeSeconds": 0,
+        "hasSnapshot": True,
+        "stale": False,
+        "snapshotAt": snapshot_at,
+        "staleReason": "",
+        "staleDetail": "",
+    }
 
 
 def _build_board_uncached(
@@ -2996,6 +3193,7 @@ def _build_board_uncached(
     material_sort: str = "cost",
     material_limit: int = DEFAULT_MATERIAL_LIMIT,
 ) -> dict:
+    started = time.perf_counter()
     sort = material_sort if material_sort in material_board_service.SORT_FIELDS else "cost"
     limit = max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT))
     query = select(Advertiser).where(Advertiser.status == "active")
@@ -3012,6 +3210,14 @@ def _build_board_uncached(
         for account in all_accounts
         if account.advertiser_id in live_ids or account.delivery_status in BOARD_STATUSES
     ]
+    accounts_elapsed = time.perf_counter() - started
+    logger.info(
+        "大屏分段耗时 账户状态 accountTotal=%s live=%s seats=%s 耗时=%.2fs",
+        len(all_accounts),
+        len(live_ids),
+        len(accounts),
+        accounts_elapsed,
+    )
 
     rooms: list[dict] = []
     skipped: list[dict] = []
@@ -3059,7 +3265,7 @@ def _build_board_uncached(
                 }
             )
 
-    return {
+    board = {
         "generatedAt": utcnow().isoformat(timespec="seconds"),
         "windowMinutes": WINDOW_MINUTES,
         "materialSort": sort,
@@ -3085,6 +3291,19 @@ def _build_board_uncached(
             "modifyTime": "计划 modify_time 是「最后修改时间」，只做交叉校准，不作为开播时间事实口径。",
         },
     }
+    board["_timings"] = {
+        "accountsSeconds": round(accounts_elapsed, 2),
+        "totalSeconds": round(time.perf_counter() - started, 2),
+    }
+    logger.info(
+        "大屏分段耗时 汇总 scope=%s rooms=%s skipped=%s 账户状态=%.2fs 总耗时=%.2fs",
+        ",".join(str(item) for item in (advertiser_ids or [])) or "all",
+        len(rooms),
+        len(skipped),
+        accounts_elapsed,
+        time.perf_counter() - started,
+    )
+    return board
 
 
 def build_material_ranking(

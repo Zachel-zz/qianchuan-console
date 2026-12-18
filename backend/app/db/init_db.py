@@ -208,6 +208,43 @@ def _ensure_extra_columns() -> None:
                         print(f"补列 {table}.{name} 跳过: {exc}")
 
 
+def _ensure_query_indexes() -> None:
+    """补大屏/明细高频查询索引（幂等）。
+
+    672MB 级 SQLite 上，`live_material_pool_items` 只有 (advertiser_id, seen)，
+    「当天新增」按 pool_joined_at、「未知明细」按 in_plan 过滤都会全表扫。
+    CREATE INDEX 走 IF NOT EXISTS：重复启动不会报错也不会重建。
+    """
+    from sqlalchemy import inspect, text
+
+    indexes = {
+        "live_material_pool_items": {
+            "ix_material_pool_adv_joined": ("advertiser_id", "pool_joined_at"),
+            "ix_material_pool_adv_inplan": ("advertiser_id", "in_plan"),
+        },
+        "live_cost_snapshots": {
+            "ix_live_snapshot_adv_scope_time": ("advertiser_id", "scope", "captured_at"),
+            "ix_live_snapshot_adv_date": ("advertiser_id", "stat_date"),
+        },
+    }
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    with engine.begin() as connection:
+        for table, items in indexes.items():
+            if table not in tables:
+                continue
+            for name, columns in items.items():
+                try:
+                    connection.execute(
+                        text(
+                            f"CREATE INDEX IF NOT EXISTS {name} ON {table} "
+                            f"({', '.join(columns)})"
+                        )
+                    )
+                except Exception as exc:  # 并发启动 / 方言差异都只跳过
+                    print(f"补索引 {table}.{name} 跳过: {exc}")
+
+
 def _migrate_material_pool_join() -> None:
     """素材池入池时间口径迁移（幂等）：先落部署基线，再把部署前的历史行改回未知。
 
@@ -502,6 +539,7 @@ def init_database(with_metrics: bool = True) -> None:
     create_schema()
     columns_added = _ensure_metric_columns()
     _ensure_extra_columns()
+    _ensure_query_indexes()
     _migrate_material_pool_join()
     db = SessionLocal()
     try:

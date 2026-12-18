@@ -218,6 +218,13 @@ const limitSkipped = computed(() =>
   (board.value.skipped || []).filter((item) => item.reasonKind === 'limit'),
 )
 
+// 没有任何可用快照（接口超时/失败且服务端从未成功过）：统计卡显示「—」，
+// 绝不能用 0 冒充「什么都没发生」，否则用户会误判为直播间全空。
+const boardUnavailable = computed(() => board.value?.hasSnapshot === false)
+const UNAVAILABLE_TEXT = '暂无可用快照，请稍后重试'
+const statValue = (value) => (boardUnavailable.value ? '—' : value)
+const statSub = (text) => (boardUnavailable.value ? UNAVAILABLE_TEXT : text)
+
 // 统计范围：不选 = 全部在播；选了 = 只统计选中的（并按点击顺序）
 const considerRooms = computed(() => {
   const ids = selectedIds.value
@@ -349,15 +356,15 @@ const statItems = computed(() => [
   {
     key: 'rooms',
     label: '全部直播间数',
-    value: considerRooms.value.length,
-    sub: selectedIds.value.length ? `已选 ${selectedIds.value.length} 个` : '全部在播',
+    value: statValue(considerRooms.value.length),
+    sub: statSub(selectedIds.value.length ? `已选 ${selectedIds.value.length} 个` : '全部在播'),
     tip: '统计范围内的在播直播间数：不选 = 全部在播账户；选了 = 只数选中的直播间。',
   },
   {
     key: 'materials',
     label: '全部素材数',
-    value: materialTotal.value,
-    sub: `含「直播间画面」${screenTotal.value} 行`,
+    value: statValue(materialTotal.value),
+    sub: statSub(`含「直播间画面」${screenTotal.value} 行`),
     tip:
       board.value.notes?.materialCount ||
       '各直播间本场素材条数之和，与大屏卡片「共 N 条」同一口径：只统计本场有过消耗（报表里出现过）的素材行，直播视频素材去重行 + 1 行「直播间画面」+ 未知素材行；不含已抓取但本场零消耗的素材，也不含商品素材。',
@@ -365,23 +372,25 @@ const statItems = computed(() => [
   {
     key: 'newMaterials',
     label: '当天新增素材数',
-    value: newMaterialTotal.value,
-    sub: [
-      newMaterialPendingNote.value ||
-        `已加入投放 ${newMaterialAddedTotal.value} · 未加入投放 ${newMaterialUnaddedTotal.value}（池内未加入 ${materialPoolUnaddedTotal.value}）`,
-      newMaterialBreakdown.value,
-      newMaterialJoinUnknownNote.value,
-    ]
-      .filter(Boolean)
-      .join('；'),
+    value: statValue(newMaterialTotal.value),
+    sub: statSub(
+      [
+        newMaterialPendingNote.value ||
+          `已加入投放 ${newMaterialAddedTotal.value} · 未加入投放 ${newMaterialUnaddedTotal.value}（池内未加入 ${materialPoolUnaddedTotal.value}）`,
+        newMaterialBreakdown.value,
+        newMaterialJoinUnknownNote.value,
+      ]
+        .filter(Boolean)
+        .join('；'),
+    ),
     tip: board.value.notes?.newMaterial || DEFAULT_NEW_MATERIAL_TIP,
   },
   {
     key: 'failures',
     label: '读取失败数',
-    value: failureTotal.value,
-    sub: failureSub.value,
-    warn: failureTotal.value > 0,
+    value: statValue(failureTotal.value),
+    sub: statSub(failureSub.value),
+    warn: !boardUnavailable.value && failureTotal.value > 0,
     tip:
       board.value.notes?.readFailure ||
       '只统计接口报错 / 超时导致读不到数据的账户；接口正常返回但没有素材、没有消耗不算失败。',

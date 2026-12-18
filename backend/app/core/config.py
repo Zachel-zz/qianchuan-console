@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     # 调控任务真实执行开关：默认关闭，开启后会调用千川 control_task/create 写接口
     boost_real_execute: bool = False
 
+    # 直播大屏单次取数硬超时：超过后立即回退上一次成功快照，避免前端 30 秒超时后显示空 0
+    live_board_build_timeout_seconds: float = 25.0
+
     # 自动追投：每 5 分钟一轮的检测与判断。默认开启（只做判断，不建任务）。
     auto_boost_enabled: bool = True
     # 自动追投真实执行开关：默认关闭；必须和 boost_real_execute 同时为 true 才会建任务
