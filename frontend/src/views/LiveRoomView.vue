@@ -88,10 +88,88 @@
         </div>
         <div class="stat__value num">{{ item.value }}</div>
         <div class="stat__sub">{{ item.sub }}</div>
+        <div v-if="item.key === 'newMaterials' && unknownJoinTotal > 0" class="stat__more">
+          <el-button link type="primary" size="small" @click="openUnknownDialog">
+            查看明细
+          </el-button>
+        </div>
       </article>
     </section>
 
     <LiveBoardPanel :selected-ids="selectedIds" @board-loaded="handleBoardLoaded" />
+
+    <el-dialog
+      v-model="unknownVisible"
+      title="入池时间未知素材明细"
+      width="1080px"
+      top="6vh"
+    >
+      <div class="muted unknown-hint">
+        共 {{ unknownTotal }} 条，与卡片「另有 {{ unknownJoinTotal }} 条」同口径；
+        原因按素材字段判定，不做推测。
+      </div>
+      <el-table
+        v-loading="unknownLoading"
+        :data="unknownRows"
+        size="small"
+        max-height="460"
+        border
+      >
+        <el-table-column prop="advertiserName" label="账户" min-width="130">
+          <template #default="{ row }">
+            {{ row.advertiserName || row.advertiserId }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="materialId" label="素材 ID" min-width="150" />
+        <el-table-column
+          prop="title"
+          label="素材名"
+          min-width="160"
+          show-overflow-tooltip
+        />
+        <el-table-column label="在投" width="64" align="center">
+          <template #default="{ row }">{{ row.inPlan ? '是' : '否' }}</template>
+        </el-table-column>
+        <el-table-column prop="materialStatus" label="素材状态" width="112" />
+        <el-table-column prop="auditStatus" label="审核状态" width="100" />
+        <el-table-column label="可见" width="64" align="center">
+          <template #default="{ row }">
+            <span :class="{ 'unknown-gone': !row.seen }">{{ row.seen ? '是' : '否' }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="lastSeenAt" label="最后可见" width="150" />
+        <el-table-column prop="materialCreatedAt" label="平台创建时间" width="150">
+          <template #default="{ row }">{{ row.materialCreatedAt || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="poolJoinedAt" label="入池时间" width="150">
+          <template #default="{ row }">{{ row.poolJoinedAt || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="poolJoinedSource" label="入池来源" width="128">
+          <template #default="{ row }">{{ row.poolJoinedSource || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="原因" width="170">
+          <template #default="{ row }">
+            <el-tooltip :content="row.reasonCode" placement="top" :show-after="150">
+              <span>{{ row.reasonLabel }}</span>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-if="unknownError" class="muted unknown-hint">{{ unknownError }}</div>
+      <div class="unknown-pager">
+        <el-pagination
+          :current-page="unknownPage"
+          :page-size="unknownPageSize"
+          :page-sizes="unknownPageSizes"
+          :total="unknownTotal"
+          layout="total, sizes, prev, pager, next, jumper"
+          small
+          background
+          @current-change="handleUnknownPageChange"
+          @size-change="handleUnknownSizeChange"
+        />
+      </div>
+    </el-dialog>
   </div>
 </template>
 
@@ -103,6 +181,7 @@ import { QuestionFilled } from '@element-plus/icons-vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
 
 import LiveBoardPanel from '@/components/dashboard/LiveBoardPanel.vue'
+import { fetchUnknownJoinMaterials } from '@/api/modules/ops'
 import { useAccountStore } from '@/stores/account'
 import { balanceWarningSummaryOf } from '@/utils/balanceWarning'
 import { budgetUsageOf, budgetWarningText, isBudgetWarning } from '@/utils/budgetWarning'
@@ -193,6 +272,65 @@ const newMaterialBreakdown = computed(() => {
   const shown = items.slice(0, 6).join(' · ')
   return `分账户：${shown}${items.length > 6 ? ` 等 ${items.length} 个账户` : ''}`
 })
+
+// 入池时间未知：卡片「另有 N 条」旁边给「查看明细」入口，用户可自查是报表没给还是素材已消失
+const unknownJoinTotal = computed(() =>
+  considerRooms.value.reduce((sum, room) => sum + (room.newMaterialJoinUnknownCount || 0), 0),
+)
+const UNKNOWN_REASON_LABELS = {
+  MATERIAL_GONE: '素材已不可见/已删除',
+  MATERIAL_INVALID: '素材已删除或审核不通过',
+  REPORT_NO_CREATE_TIME: '平台报表未返回创建时间',
+  UNKNOWN: '字段缺失，无法判定',
+}
+const unknownVisible = ref(false)
+const unknownLoading = ref(false)
+const unknownError = ref('')
+const unknownRows = ref([])
+const unknownTotal = ref(0)
+const unknownPage = ref(1)
+const unknownPageSize = ref(10)
+const unknownPageSizes = [10, 20, 50]
+
+const loadUnknownMaterials = async () => {
+  unknownLoading.value = true
+  unknownError.value = ''
+  try {
+    const data = await fetchUnknownJoinMaterials({
+      advertiser_ids: selectedIds.value.length ? selectedIds.value.join(',') : 'all',
+      page: unknownPage.value,
+      pageSize: unknownPageSize.value,
+    })
+    unknownRows.value = (data.items || []).map((row) => ({
+      ...row,
+      reasonLabel: UNKNOWN_REASON_LABELS[row.reasonCode] || row.reasonCode,
+    }))
+    unknownTotal.value = data.total || 0
+  } catch (err) {
+    unknownRows.value = []
+    unknownTotal.value = 0
+    unknownError.value = err?.message || '明细加载失败'
+  } finally {
+    unknownLoading.value = false
+  }
+}
+
+const openUnknownDialog = () => {
+  unknownVisible.value = true
+  unknownPage.value = 1
+  loadUnknownMaterials()
+}
+
+const handleUnknownPageChange = (page) => {
+  unknownPage.value = page
+  loadUnknownMaterials()
+}
+
+const handleUnknownSizeChange = (size) => {
+  unknownPageSize.value = size
+  unknownPage.value = 1
+  loadUnknownMaterials()
+}
 const failureTotal = computed(
   () => errorSkipped.value.length + partialFailedRooms.value.length,
 )
@@ -453,6 +591,26 @@ const handleBoardLoaded = (data) => {
   margin-top: 6px;
   font-size: 11px;
   color: var(--qc-ink-3);
+}
+
+/* 「另有 N 条」后面的明细入口 */
+.stat__more {
+  margin-top: 4px;
+}
+
+.unknown-hint {
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.unknown-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.unknown-gone {
+  color: var(--qc-danger, #f04438);
 }
 
 @media (max-width: 980px) {

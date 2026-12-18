@@ -80,6 +80,25 @@ def get_live_material_ranking(
     return live_board_service.build_material_ranking(db, ids, material_sort, material_limit)
 
 
+@router.get("/dashboard/live-board/new-materials/unknown")
+def get_unknown_join_materials(
+    advertiser_ids: str | None = Query(None, description="all 或逗号分隔的账户 ID"),
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(10, ge=1, le=200),
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """「另有 N 条入池时间未知」明细：账户范围内 in_plan 且未拿到入池时间的素材。
+
+    原因按字段判定（不推测）：seen=0 → MATERIAL_GONE；素材状态 DELETED/REJECT/
+    AUDIT_FAIL → MATERIAL_INVALID；其余 → REPORT_NO_CREATE_TIME；状态缺失 → UNKNOWN。
+    """
+    ids = scoped_ids(db, user, advertiser_ids)
+    if not ids:
+        return {"total": 0, "page": page, "pageSize": pageSize, "items": []}
+    return live_board_service.unknown_join_materials(db, ids, page, pageSize)
+
+
 @router.get("/dashboard/live-board/tasks")
 def get_live_board_tasks(
     advertiser_id: str = Query(..., description="账户 ID"),

@@ -15,6 +15,9 @@ export const fetchLiveBoard = (params, config = {}) =>
   request.get('/dashboard/live-board', { params, ...config })
 export const fetchLiveBoardTasks = (params, config = {}) =>
   request.get('/dashboard/live-board/tasks', { params, ...config })
+// 「另有 N 条入池时间未知」明细：按字段给出原因，供用户自查是报表没给还是素材已消失
+export const fetchUnknownJoinMaterials = (params, config = {}) =>
+  request.get('/dashboard/live-board/new-materials/unknown', { params, ...config })
 // 可恢复任务：本系统手动暂停的任务池（纯读本地，长期保留）
 export const fetchRecoverableTasks = (params, config = {}) =>
   request.get('/dashboard/live-board/tasks/recoverable', { params, ...config })
