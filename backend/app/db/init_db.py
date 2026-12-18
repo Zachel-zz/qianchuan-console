@@ -206,6 +206,28 @@ def _ensure_extra_columns() -> None:
                         connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
                     except Exception as exc:  # 并发启动时可能已被其他进程补上
                         print(f"补列 {table}.{name} 跳过: {exc}")
+        # 旧版本把「本地首次观测时间」写成入池时间，会把历史存量算成当天新增，
+        # 升级时统一纠正：有平台创建时间的改成平台值，没有的清空等素材报表回填
+        if "live_material_pool_items" in tables:
+            try:
+                connection.execute(
+                    text(
+                        "UPDATE live_material_pool_items "
+                        "SET pool_joined_at = material_created_at, "
+                        "pool_joined_source = 'report_create_time' "
+                        "WHERE pool_joined_source = 'local_observed' "
+                        "AND material_created_at IS NOT NULL"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "UPDATE live_material_pool_items "
+                        "SET pool_joined_at = NULL, pool_joined_source = '' "
+                        "WHERE pool_joined_source = 'local_observed'"
+                    )
+                )
+            except Exception as exc:
+                print(f"纠正入池时间口径跳过: {exc}")
 
 
 def _seed_rbac(db: Session) -> None:

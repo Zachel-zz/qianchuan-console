@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
@@ -83,22 +84,47 @@ def rows_to_dict(row: LiveAutoStopRun) -> dict:
 
 def runs(
     db: Session,
-    limit: int = 50,
+    limit: int | None = None,
     advertiser_id: str | None = None,
     rule: str | None = None,
     status: str | None = None,
-) -> list[dict]:
-    stmt = select(LiveAutoStopRun)
+    start: datetime | None = None,
+    end: datetime | None = None,
+    page: int = 1,
+    page_size: int = 10,
+) -> dict:
+    """停投流水分页查询：start/end 为库内 UTC naive 的 [start, end) 区间。
+
+    返回 {items, total, page, pageSize}；limit 仅作兼容参数，传了就按它截断。
+    """
+    conditions = []
     if advertiser_id:
-        stmt = stmt.where(LiveAutoStopRun.advertiser_id == str(advertiser_id))
+        conditions.append(LiveAutoStopRun.advertiser_id == str(advertiser_id))
     if rule:
-        stmt = stmt.where(LiveAutoStopRun.rule == rule)
+        conditions.append(LiveAutoStopRun.rule == rule)
     if status:
-        stmt = stmt.where(LiveAutoStopRun.status == status)
+        conditions.append(LiveAutoStopRun.status == status)
+    if start is not None:
+        conditions.append(LiveAutoStopRun.created_at >= start)
+    if end is not None:
+        conditions.append(LiveAutoStopRun.created_at < end)
+    total = int(db.scalar(select(func.count(LiveAutoStopRun.id)).where(*conditions)) or 0)
+    size = max(1, min(int(page_size), 200))
+    if limit is not None:
+        size = min(size, max(1, min(int(limit), 200)))
     rows = db.scalars(
-        stmt.order_by(LiveAutoStopRun.id.desc()).limit(max(1, min(int(limit), 200)))
+        select(LiveAutoStopRun)
+        .where(*conditions)
+        .order_by(LiveAutoStopRun.id.desc())
+        .offset((max(1, int(page)) - 1) * size)
+        .limit(size)
     ).all()
-    return [rows_to_dict(row) for row in rows]
+    return {
+        "items": [rows_to_dict(row) for row in rows],
+        "total": total,
+        "page": max(1, int(page)),
+        "pageSize": size,
+    }
 
 
 def _claim(

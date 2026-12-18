@@ -11,13 +11,9 @@
     />
 
     <div class="scenario-events__toolbar">
-      <el-select v-model="limit" size="small" style="width: 120px" @change="load">
-        <el-option label="最近 50 条" :value="50" />
-        <el-option label="最近 100 条" :value="100" />
-        <el-option label="最近 200 条" :value="200" />
-      </el-select>
+      <DateRangePicker :period="period" :model-value="customRange" @change="onDateRangeChange" />
       <el-button size="small" :loading="loading" @click="load">刷新</el-button>
-      <span class="muted scenario-events__meta">共 {{ rows.length }} 条，按时间倒序</span>
+      <span class="muted scenario-events__meta">共 {{ total }} 条，按时间倒序</span>
     </div>
 
     <el-table v-if="!isStop" v-loading="loading" :data="rows" size="small" empty-text="暂无判定流水">
@@ -143,13 +139,29 @@
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="scenario-events__pager">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :page-sizes="[10, 20, 50, 100, 200]"
+        :total="total"
+        size="small"
+        background
+        layout="total, sizes, prev, pager, next"
+        @size-change="onSizeChange"
+        @current-change="load"
+      />
+    </div>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { fetchAutoBoostEvents, fetchAutoStopRuns } from '@/api/modules/batch'
+import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import { resolvePresetRange } from '@/utils/dateRange'
 import { formatUtcDateTime } from '@/utils/format'
 
 const props = defineProps({
@@ -233,8 +245,31 @@ const REASON_LABELS = {
 
 const rows = ref([])
 const loading = ref(false)
-const limit = ref(100)
+const total = ref(0)
+// 时间范围与分页：默认今天、每页 10 条，交互与素材库一致
+const period = ref('today')
+const customRange = ref([])
+const page = ref(1)
+const pageSize = ref(10)
 const isStop = computed(() => props.scenario === 'STOP_SESSION_LOW_ROI')
+
+// 当前口径对应的起止日期；custom 用自定义区间，其余按快捷口径解析
+const range = computed(() => {
+  if (period.value === 'custom') return customRange.value || []
+  return resolvePresetRange(period.value) || []
+})
+
+const onDateRangeChange = ({ period: nextPeriod, startDate, endDate }) => {
+  if (nextPeriod === 'custom') customRange.value = [startDate, endDate]
+  period.value = nextPeriod
+  page.value = 1
+  load()
+}
+
+const onSizeChange = () => {
+  page.value = 1
+  load()
+}
 
 const roiText = (value) => (value === null || value === undefined ? '—' : Number(value).toFixed(2))
 
@@ -246,24 +281,29 @@ const idText = (ids) => {
 const load = async () => {
   loading.value = true
   try {
-    if (isStop.value) {
-      const params = { rule: props.scenario, limit: limit.value }
-      if (props.advertiserId) params.advertiserId = props.advertiserId
-      const data = await fetchAutoStopRuns(params)
-      rows.value = data.items || []
-    } else {
-      const params = { scenario: props.scenario, limit: limit.value }
-      if (props.advertiserId) params.advertiserId = props.advertiserId
-      const data = await fetchAutoBoostEvents(params)
-      rows.value = data.items || []
-    }
+    const [startDate, endDate] = range.value
+    const params = { page: page.value, pageSize: pageSize.value }
+    if (startDate) params.startDate = startDate
+    if (endDate) params.endDate = endDate
+    if (props.advertiserId) params.advertiserId = props.advertiserId
+    const data = isStop.value
+      ? await fetchAutoStopRuns({ ...params, rule: props.scenario })
+      : await fetchAutoBoostEvents({ ...params, scenario: props.scenario })
+    rows.value = data.items || []
+    total.value = Number(data.total || 0)
   } finally {
     loading.value = false
   }
 }
 
-watch(() => [props.scenario, props.advertiserId], load)
-onMounted(load)
+watch(
+  () => [props.scenario, props.advertiserId],
+  () => {
+    page.value = 1
+    load()
+  },
+  { immediate: true },
+)
 </script>
 
 <style scoped>
@@ -280,6 +320,12 @@ onMounted(load)
 
 .scenario-events__meta {
   font-size: 12px;
+}
+
+.scenario-events__pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
 }
 
 .scenario-events__code {

@@ -1,9 +1,9 @@
 import json
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import client_ip, get_current_user, require_permission
@@ -87,6 +87,27 @@ def _with_live(data: dict, live: dict) -> dict:
 def _assert_scope(db: Session, user: User, advertiser_id: str) -> None:
     if advertiser_id not in get_visible_advertiser_ids(db, user):
         raise HTTPException(status_code=403, detail="无该账户数据权限")
+
+
+def _utc_window(start_date: str, end_date: str) -> tuple[datetime | None, datetime | None]:
+    """北京日期字符串（含端点）→ 库内 UTC naive 的 [start, end) 区间。
+
+    空值表示该端不限；非法日期直接 400，避免静默返回全量把口径搞错。
+    """
+    def _parse(value: str) -> datetime | None:
+        raw = str(value or "").strip()
+        if not raw:
+            return None
+        try:
+            return datetime.strptime(raw, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"日期格式应为 YYYY-MM-DD：{raw}") from exc
+
+    start_cn = _parse(start_date)
+    end_cn = _parse(end_date)
+    start_utc = start_cn - timedelta(hours=8) if start_cn else None
+    end_utc = end_cn + timedelta(days=1) - timedelta(hours=8) if end_cn else None
+    return start_utc, end_utc
 
 
 @router.get("/product-boost/candidates")
@@ -812,24 +833,48 @@ def list_auto_boost_events(
     planId: str = "",
     scenario: str = "",
     action: str = "",
-    limit: int = Query(default=100, ge=1, le=500),
+    startDate: str = "",
+    endDate: str = "",
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=10, ge=1, le=200),
     user: User = Depends(require_permission(Perm.BATCH_PREVIEW)),
     db: Session = Depends(get_db),
 ):
-    """判定流水（按场景区分），用于前端解释「为什么没追投」。"""
+    """判定流水（按场景区分），用于前端解释「为什么没追投」。
+
+    支持北京时间日期区间筛选与分页（默认每页 10 条，与素材库一致）。
+    """
     if advertiserId:
         _assert_scope(db, user, advertiserId)
-    stmt = select(LiveAutoBoostEvent).order_by(LiveAutoBoostEvent.id.desc()).limit(limit)
+    start_utc, end_utc = _utc_window(startDate, endDate)
+    conditions = []
     if advertiserId:
-        stmt = stmt.where(LiveAutoBoostEvent.advertiser_id == advertiserId)
+        conditions.append(LiveAutoBoostEvent.advertiser_id == advertiserId)
     if planId:
-        stmt = stmt.where(LiveAutoBoostEvent.plan_id == planId)
+        conditions.append(LiveAutoBoostEvent.plan_id == planId)
     if scenario:
-        stmt = stmt.where(LiveAutoBoostEvent.scenario == scenario)
+        conditions.append(LiveAutoBoostEvent.scenario == scenario)
     if action:
-        stmt = stmt.where(LiveAutoBoostEvent.action == action)
+        conditions.append(LiveAutoBoostEvent.action == action)
+    if start_utc is not None:
+        conditions.append(LiveAutoBoostEvent.created_at >= start_utc)
+    if end_utc is not None:
+        conditions.append(LiveAutoBoostEvent.created_at < end_utc)
+    total = int(
+        db.scalar(select(func.count(LiveAutoBoostEvent.id)).where(*conditions)) or 0
+    )
+    stmt = (
+        select(LiveAutoBoostEvent)
+        .where(*conditions)
+        .order_by(LiveAutoBoostEvent.id.desc())
+        .offset((page - 1) * pageSize)
+        .limit(pageSize)
+    )
     rows = db.scalars(stmt).all()
     return {
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
         "items": [
             {
                 "id": row.id,
@@ -920,18 +965,30 @@ def list_auto_stop_runs(
     advertiserId: str = "",
     rule: str = "",
     status: str = "",
-    limit: int = Query(default=50, ge=1, le=200),
+    startDate: str = "",
+    endDate: str = "",
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=10, ge=1, le=200),
     user: User = Depends(require_permission(Perm.BATCH_PREVIEW)),
     db: Session = Depends(get_db),
 ):
-    """停投执行流水：一个 账户+计划+本场+规则+判定节点 一条，逐任务记结果。"""
+    """停投执行流水：一个 账户+计划+本场+规则+判定节点 一条，逐任务记结果。
+
+    支持北京时间日期区间筛选与分页（默认每页 10 条，与素材库一致）。
+    """
     if advertiserId:
         _assert_scope(db, user, advertiserId)
-    return {
-        "items": auto_stop_service.runs(
-            db, limit, advertiser_id=advertiserId or None, rule=rule or None, status=status or None
-        )
-    }
+    start_utc, end_utc = _utc_window(startDate, endDate)
+    return auto_stop_service.runs(
+        db,
+        advertiser_id=advertiserId or None,
+        rule=rule or None,
+        status=status or None,
+        start=start_utc,
+        end=end_utc,
+        page=page,
+        page_size=pageSize,
+    )
 
 
 @router.get("/control-tasks")

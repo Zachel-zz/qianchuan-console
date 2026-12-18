@@ -70,9 +70,9 @@ BOARD_CACHE_TTL_SECONDS = 45
 NEW_MATERIAL_NOTE = (
     "当天新增素材 = 北京时间当天 00:00 起、入池时间（pool_joined_at）落在今天的去重素材数，"
     "分「已加入投放」与「未加入投放」两档。千川接口没有直播计划视频素材的入池创建时间，"
-    "入池时间优先取素材报表创建时间（material_create_time_v2 / 素材库 create_time）作参考，"
-    "取不到时用本系统首次观测到该素材的时间，并在入库时写明来源（report_create_time / local_observed）。"
-    "本字段上线前已入池的历史存量入池时间未知，不计入并在页面单独提示。"
+    "入池时间只采信平台可核对的时间：素材报表创建时间（material_create_time_v2）或素材库 create_time。"
+    "平台没给出创建时间的素材保持「入池时间未知」，不计入当天新增并在页面单独提示；"
+    "不再用本地首次观测时间兜底，避免首次抓到的历史存量被算成当天新增而放大。"
     "未加入投放档反映的是「抓到了但还没加入全域投放」的素材——它们全域也会自动测并消耗，但不可调控（不能追投）。"
 )
 MATERIAL_COUNT_NOTE = (
@@ -2385,11 +2385,11 @@ def _session_new_materials(
     window_start: datetime | None,
     status_flags: dict[str, dict] | None = None,
 ) -> dict:
-    """当天新增素材：全域素材池口径（含未加入投放），按平台素材创建时间统计。
+    """当天新增素材：全域素材池口径（含未加入投放），按入池时间统计。
 
-    判定统一用 material_created_at（报表 material_create_time_v2 / 素材库 create_time），
-    不再依赖本地观测的 plan_joined_at（仅保留作参考）。
-    窗口为北京时间当天 00:00 起；报表未覆盖的素材创建时间未知，不计入并单独提示。
+    入池时间 pool_joined_at 只采信平台可核对的时间（报表 material_create_time_v2 /
+    素材库 create_time），不用本地观测时间兜底；窗口为北京时间当天 00:00 起。
+    平台未给创建时间的素材保持未知，不计入并单独提示。
     """
     return material_pool_service.new_materials(db, advertiser_id, window_start, status_flags)
 
@@ -2582,7 +2582,8 @@ def _build_room(
         "素材池尚未完成首次采集（5 分钟一轮），当天新增素材数暂按 0 计"
     )
     join_unknown_note = (
-        f"另有 {new_material['unknownJoinCount']} 条已加入投放的素材入池时间未知（历史存量，本字段上线前已入池），不计入当天新增"
+        f"另有 {new_material['unknownJoinCount']} 条已加入投放的素材入池时间未知"
+        "（历史存量或平台未返回创建时间），不计入当天新增"
         if new_material.get("unknownJoinCount")
         else ""
     )
