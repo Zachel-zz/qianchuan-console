@@ -8,8 +8,7 @@
 #   3) 更新前调用 scripts\backup_db.ps1 在线备份数据库；备份失败立即中止，不 fetch/pull；
 #   4) git fetch origin → 切到 master → git pull --ff-only origin master；
 #   5) 前端存在 frontend\dist（8000 同源模式）时自动 npm run build；5173 开发模式只提示刷新；
-#   6) 安全重启：计划任务 QianchuanOps-Web + 管理员 → scripts\restart-hidden.ps1；
-#      没有计划任务时，仅在确认端口上的进程属于本项目后，结束旧进程并用 启动.bat 拉起。
+#   6) 重启前先调用 scripts\stop-service.ps1 并等待 8000 释放，再启动并校验健康接口；
 #
 #   git 解析：优先 PATH；找不到时回退 GitHub Desktop 自带 git 与常见安装目录，找到后全部用绝对路径调用。
 #
@@ -36,8 +35,6 @@ $env:GIT_TERMINAL_PROMPT = '0'
 $scriptDir = $PSScriptRoot
 if (-not $scriptDir) { $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 $root = Split-Path -Parent $scriptDir
-
-$script:PortQueryFailed = $false
 
 function Write-Step([string]$Text) {
     Write-Host ''
@@ -150,53 +147,6 @@ function Get-CleanPath {
     return $p.TrimEnd('\', '/')
 }
 
-function Test-UnderRoot {
-    param([string]$Path)
-    if (-not $Path) { return $false }
-    try { $full = [IO.Path]::GetFullPath($Path) } catch { return $false }
-    return $full.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
-}
-
-# 返回监听指定端口的进程；无法查询时把 $script:PortQueryFailed 置为 true（宁可不操作，也不误杀）
-function Get-PortListeners {
-    param([int]$Port)
-    $list = @()
-    try {
-        $connections = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction Stop)
-    } catch {
-        $script:PortQueryFailed = $true
-        return @()
-    }
-    foreach ($conn in $connections) {
-        $procId = [int]$conn.OwningProcess
-        if ($procId -le 4) { continue }
-        $name = ''
-        $exe = ''
-        $cmd = ''
-        try {
-            $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$procId" -ErrorAction Stop
-            if ($proc) {
-                $name = [string]$proc.Name
-                $exe = [string]$proc.ExecutablePath
-                $cmd = [string]$proc.CommandLine
-            }
-        } catch { }
-        $owned = $false
-        if ($name.ToLowerInvariant() -match '^(python|pythonw|node)\.exe$') {
-            if ($exe -and (Test-UnderRoot $exe)) { $owned = $true }
-            elseif ($cmd -and $cmd.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $owned = $true }
-        }
-        $list += [pscustomobject]@{
-            Port      = $Port
-            ProcessId = $procId
-            Name      = $name
-            Path      = $exe
-            Owned     = $owned
-        }
-    }
-    return $list
-}
-
 function Resolve-Npm {
     $npm = ''
     $info = Get-Command npm -ErrorAction SilentlyContinue
@@ -240,6 +190,38 @@ function Start-Launcher {
         Write-Warn "拉起 启动.bat 失败：$($_.Exception.Message)"
         return $false
     }
+}
+
+function Test-PortListening {
+    param([int]$Port)
+    try {
+        $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+        foreach ($endpoint in $listeners) {
+            if ($endpoint.Port -eq $Port) { return $true }
+        }
+        return $false
+    } catch { }
+    foreach ($address in @('127.0.0.1', '::1')) {
+        try {
+            $client = New-Object Net.Sockets.TcpClient
+            $iar = $client.BeginConnect($address, $Port, $null, $null)
+            $connected = $iar.AsyncWaitHandle.WaitOne(400)
+            if ($connected) { $client.EndConnect($iar) }
+            $client.Close()
+            if ($connected) { return $true }
+        } catch { }
+    }
+    return $false
+}
+
+function Wait-PortReleased {
+    param([int]$Port, [int]$TimeoutSeconds = 30)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Test-PortListening $Port)) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return (-not (Test-PortListening $Port))
 }
 
 function Wait-BackendHealth {
@@ -560,112 +542,126 @@ Write-Step '[7/8] 重启服务'
 
 $isAdmin = Test-IsAdmin
 $taskExists = Test-TaskExists $TaskName
+$useTaskRestart = ($taskExists -and $isAdmin)
 $serviceText = ''
 $exitCode = 0
 
-if ($taskExists) {
-    if ($isAdmin) {
-        $restartScript = Join-Path $root 'scripts\restart-hidden.ps1'
-        if (-not (Test-Path $restartScript)) {
-            Stop-WithError "找不到重启脚本：$restartScript" @(
-                '请确认 scripts 目录完整（可能被杀毒软件隔离），或联系运维。',
-                '本次代码已更新，但服务仍在运行旧版本。'
-            ) 5
-        }
+if ($taskExists -and -not $isAdmin) {
+    Write-Warn "检测到计划任务 $TaskName，但当前窗口不是管理员，无法调用 restart-hidden.ps1。"
+    Write-Note '代码已更新，但服务仍在运行旧版本。请任选一种方式重启：'
+    Write-Note '  1) 关闭本窗口，右键 更新到最新.bat →「以管理员身份运行」（会再检查一次，已是最新则很快结束）；'
+    Write-Note '  2) 开始菜单搜索 PowerShell → 右键「以管理员身份运行」，执行：'
+    Write-Note "     powershell -ExecutionPolicy Bypass -File `"$root\scripts\restart-hidden.ps1`""
+    Write-Note '为避免把服务停掉后无法拉起，本脚本此时不会执行停止/启动操作。'
+    $serviceText = '未重启：需以管理员身份运行 restart-hidden.ps1'
+    $exitCode = 6
+} else {
+    # 启动前先确认需要的脚本都在，避免停掉服务后才发现缺文件
+    $stopScript = Join-Path $root 'scripts\stop-service.ps1'
+    $restartScript = Join-Path $root 'scripts\restart-hidden.ps1'
+    $launcherBat = Join-Path $root '启动.bat'
+    if (-not (Test-Path $stopScript)) {
+        Stop-WithError "找不到停止脚本：$stopScript" @(
+            '无法确认旧后端已经退出；为避免复用旧进程，本次不会启动新服务。',
+            '请手动关闭后端/前端窗口（或在任务管理器结束占用 8000 的进程），然后双击 启动.bat。',
+            '代码和前端构建已完成，但服务仍在运行旧版本。'
+        ) 5
+    }
+    if ($useTaskRestart -and -not (Test-Path $restartScript)) {
+        Stop-WithError "找不到重启脚本：$restartScript" @(
+            '请确认 scripts 目录完整（可能被杀毒软件隔离），或联系运维。',
+            '为避免停掉服务后无法拉起，本次没有执行停止操作。'
+        ) 5
+    }
+    if (-not $useTaskRestart -and -not (Test-Path $launcherBat)) {
+        Stop-WithError "找不到启动脚本：$launcherBat" @(
+            '为避免停掉服务后无法拉起，本次没有执行停止操作。',
+            '请恢复 启动.bat 后重新运行本脚本，或手动启动服务。'
+        ) 5
+    }
+
+    $psHost = Resolve-PowerShellHost
+    if (-not $psHost) {
+        Stop-WithError '找不到可用的 PowerShell，无法执行停止/启动脚本。' @(
+            '请从开始菜单重新打开 PowerShell 后再运行，或联系运维。',
+            '为避免复用旧进程，本次不会启动新服务。'
+        ) 5
+    }
+
+    # 1) 先停旧服务，避免 启动.bat 复用旧后端
+    $stopArgs = @('-NoProfile')
+    if ($env:OS -eq 'Windows_NT') { $stopArgs += @('-ExecutionPolicy', 'Bypass') }
+    $stopArgs += @('-File', $stopScript)
+    if ($useTaskRestart) { $stopArgs += '-StopTasks' }
+    Write-Note '正在停止旧服务（8000/5173）...'
+    $stopExit = 1
+    try {
+        & $psHost @stopArgs
+        $stopExit = $LASTEXITCODE
+    } catch {
+        Write-Warn "调用停止脚本失败：$($_.Exception.Message)"
+    }
+    if ($stopExit -ne 0) {
+        Stop-WithError '停止旧服务失败。' @(
+            '为避免复用旧进程，本次不会启动新服务。',
+            '请手动关闭后端/前端窗口（或在任务管理器结束占用 8000 的进程），然后双击 启动.bat。',
+            '如果使用了计划任务，请以管理员身份重新运行本脚本。'
+        ) 5
+    }
+
+    # 2) 等 8000 真正释放
+    Write-Note "等待端口 $BackendPort 释放（最多 30 秒）..."
+    if (-not (Wait-PortReleased -Port $BackendPort -TimeoutSeconds 30)) {
+        Stop-WithError "停止后 30 秒内端口 $BackendPort 仍被占用。" @(
+            '为避免复用旧进程，本次不会启动新服务。',
+            '请手动关闭占用 8000 的窗口/进程，确认端口释放后双击 启动.bat。',
+            '可用 scripts\status.ps1 查看当前端口占用情况。'
+        ) 5
+    }
+    Write-Ok "端口 $BackendPort 已释放"
+
+    # 3) 按原方式启动
+    if ($useTaskRestart) {
+        $restartArgs = @('-NoProfile')
+        if ($env:OS -eq 'Windows_NT') { $restartArgs += @('-ExecutionPolicy', 'Bypass') }
+        $restartArgs += @('-File', $restartScript)
         Write-Note "检测到计划任务 $TaskName，当前是管理员，调用 restart-hidden.ps1 隐藏重启..."
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $restartScript
-        if ($LASTEXITCODE -ne 0) {
+        $restartExit = 1
+        try {
+            & $psHost @restartArgs
+            $restartExit = $LASTEXITCODE
+        } catch {
+            Write-Warn "调用重启脚本失败：$($_.Exception.Message)"
+        }
+        if ($restartExit -ne 0) {
             Stop-WithError 'restart-hidden.ps1 返回失败，服务可能没有完全恢复。' @(
                 '打开 logs\后端.log、logs\前端.log、logs\守护.log 查看原因。',
                 '也可以在任务计划程序里查看 QianchuanOps-Web 的上次运行结果。',
                 '代码已经更新，修好后再运行一次 scripts\restart-hidden.ps1（管理员）即可。'
             ) 5
         }
-        Write-Ok '服务已通过计划任务 QianchuanOps-Web 隐藏重启'
         $serviceText = '已重启（计划任务 QianchuanOps-Web）'
     } else {
-        Write-Warn "检测到计划任务 $TaskName，但当前窗口不是管理员，无法调用 restart-hidden.ps1。"
-        Write-Note '代码已更新，但服务仍在运行旧版本。请任选一种方式重启：'
-        Write-Note '  1) 关闭本窗口，右键 更新到最新.bat →「以管理员身份运行」（会再检查一次，已是最新则很快结束）；'
-        Write-Note '  2) 开始菜单搜索 PowerShell → 右键「以管理员身份运行」，执行：'
-        Write-Note "     powershell -ExecutionPolicy Bypass -File `"$root\scripts\restart-hidden.ps1`""
-        Write-Note '计划任务存在时，本脚本不会按端口结束进程：任务会把服务自动拉回，容易造成双开。'
-        $serviceText = '未重启：需以管理员身份运行 restart-hidden.ps1'
-        $exitCode = 6
-    }
-} else {
-    Write-Note "没有检测到计划任务 $TaskName，按手动启动模式处理。"
-    $hasNetTcp = $null -ne (Get-Command Get-NetTCPConnection -ErrorAction SilentlyContinue)
-    if (-not $hasNetTcp) {
-        $script:PortQueryFailed = $true
-    }
-    $listeners = @()
-    if (-not $script:PortQueryFailed) {
-        foreach ($port in @($BackendPort, $FrontendPort)) {
-            $listeners += @(Get-PortListeners $port)
+        Write-Note "没有检测到计划任务 $TaskName，使用 启动.bat 启动..."
+        if (-not (Start-Launcher)) {
+            Stop-WithError '旧进程已停止，但拉起 启动.bat 失败。' @(
+                '请手动双击仓库根目录的 启动.bat。',
+                '然后用 scripts\status.ps1 检查服务状态。'
+            ) 5
         }
+        $serviceText = '已重启（停止旧进程后由 启动.bat 拉起）'
     }
 
-    if ($script:PortQueryFailed) {
-        Write-Warn '无法查询端口占用（Get-NetTCPConnection 不可用），不会自动结束任何进程。'
-        Write-Note '请手动关闭现有后端/前端窗口，然后双击 启动.bat。'
-        $serviceText = '未自动重启：请手动双击 启动.bat'
-        $exitCode = 6
-    } elseif ($listeners.Count -eq 0) {
-        Write-Note "端口 $BackendPort / $FrontendPort 上没有运行中的进程。"
-        Write-Note '请双击 启动.bat 启动服务。'
-        $serviceText = '未启动：请双击 启动.bat'
-        $exitCode = 6
-    } else {
-        $foreign = @($listeners | Where-Object { -not $_.Owned })
-        if ($foreign.Count -gt 0) {
-            Write-Warn '端口上有不属于本项目的进程，已停止自动操作（避免误杀）：'
-            foreach ($item in $foreign) {
-                Write-Note "端口 $($item.Port)：$($item.Name)（PID $($item.ProcessId)）"
-            }
-            Write-Note '请确认这些进程是什么，手动关闭后双击 启动.bat；不确定就联系运维。'
-            $serviceText = '未自动重启：端口被其它进程占用'
-            $exitCode = 6
-        } else {
-            $uniquePids = @($listeners | Select-Object -ExpandProperty ProcessId -Unique)
-            Write-Note '检测到本项目的旧进程，准备结束：'
-            foreach ($item in ($listeners | Sort-Object ProcessId -Unique)) {
-                Write-Note "端口 $($item.Port)：$($item.Name)（PID $($item.ProcessId)）"
-            }
-            $stopFailed = $false
-            foreach ($procId in $uniquePids) {
-                try {
-                    Stop-Process -Id $procId -Force -ErrorAction Stop
-                    Write-Ok "已结束进程 PID $procId"
-                } catch {
-                    $stopFailed = $true
-                    Write-Warn "结束进程 PID $procId 失败：$($_.Exception.Message)"
-                }
-            }
-            if ($stopFailed) {
-                Stop-WithError '结束旧进程失败，未启动新服务（避免端口冲突）。' @(
-                    '可能权限不足或进程刚被其它程序接管。',
-                    '请手动关闭后端/前端窗口后双击 启动.bat；或联系运维。'
-                ) 5
-            }
-            Start-Sleep -Seconds 2
-            if (-not (Start-Launcher)) {
-                Stop-WithError '旧进程已结束，但拉起 启动.bat 失败。' @(
-                    '请手动双击仓库根目录的 启动.bat。',
-                    '然后用 scripts\status.ps1 检查服务状态。'
-                ) 5
-            }
-            Write-Note '已打开 启动.bat，等待后端健康检查（最多 120 秒）...'
-            if (Wait-BackendHealth 120) {
-                Write-Ok "后端已恢复：http://127.0.0.1:$BackendPort/api/v1/health"
-                $serviceText = '已重启（结束旧进程后由 启动.bat 拉起）'
-            } else {
-                Write-Warn '120 秒内后端健康检查未通过，请查看新打开的启动窗口和 logs\后端.log。'
-                $serviceText = '重启中：后端健康检查未通过'
-                $exitCode = 5
-            }
-        }
+    # 4) 启动后必须确认新后端真的在提供接口
+    Write-Note "等待后端健康检查：http://127.0.0.1:$BackendPort/api/v1/health（最多 120 秒）..."
+    if (-not (Wait-BackendHealth 120)) {
+        Stop-WithError "服务已启动，但 120 秒内健康检查未返回 200。" @(
+            '请查看新打开的启动窗口、logs\后端.log、logs\前端.log。',
+            '如果 8000 上仍是旧进程，请先关闭它再启动，避免前后端版本不一致。',
+            '代码已经更新；修复后可用 scripts\status.ps1 检查服务状态。'
+        ) 5
     }
+    Write-Ok "后端健康检查通过：http://127.0.0.1:$BackendPort/api/v1/health"
 }
 
 # ---------------- 8/8 结果汇总 ----------------
