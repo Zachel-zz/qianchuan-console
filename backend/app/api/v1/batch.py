@@ -36,6 +36,7 @@ from app.services import (
     boost_config_service,
     boost_service,
     control_task_edit_service,
+    control_task_snapshot_service,
     live_plan_edit_service,
     live_speed_service,
     live_status_service,
@@ -380,9 +381,11 @@ def live_plan_smart_boost(
 ):
     """一键起量：探索目标固定直播间购买，预算 >100 且低于计划预算，时长 0.5~24h。"""
     try:
-        return live_speed_service.create_boost(db, user, payload, ip=client_ip(request))
+        result = live_speed_service.create_boost(db, user, payload, ip=client_ip(request))
     except live_speed_service.LiveSpeedError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.to_detail())
+    control_task_snapshot_service.invalidate(payload.advertiserId)
+    return result
 
 
 @router.post("/live-plan/smart-boost/stop")
@@ -394,9 +397,11 @@ def live_plan_smart_boost_stop(
 ):
     """结束该计划进行中的一键起量任务（平台真实状态为准）。"""
     try:
-        return live_speed_service.end_boost(db, user, payload, ip=client_ip(request))
+        result = live_speed_service.end_boost(db, user, payload, ip=client_ip(request))
     except live_speed_service.LiveSpeedError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.to_detail())
+    control_task_snapshot_service.invalidate(payload.advertiserId)
+    return result
 
 
 @router.post("/live-plan/smart-control")
@@ -408,9 +413,11 @@ def live_plan_smart_control(
 ):
     """一键控量：只有预算，时长平台固定 0.5 小时；与起量互斥。"""
     try:
-        return live_speed_service.create_control(db, user, payload, ip=client_ip(request))
+        result = live_speed_service.create_control(db, user, payload, ip=client_ip(request))
     except live_speed_service.LiveSpeedError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.to_detail())
+    control_task_snapshot_service.invalidate(payload.advertiserId)
+    return result
 
 
 @router.post("/live-plan/smart-control/mark")
@@ -422,9 +429,11 @@ def live_plan_smart_control_mark(
 ):
     """手动标记「正在控量」：平台没有控量查询接口，只能本地 0.5 小时记账。"""
     try:
-        return live_speed_service.mark_control(db, user, payload, ip=client_ip(request))
+        result = live_speed_service.mark_control(db, user, payload, ip=client_ip(request))
     except live_speed_service.LiveSpeedError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.to_detail())
+    control_task_snapshot_service.invalidate(payload.advertiserId)
+    return result
 
 
 @router.post("/live-plan/smart-control/stop")
@@ -436,9 +445,11 @@ def live_plan_smart_control_stop(
 ):
     """暂停该计划进行中的一键控量：直连平台，本地记录只用于状态展示。"""
     try:
-        return live_speed_service.stop_control(db, user, payload, ip=client_ip(request))
+        result = live_speed_service.stop_control(db, user, payload, ip=client_ip(request))
     except live_speed_service.LiveSpeedError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.to_detail())
+    control_task_snapshot_service.invalidate(payload.advertiserId)
+    return result
 
 
 @router.post("/preview")
@@ -513,6 +524,7 @@ def boost_execute(
     # 幂等命中已有批次时不再重排执行，避免千川侧建出第二条任务
     if created:
         background_tasks.add_task(batch_service.run_job, job.id)
+        control_task_snapshot_service.invalidate(payload.advertiserId)
     return batch_service.serialize_job(job)
 
 
@@ -639,18 +651,30 @@ def live_material_library(
     advertiserId: str = Query(..., description="千川投放账户 ID"),
     keyword: str = Query("", description="素材 ID / 素材名（精确命中 ID 时只返回该条）"),
     tagId: str = Query("", description="本地标签 ID，多个用英文逗号分隔（命中任一即保留）"),
+    sort: str = Query("", description="排序字段：create_time 按创建时间，空=按今日消耗"),
+    order: str = Query("desc", description="create_time 的排序方向：asc / desc"),
     page: int = Query(1, ge=1),
     pageSize: int = Query(10, ge=1, le=50),
     user: User = Depends(require_permission(Perm.BATCH_PREVIEW)),
     db: Session = Depends(get_db),
 ):
-    """直播计划全量可追投素材库（非本场报表）：自提 + 全域在投 + 排除审核未通过。"""
+    """直播计划全量可追投素材库（非本场报表）：自提 + 全域在投 + 排除审核未通过。
+
+    排序在服务端完成：create_time 按「创建时间」固定值（pool_joined_at，回退平台创建时间）
+    全量排序后再分页，不会只排当前页；空值固定排在最后。
+    """
     _assert_scope(db, user, advertiserId)
+    if sort and sort not in ("create_time",):
+        raise HTTPException(status_code=400, detail=f"不支持的排序字段：{sort}")
+    if str(order or "").lower() not in ("asc", "desc"):
+        raise HTTPException(status_code=400, detail=f"不支持的排序方向：{order}")
     return material_pool_service.live_library_page(
         db,
         advertiserId,
         keyword=keyword,
         tag_id=tagId,
+        sort=sort,
+        order=order,
         page=page,
         page_size=pageSize,
     )
@@ -991,6 +1015,67 @@ def list_auto_stop_runs(
     )
 
 
+def _load_control_tasks_payload(
+    db: Session,
+    advertiser_id: str,
+    plan_id: str,
+    marketing_goal: str,
+    scene: str,
+    active_only: bool,
+) -> dict:
+    """从千川拉调控任务并整理成接口载荷（同步/后台刷新共用）。"""
+    source = get_metrics_source(db)
+    result = source.fetch_control_tasks(
+        advertiser_id,
+        plan_id,
+        marketing_goal or "LIVE_PROM_GOODS",
+        scene or "",
+        include_inactive=not active_only,
+    )
+    if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
+        raise HTTPException(
+            status_code=502, detail=result.get("message") or "调控任务拉取失败"
+        )
+    data = result.get("data") or {}
+    items = data.get("items") or []
+    # 仅「近 7 天 + 全部调控中」的全量口径才能判断暂停来源与「已从任务移除」；
+    # 只查在投任务时会把暂停/结束任务里的素材误判成已移除。
+    paused_ids: list[str] = []
+    removed_ids: list[str] = []
+    if not active_only:
+        task_ids = {str(item.get("taskId") or "") for item in items}
+        paused_ids = sorted(
+            control_task_edit_service.paused_task_ids(db, advertiser_id) & task_ids
+        )
+        removed_ids = control_task_edit_service.sync_material_snapshots(
+            db, advertiser_id, plan_id, items
+        )
+    return {
+        "enabled": True,
+        "total": len(items),
+        "activeCount": data.get("activeCount") or 0,
+        "items": items,
+        "pausedTaskIds": paused_ids,
+        "removedMaterialIds": removed_ids,
+        "message": result.get("message") or "",
+    }
+
+
+def _load_control_tasks_payload_bg(
+    advertiser_id: str, plan_id: str, marketing_goal: str, scene: str, active_only: bool
+) -> dict:
+    """后台刷新用：独立 Session，避免复用已关闭的请求会话。"""
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        return _load_control_tasks_payload(
+            db, advertiser_id, plan_id, marketing_goal, scene, active_only
+        )
+    finally:
+        db.close()
+
+
 @router.get("/control-tasks")
 def control_tasks(
     advertiserId: str,
@@ -998,6 +1083,7 @@ def control_tasks(
     marketingGoal: str = Query(default=""),
     scene: str = "",
     activeOnly: bool = False,
+    refresh: bool = Query(default=False, description="true=跳过快照强制回源（手动刷新）"),
     user: User = Depends(require_permission(Perm.PLAN_VIEW)),
     db: Session = Depends(get_db),
 ):
@@ -1005,6 +1091,9 @@ def control_tasks(
 
     scene 官方仅支持 MATERIAL_ADD_BUDGET / SMART_BOOST，不传则两类都查。
     保留近 7 天：本接口被素材榜/批量页用于识别「已调控结束」，需要非在投任务。
+
+    读快照（TTL 60 秒）：切页先拿到上次结果（cached=true），过期时仍先返回旧快照
+    （stale=true）并后台刷新；refresh=true 绕过快照同步回源。
     """
     _assert_scope(db, user, advertiserId)
     if not planId:
@@ -1018,42 +1107,38 @@ def control_tasks(
             "items": [],
             "pausedTaskIds": [],
             "removedMaterialIds": [],
+            "cached": False,
+            "stale": False,
         }
 
-    source = get_metrics_source(db)
-    result = source.fetch_control_tasks(
-        advertiserId,
-        planId,
-        marketingGoal or "LIVE_PROM_GOODS",
-        scene or "",
-        include_inactive=not activeOnly,
+    cache_key = control_task_snapshot_service.cache_key(
+        advertiserId, planId, marketingGoal, scene, activeOnly
     )
-    if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
-        raise HTTPException(
-            status_code=502, detail=result.get("message") or "调控任务拉取失败"
-        )
-    data = result.get("data") or {}
-    items = data.get("items") or []
-    # 仅「近 7 天 + 全部调控中」的全量口径才能判断暂停来源与「已从任务移除」；
-    # 只查在投任务时会把暂停/结束任务里的素材误判成已移除。
-    paused_ids: list[str] = []
-    removed_ids: list[str] = []
-    if not activeOnly:
-        task_ids = {str(item.get("taskId") or "") for item in items}
-        paused_ids = sorted(
-            control_task_edit_service.paused_task_ids(db, advertiserId) & task_ids
-        )
-        removed_ids = control_task_edit_service.sync_material_snapshots(
-            db, advertiserId, planId, items
-        )
+    if not refresh:
+        entry = control_task_snapshot_service.get(cache_key)
+        if entry is not None:
+            if control_task_snapshot_service.is_stale(entry):
+                control_task_snapshot_service.refresh_async(
+                    cache_key,
+                    lambda: _load_control_tasks_payload_bg(
+                        advertiserId, planId, marketingGoal, scene, activeOnly
+                    ),
+                )
+            return {**entry["payload"], **control_task_snapshot_service.meta(entry)}
+
+    payload = _load_control_tasks_payload(
+        db, advertiserId, planId, marketingGoal, scene, activeOnly
+    )
+    control_task_snapshot_service.put(cache_key, payload)
     return {
-        "enabled": True,
-        "total": len(items),
-        "activeCount": data.get("activeCount") or 0,
-        "items": items,
-        "pausedTaskIds": paused_ids,
-        "removedMaterialIds": removed_ids,
-        "message": result.get("message") or "",
+        **payload,
+        "cached": False,
+        "stale": False,
+        "cachedAt": datetime.now(timezone.utc)
+        .replace(tzinfo=None)
+        .isoformat(timespec="seconds"),
+        "cacheAgeSeconds": 0,
+        "cacheTtlSeconds": int(control_task_snapshot_service.CACHE_TTL_SECONDS),
     }
 
 

@@ -23,6 +23,7 @@ from app.services import (
     auto_boost_service,
     auto_stop_service,
     boost_service,
+    control_task_snapshot_service,
     live_scheduler,
     material_board_service,
     material_pool_service,
@@ -504,3 +505,96 @@ def test_auto_stop_runs_paginates_and_filters_by_date(db):
     # 不传区间时包含历史行
     all_rows = auto_stop_service.runs(db, advertiser_id="adv", page=1, page_size=10)
     assert all_rows["total"] == 4
+
+
+# ---------------- 创建时间服务端排序 / 追投状态快照 ----------------
+
+
+def test_live_library_sorts_by_create_time_across_pages(db, monkeypatch):
+    """创建时间排序必须全量排序后再分页（不能只排当前页），空值固定最后。"""
+    monkeypatch.setattr(
+        material_board_service,
+        "live_plan_material_ids",
+        lambda db_, advertiser_id, fresh=False: ({"1", "2", "3", "4"}, ""),
+    )
+    base = datetime(2026, 12, 18, 0, 0, 0)
+    for index, material_id in enumerate(["1", "2", "3"]):
+        db.add(
+            _pool_item(
+                material_id,
+                pool_joined_at=base + timedelta(hours=index),
+                pool_joined_source="report_create_time",
+                cost_today=100 - index,
+            )
+        )
+    db.add(_pool_item("4", pool_joined_at=None, pool_joined_source="", cost_today=1))
+    db.commit()
+
+    asc_first = material_pool_service.live_library_page(
+        db, "adv", sort="create_time", order="asc", page=1, page_size=2
+    )
+    assert [item["materialId"] for item in asc_first["items"]] == ["1", "2"]
+    asc_second = material_pool_service.live_library_page(
+        db, "adv", sort="create_time", order="asc", page=2, page_size=2
+    )
+    # 空值固定排最后，不随升序插到前面
+    assert [item["materialId"] for item in asc_second["items"]] == ["3", "4"]
+
+    desc_first = material_pool_service.live_library_page(
+        db, "adv", sort="create_time", order="desc", page=1, page_size=2
+    )
+    assert [item["materialId"] for item in desc_first["items"]] == ["3", "2"]
+    # 不传 sort 时保持默认「消耗从高到低」
+    default = material_pool_service.live_library_page(db, "adv", page=1, page_size=2)
+    assert [item["materialId"] for item in default["items"]] == ["1", "2"]
+
+
+def test_control_task_snapshot_ttl_and_invalidate(monkeypatch):
+    control_task_snapshot_service.clear_all()
+    key = control_task_snapshot_service.cache_key("adv", "plan", "LIVE_PROM_GOODS", "", False)
+    control_task_snapshot_service.put(key, {"items": [{"taskId": "t1"}]})
+
+    entry = control_task_snapshot_service.get(key)
+    assert entry["payload"]["items"] == [{"taskId": "t1"}]
+    assert control_task_snapshot_service.is_stale(entry) is False
+
+    # TTL 调成 0：同一份快照立即视为过期，但仍可返回（先快照后刷新）
+    monkeypatch.setattr(control_task_snapshot_service, "CACHE_TTL_SECONDS", 0.0)
+    entry = control_task_snapshot_service.get(key)
+    assert control_task_snapshot_service.is_stale(entry) is True
+    assert control_task_snapshot_service.meta(entry)["stale"] is True
+    assert control_task_snapshot_service.meta(entry)["cacheTtlSeconds"] == 0
+
+    assert control_task_snapshot_service.invalidate("other") == 0
+    assert control_task_snapshot_service.invalidate("adv") == 1
+    assert control_task_snapshot_service.get(key) is None
+    control_task_snapshot_service.clear_all()
+
+
+def test_control_task_snapshot_refresh_async_updates_and_dedupes():
+    import threading
+    import time
+
+    control_task_snapshot_service.clear_all()
+    key = control_task_snapshot_service.cache_key("adv", "plan", "LIVE_PROM_GOODS", "", False)
+    control_task_snapshot_service.put(key, {"items": []})
+    started = threading.Event()
+    release = threading.Event()
+
+    def _loader():
+        started.set()
+        release.wait(2)
+        return {"items": [{"taskId": "t2"}]}
+
+    assert control_task_snapshot_service.refresh_async(key, _loader) is True
+    assert started.wait(1)
+    # 同一 key 刷新中不再起第二个线程
+    assert control_task_snapshot_service.refresh_async(key, _loader) is False
+    release.set()
+    for _ in range(100):
+        entry = control_task_snapshot_service.get(key)
+        if entry and entry["payload"]["items"]:
+            break
+        time.sleep(0.02)
+    assert control_task_snapshot_service.get(key)["payload"]["items"] == [{"taskId": "t2"}]
+    control_task_snapshot_service.clear_all()

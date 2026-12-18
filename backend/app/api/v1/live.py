@@ -21,6 +21,7 @@ from app.schemas import (
 )
 from app.services import (
     control_task_edit_service,
+    control_task_snapshot_service,
     live_board_service,
     live_scheduler,
     live_snapshot_service,
@@ -140,7 +141,7 @@ def restore_recoverable_task(
 ):
     """恢复前实时校验；平台已删除/已恢复时移出池并返回说明，不报错。"""
     try:
-        return control_task_edit_service.restore_recoverable_task(
+        result = control_task_edit_service.restore_recoverable_task(
             db,
             user,
             payload.advertiserId,
@@ -151,6 +152,8 @@ def restore_recoverable_task(
         )
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)
+    control_task_snapshot_service.invalidate(str(payload.advertiserId))
+    return result
 
 
 @router.delete("/dashboard/live-board/tasks/recoverable/{task_id}")
@@ -163,11 +166,13 @@ def delete_recoverable_task(
 ):
     """只删除本地池记录，不对平台任务做任何操作。"""
     try:
-        return control_task_edit_service.delete_recoverable_task(
+        result = control_task_edit_service.delete_recoverable_task(
             db, user, advertiser_id, task_id, _client_ip(request)
         )
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)
+    control_task_snapshot_service.invalidate(str(advertiser_id))
+    return result
 
 
 @router.get("/dashboard/live-board/tasks/recoverable/{task_id}/platform-status")
@@ -294,6 +299,7 @@ def patch_control_task(
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)
     live_board_service.invalidate_task_cache(str(payload.advertiserId))
+    control_task_snapshot_service.invalidate(str(payload.advertiserId))
     return result
 
 
@@ -312,5 +318,6 @@ def post_control_task_status(
     except control_task_edit_service.ControlTaskEditError as exc:
         _raise_edit_error(exc)
     live_board_service.invalidate_task_cache(str(payload.advertiserId))
+    control_task_snapshot_service.invalidate(str(payload.advertiserId))
     return result
 
