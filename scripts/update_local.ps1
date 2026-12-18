@@ -10,6 +10,8 @@
 #   5) 安全重启：计划任务 QianchuanOps-Web + 管理员 → scripts\restart-hidden.ps1；
 #      没有计划任务时，仅在确认端口上的进程属于本项目后，结束旧进程并用 启动.bat 拉起。
 #
+#   git 解析：优先 PATH；找不到时回退 GitHub Desktop 自带 git 与常见安装目录，找到后全部用绝对路径调用。
+#
 # 边界：不修改数据库、不 force push、不切换或删除其它分支、不动 backend\data 下的运行时数据。
 # 退出码：0 成功；1 环境/仓库校验失败；2 有未提交改动；3 git 操作失败；4 前端构建失败；5 重启失败；6 需手动重启。
 
@@ -72,9 +74,56 @@ function Stop-WithError {
     Exit-AfterPause $Code
 }
 
+function Test-GitExe {
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path $Path)) { return $false }
+    try {
+        $out = @(& $Path --version 2>&1 | ForEach-Object { [string]$_ })
+        if ($LASTEXITCODE -ne 0) { return $false }
+        return (($out -join ' ') -match 'git version')
+    } catch {
+        return $false
+    }
+}
+
+# 按 PATH → GitHub Desktop 自带 git（取版本最高目录）→ 常见安装目录的顺序解析，返回绝对路径
+function Resolve-GitExe {
+    $cmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-GitExe $cmd.Source)) { return $cmd.Source }
+
+    $localAppData = $env:LOCALAPPDATA
+    if ($localAppData) {
+        $desktopRoot = Join-Path $localAppData 'GitHubDesktop'
+        if (Test-Path $desktopRoot) {
+            $bundled = @()
+            foreach ($dir in @(Get-ChildItem -Path $desktopRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue)) {
+                $candidate = Join-Path $dir.FullName 'resources\app\git\cmd\git.exe'
+                if (-not (Test-Path $candidate)) { continue }
+                $ver = [version]'0.0'
+                if ($dir.Name -match '^app-(\d+(?:\.\d+)*)') {
+                    try { $ver = [version]$Matches[1] } catch { }
+                }
+                $bundled += [pscustomobject]@{ Version = $ver; Path = $candidate }
+            }
+            foreach ($item in @($bundled | Sort-Object Version -Descending)) {
+                if (Test-GitExe $item.Path) { return $item.Path }
+            }
+        }
+    }
+
+    $candidates = @()
+    if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles 'Git\cmd\git.exe') }
+    if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Git\cmd\git.exe') }
+    if ($localAppData) { $candidates += (Join-Path $localAppData 'Programs\Git\cmd\git.exe') }
+    foreach ($candidate in $candidates) {
+        if (Test-GitExe $candidate) { return $candidate }
+    }
+    return ''
+}
+
 function Invoke-Git {
     param([string[]]$Arguments)
-    $lines = @(& git --no-pager -c core.quotepath=false -C $root @Arguments 2>&1 | ForEach-Object { [string]$_ })
+    $lines = @(& $script:GitExe --no-pager -c core.quotepath=false -C $root @Arguments 2>&1 | ForEach-Object { [string]$_ })
     return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = $lines }
 }
 
@@ -219,14 +268,25 @@ Write-Host ' 千川盯盘后台 · 一键更新到 master 最新' -ForegroundCol
 Write-Host '==========================================================' -ForegroundColor Cyan
 Write-Step '[1/7] 检查运行环境'
 
-$gitInfo = Get-Command git -ErrorAction SilentlyContinue
-if (-not $gitInfo) {
-    Stop-WithError '本机没有找到 git 命令。' @(
-        '请先安装 Git for Windows（https://git-scm.com/download/win），装好后重新双击 更新到最新.bat。',
-        '如果平时用 GitHub Desktop，它自带 Git，但需要确认命令行能直接调用 git。'
+$script:GitExe = Resolve-GitExe
+if (-not $script:GitExe) {
+    Stop-WithError '本机没有找到可用的 git（PATH、GitHub Desktop 自带 git、常见安装目录都没有）。' @(
+        '方案一：安装 Git for Windows（https://git-scm.com/download/win），安装时保留“Git from the command line...”选项，装好后重新双击 更新到最新.bat。',
+        '方案二（不装命令行 Git）：打开 GitHub Desktop 并选中本仓库，点「Fetch origin」→「Pull origin」把代码更新到 master 最新；然后双击 启动.bat，或以管理员运行 scripts\restart-hidden.ps1 重启服务。',
+        '如果 GitHub Desktop 刚安装或刚升级，请先启动它一次，等 app-* 目录和自带 git 落地后再试。'
     ) 1
 }
-Write-Ok "git：$($gitInfo.Source)"
+$versionLines = @(& $script:GitExe --version 2>&1 | ForEach-Object { [string]$_ })
+if ($LASTEXITCODE -ne 0) {
+    Stop-WithError "找到的 git 无法执行 --version：$script:GitExe" @(
+        '文件可能被杀毒软件隔离或权限不足。',
+        '请安装 Git for Windows，或改用 GitHub Desktop 的「Fetch origin」→「Pull origin」更新代码。'
+    ) 1
+}
+$gitVersion = ''
+if ($versionLines.Count -gt 0) { $gitVersion = $versionLines[0].Trim() }
+if (-not $gitVersion) { $gitVersion = '版本未知' }
+Write-Ok "git：$script:GitExe（$gitVersion）"
 
 # ---------------- 2/7 仓库校验 ----------------
 Write-Step '[2/7] 校验仓库目录'
