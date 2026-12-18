@@ -119,18 +119,24 @@
           reserve-selection
           :selectable="isRowSelectable"
         />
-        <el-table-column label="素材" min-width="220">
+        <el-table-column label="素材" min-width="260">
           <template #default="{ row }">
             <div class="lsb__material">
               <MaterialCover
                 :advertiser-id="advertiserId"
                 :material-id="String(row.materialId)"
-                :size="34"
-                :radius="5"
+                :size="40"
+                :radius="4"
               />
               <div class="lsb__material-text">
-                <span class="lsb__material-name">{{ row.title || '未命名素材' }}</span>
-                <span class="mono muted">{{ row.materialId }}</span>
+                <el-tooltip
+                  :content="row.title || '未命名素材'"
+                  placement="top-start"
+                  :show-after="200"
+                >
+                  <span class="lsb__material-name">{{ row.title || '未命名素材' }}</span>
+                </el-tooltip>
+                <span class="mono muted lsb__material-id">{{ row.materialId }}</span>
               </div>
             </div>
           </template>
@@ -140,10 +146,10 @@
             <span class="muted">{{ row.createTime || '—' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="素材追投" width="112">
+        <el-table-column label="素材追投" width="124">
           <template #default="{ row }">
             <div v-if="boostStateOf(row) === 'PROCESSING'" class="lsb__boost">
-              <span class="lsb__boost-on">调控中</span>
+              <span class="lsb__boost-on"><i class="led" />调控中</span>
               <el-button
                 link
                 type="primary"
@@ -155,15 +161,15 @@
               </el-button>
             </div>
             <span v-else-if="boostStateOf(row) === 'PAUSED'" class="lsb__boost-paused">
-              已暂停
+              <i class="led led--warning" />已暂停
             </span>
             <span v-else-if="boostStateOf(row) === 'ENDED'" class="lsb__boost-off">
-              已结束
+              <i class="led led--off" />已结束
             </span>
             <span v-else-if="boostStateOf(row) === 'REMOVED'" class="lsb__boost-off">
-              调控结束
+              <i class="led led--off" />调控结束
             </span>
-            <span v-else class="lsb__boost-off">未追投</span>
+            <span v-else class="lsb__boost-off"><i class="led led--off" />未追投</span>
           </template>
         </el-table-column>
         <el-table-column
@@ -187,24 +193,37 @@
         <el-table-column prop="roi" label="净 ROI" width="84" align="right" sortable="custom">
           <template #default="{ row }">{{ roi(metricOf(row).roi) }}</template>
         </el-table-column>
-        <el-table-column label="标签" width="170" align="center">
+        <el-table-column label="标签" width="210">
           <template #default="{ row }">
             <div class="lsb__tags">
-              <el-tag
-                v-for="tag in row.tags || []"
-                :key="tag.id"
-                size="small"
-                effect="plain"
-                class="lsb__tag-item"
+              <el-tooltip
+                :content="tagNamesOf(row)"
+                placement="top"
+                :disabled="!(row.tags || []).length"
+                :show-after="200"
               >
-                {{ tag.name }}
-              </el-tag>
-              <span v-if="!(row.tags || []).length" class="muted">—</span>
+                <div class="lsb__tags-list">
+                  <el-tag
+                    v-for="tag in visibleTags(row)"
+                    :key="tag.id"
+                    size="small"
+                    effect="plain"
+                    class="lsb__tag-item"
+                  >
+                    {{ tag.name }}
+                  </el-tag>
+                  <span v-if="hiddenTagCount(row)" class="lsb__tag-more">
+                    +{{ hiddenTagCount(row) }}
+                  </span>
+                  <span v-if="!(row.tags || []).length" class="muted">—</span>
+                </div>
+              </el-tooltip>
               <el-button
                 link
                 type="primary"
                 size="small"
                 title="设置标签"
+                class="lsb__tag-add"
                 @click.stop="openTagEditor(row)"
               >
                 <el-icon><Plus /></el-icon>
@@ -679,6 +698,13 @@ const openTagEditor = (row) => {
   })
 }
 
+// 标签列只排一行：最多放 2 个，其余收成 +N，避免换行把行高撑开；
+// 悬停浮层给出该素材的全部标签名
+const VISIBLE_TAG_COUNT = 2
+const visibleTags = (row) => (row.tags || []).slice(0, VISIBLE_TAG_COUNT)
+const hiddenTagCount = (row) => Math.max((row.tags || []).length - VISIBLE_TAG_COUNT, 0)
+const tagNamesOf = (row) => (row.tags || []).map((tag) => tag.name).join('、')
+
 // 批量：只新增绑定，不回填、不移除已有标签
 const openBatchTagEditor = () => {
   const materialIds = selectedRows.value.map((row) => String(row.materialId)).filter(Boolean)
@@ -828,35 +854,100 @@ onMounted(reload)
   width: 190px;
 }
 
+/* 素材表：行高固定 56px，单元格单行展示；完整标题走悬停浮层 */
+.lsb :deep(.el-table td.el-table__cell) {
+  height: 56px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* 勾选框随行高一起居中，避免 56px 行里贴顶 */
+.lsb :deep(.el-table td.el-table__cell > .cell .el-checkbox) {
+  vertical-align: middle;
+}
+
 .lsb__tags {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
 }
 
-/* 素材追投：绿色「调控中」，琥珀色「已暂停」，灰色「已结束 / 调控结束 / 未追投」 */
+.lsb__tags-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 标签名过长时截断，完整标签名在悬停浮层里给出 */
+.lsb__tag-item {
+  max-width: 90px;
+}
+
+.lsb__tag-item :deep(.el-tag__content) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsb__tag-more {
+  flex: none;
+  font-size: 11px;
+  color: var(--qc-ink-3);
+}
+
+/* 加标签入口做成细虚线小方框，默认淡出、悬停行或聚焦时出现，避免和标签挤在一起 */
+.lsb__tag-add {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px dashed var(--qc-line-strong);
+  border-radius: var(--qc-radius-sm);
+  color: var(--qc-ink-3);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.lsb :deep(.el-table__row:hover) .lsb__tag-add,
+.lsb__tag-add:focus-visible {
+  opacity: 1;
+}
+
+.lsb__tag-add:hover {
+  border-color: var(--qc-primary);
+  color: var(--qc-primary);
+}
+
+/* 素材追投：状态灯 + 文案，绿色「调控中」，琥珀色「已暂停」，灰色「已结束 / 调控结束 / 未追投」 */
 .lsb__boost {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
   white-space: nowrap;
+}
+
+.lsb__boost-on,
+.lsb__boost-paused,
+.lsb__boost-off {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
 }
 
 .lsb__boost-on {
   color: var(--qc-success);
-  font-size: 12px;
 }
 
 .lsb__boost-paused {
   color: var(--qc-warning);
-  font-size: 12px;
 }
 
 .lsb__boost-off {
   color: var(--qc-ink-3);
-  font-size: 12px;
 }
 
 .lsb__boost-link {
@@ -918,7 +1009,7 @@ onMounted(reload)
 .lsb__material {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   line-height: 1.35;
   min-width: 0;
 }
@@ -927,6 +1018,7 @@ onMounted(reload)
   display: flex;
   flex: 1;
   flex-direction: column;
+  gap: 1px;
   min-width: 0;
   max-width: 100%;
 }
@@ -937,12 +1029,18 @@ onMounted(reload)
   gap: 0;
 }
 
+/* 标题一行截断，完整标题在悬停浮层里看；素材 ID 作为第二行弱化展示 */
 .lsb__material-name {
   display: block;
   max-width: 100%;
+  line-height: 20px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.lsb__material-id {
+  line-height: 16px;
 }
 
 .lsb__empty,
