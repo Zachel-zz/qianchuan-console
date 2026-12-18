@@ -600,7 +600,13 @@ def _upsert_dim_product(
     name = str(product.get("name") or product.get("product_name") or "")
     if name:
         existing.name = name[:255]
-    image = str(product.get("img") or product.get("product_image") or product.get("image_url") or "")
+    # 商品图字段可能是字符串，也可能是 {url_list/uri} 或数组，统一规整成 https 绝对地址；
+    # 否则缺协议/域名的相对地址会原样落库，前端 <img> 直接破图。
+    from app.services.product_cover_service import normalize_image_url
+
+    image = normalize_image_url(
+        product.get("img") or product.get("product_image") or product.get("image_url")
+    )
     if image:
         existing.image_url = image[:512]
     category = str(product.get("category_name") or "")

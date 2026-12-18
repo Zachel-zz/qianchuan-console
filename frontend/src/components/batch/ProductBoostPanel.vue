@@ -499,13 +499,12 @@
               class="pc-create__product"
               :class="{ 'is-conflict': conflictProductIds.includes(String(p.productId)) }"
             >
-              <el-image
-                v-if="p.imageUrl"
-                :src="p.imageUrl"
-                fit="cover"
-                class="pc-create__pimg"
+              <ProductCover
+                :advertiser-id="p.advertiserId || accountStore.currentAccountId"
+                :product-id="p.productId"
+                :size="36"
+                :radius="4"
               />
-              <span v-else class="pc-create__pimg pc-create__pimg--empty" />
               <div class="pc-create__pinfo">
                 <div class="pc-create__pname" :title="p.name">{{ p.name || '未命名商品' }}</div>
                 <div class="pc-create__psub mono">ID {{ p.productId }}</div>
@@ -680,14 +679,13 @@
           <el-table-column label="商品" min-width="260">
             <template #default="{ row }">
               <div class="pc-cell">
-                <el-image
-                  v-if="row.imageUrl"
-                  :src="row.imageUrl"
-                  fit="cover"
-                  class="pc-cell__img"
-                  lazy
+                <ProductCover
+                  :advertiser-id="row.advertiserId || accountStore.currentAccountId"
+                  :product-id="row.productId"
+                  :size="36"
+                  :radius="4"
+                  eager
                 />
-                <span v-else class="pc-cell__img pc-cell__img--empty" />
                 <div class="pc-cell__text">
                   <div class="pc-cell__name" :title="row.name">{{ row.name || '未命名商品' }}</div>
                   <div class="pc-cell__sub mono">ID {{ row.productId }}</div>
@@ -754,6 +752,7 @@ import CatalogSummary from '@/components/catalog/CatalogSummary.vue'
 import ProductLibraryTable from '@/components/catalog/ProductLibraryTable.vue'
 import ControlTaskTable from '@/components/batch/ControlTaskTable.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import ProductCover from '@/components/common/ProductCover.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { PRODUCT_REPORT_MAX_LOOKBACK_DAYS } from '@/constants'
 import { METRIC_HINTS } from '@/constants/catalogHints'
@@ -1642,21 +1641,6 @@ defineExpose({ reloadPlans: loadPlans })
   min-width: 0;
 }
 
-.pc-cell__img {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  border-radius: 4px;
-  object-fit: cover;
-  background: var(--qc-bg-soft);
-}
-
-.pc-cell__img--empty {
-  display: inline-block;
-  background: var(--qc-inset);
-  border: 1px solid var(--qc-line);
-}
-
 .pc-cell__text {
   min-width: 0;
 }
@@ -1785,20 +1769,6 @@ defineExpose({ reloadPlans: loadPlans })
   margin-top: 2px;
   font-size: 11px;
   color: var(--qc-danger, #f56c6c);
-}
-
-.pc-create__pimg {
-  width: 36px;
-  height: 36px;
-  flex: none;
-  border-radius: 4px;
-  object-fit: cover;
-  background: var(--qc-bg-soft);
-}
-
-.pc-create__pimg--empty {
-  display: inline-block;
-  border: 1px solid var(--qc-line);
 }
 
 .pc-create__pinfo {

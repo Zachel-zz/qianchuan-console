@@ -212,16 +212,12 @@
     <el-table-column label="商品" min-width="320" fixed>
       <template #default="{ row }">
         <div class="pcell">
-          <el-image
-            v-if="row.imageUrl"
-            :src="row.imageUrl"
-            fit="cover"
-            class="pcell__img"
-            lazy
-          >
-            <template #error><span class="pcell__img pcell__img--empty" /></template>
-          </el-image>
-          <span v-else class="pcell__img pcell__img--empty" />
+          <ProductCover
+            :advertiser-id="row.advertiserId"
+            :product-id="row.productId"
+            :size="38"
+            :radius="3"
+          />
           <div class="pcell__text">
             <div class="pcell__name" :title="row.name">{{ row.name || '未落库商品' }}</div>
             <div class="pcell__sub mono">ID {{ row.productId }}</div>
@@ -331,6 +327,7 @@
 <script setup>
 import HScrollBox from '@/components/common/HScrollBox.vue'
 import MaterialCover from '@/components/common/MaterialCover.vue'
+import ProductCover from '@/components/common/ProductCover.vue'
 import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
@@ -393,19 +390,6 @@ const isPromoTag = (tag) => PROMO_TAGS.some((kw) => (tag || '').includes(kw))
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.pcell__img {
-  width: 38px;
-  height: 38px;
-  flex: none;
-  border-radius: 3px;
-  object-fit: cover;
-  background: var(--qc-bg-soft);
-}
-
-.pcell__img--empty {
-  display: inline-block;
 }
 
 .pcell__text {

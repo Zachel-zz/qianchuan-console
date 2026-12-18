@@ -43,6 +43,14 @@ export const fetchLiveBoardStatus = (config = {}) =>
 // 经营分析内嵌素材排行：与直播大屏同口径（直播视频素材 + 直播间画面）
 export const fetchLiveMaterialRanking = (params, config = {}) =>
   request.get('/dashboard/live-materials', { params, ...config })
+// 商品主图走后端代理：规整相对地址 + 白名单 CDN + 本地缓存，避免商品库/商品视图破图
+export const fetchProductCover = (params, config = {}) =>
+  request.get('/catalog-library/product-cover', {
+    params,
+    responseType: 'blob',
+    silent: true,
+    ...config,
+  })
 export const fetchMaterialMeta = (params, config = {}) =>
   request.get('/dashboard/materials/meta', { params, ...config })
 // 封面走后端代理：白名单 CDN + 本地短时缓存，避免签名 URL 过期裂图
