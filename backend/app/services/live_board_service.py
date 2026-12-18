@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.clock import utcnow
 from app.core import singleflight
@@ -2805,6 +2805,9 @@ def _build_room(
         "newMaterialAvailable": new_material["available"],
         "newMaterialNote": new_material_note,
         "newMaterialJoinUnknownNote": join_unknown_note if new_material["available"] else "",
+        "newMaterialJoinUnknownCount": new_material["unknownJoinCount"]
+        if new_material["available"]
+        else 0,
         "newMaterialPoolFetchedAt": pool_state.get("fetchedAt"),
         "materialPoolTotal": pool_state.get("total"),
         "materialPoolUnadded": pool_state.get("unadded"),
@@ -2814,6 +2817,92 @@ def _build_room(
         "errors": errors,
     }
     return room
+
+
+# 素材状态里能直接判定「素材已失效」的取值（其余视为仍有效）
+INVALID_MATERIAL_STATUSES = {"DELETED", "REJECT", "AUDIT_FAIL"}
+
+
+def _unknown_join_reason(row) -> str:
+    """入池时间未知的原因：只按字段判定，不猜。
+
+    - seen=0 → MATERIAL_GONE：主页已不可见（删除或隐藏），平台不会再给创建时间；
+    - material_status ∈ DELETED / REJECT / AUDIT_FAIL → MATERIAL_INVALID；
+    - 其余 → REPORT_NO_CREATE_TIME：素材仍在，只是平台报表没返回创建时间；
+    - 状态字段缺失无法判定 → UNKNOWN。
+    """
+    if not row.seen:
+        return "MATERIAL_GONE"
+    status = str(row.material_status or "").upper()
+    if status in INVALID_MATERIAL_STATUSES:
+        return "MATERIAL_INVALID"
+    if not status:
+        return "UNKNOWN"
+    return "REPORT_NO_CREATE_TIME"
+
+
+def _cn_time(value) -> str:
+    """库内 UTC → 北京时间字符串；空值返回空串。"""
+    return (value + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S") if value else ""
+
+
+def unknown_join_materials(
+    db, advertiser_ids: list[str], page: int = 1, page_size: int = 10
+) -> dict:
+    """「另有 N 条入池时间未知」明细（与卡片提示同口径）。
+
+    范围：账户范围内 in_plan=1 且 pool_joined_at 为空的素材池行；
+    N 就是各账户 unknownJoinCount 之和，这里给出逐条字段和按字段判定的原因。
+    """
+    from app.models.live import LiveMaterialPoolItem
+
+    ids = [str(item) for item in advertiser_ids or [] if item]
+    page = max(int(page or 1), 1)
+    page_size = min(max(int(page_size or 10), 1), 200)
+    result = {"total": 0, "page": page, "pageSize": page_size, "items": []}
+    if not ids:
+        return result
+
+    base = select(LiveMaterialPoolItem).where(
+        LiveMaterialPoolItem.advertiser_id.in_(ids),
+        LiveMaterialPoolItem.in_plan.is_(True),
+        LiveMaterialPoolItem.pool_joined_at.is_(None),
+    )
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = db.scalars(
+        base.order_by(
+            LiveMaterialPoolItem.last_seen_at.desc(), LiveMaterialPoolItem.id.desc()
+        )
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    names = dict(
+        db.execute(
+            select(Advertiser.advertiser_id, Advertiser.name).where(
+                Advertiser.advertiser_id.in_(ids)
+            )
+        ).all()
+    )
+    result["total"] = int(total)
+    result["items"] = [
+        {
+            "advertiserId": str(row.advertiser_id),
+            "advertiserName": str(names.get(row.advertiser_id) or ""),
+            "materialId": str(row.material_id),
+            "title": str(row.title or ""),
+            "inPlan": bool(row.in_plan),
+            "materialStatus": str(row.material_status or ""),
+            "auditStatus": str(row.audit_status or ""),
+            "seen": bool(row.seen),
+            "lastSeenAt": _cn_time(row.last_seen_at),
+            "materialCreatedAt": _cn_time(row.material_created_at),
+            "poolJoinedAt": _cn_time(row.pool_joined_at),
+            "poolJoinedSource": str(row.pool_joined_source or ""),
+            "reasonCode": _unknown_join_reason(row),
+        }
+        for row in rows
+    ]
+    return result
 
 
 def build_control_tasks(db, advertiser_id: str, force: bool = False) -> dict:

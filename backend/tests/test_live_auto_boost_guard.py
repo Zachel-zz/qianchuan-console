@@ -24,6 +24,7 @@ from app.services import (
     auto_stop_service,
     boost_service,
     control_task_snapshot_service,
+    live_board_service,
     live_scheduler,
     material_board_service,
     material_pool_service,
@@ -598,3 +599,106 @@ def test_control_task_snapshot_refresh_async_updates_and_dedupes():
         time.sleep(0.02)
     assert control_task_snapshot_service.get(key)["payload"]["items"] == [{"taskId": "t2"}]
     control_task_snapshot_service.clear_all()
+
+
+# ---------------- 入池时间未知明细 ----------------
+
+
+def test_unknown_join_materials_reason_codes_and_pagination(db):
+    """原因只按字段判定：不可见 / 失效 / 报表没给 / 无法判定，且只返回本账户范围。"""
+    db.add(
+        Advertiser(
+            advertiser_id="adv",
+            name="测试店铺",
+            status="active",
+            auth_status="authorized",
+        )
+    )
+    now = utcnow()
+    db.add(
+        _pool_item(
+            "gone",
+            seen=False,
+            material_status="DELIVERY_OK",
+            pool_joined_at=None,
+            last_seen_at=now - timedelta(hours=1),
+        )
+    )
+    db.add(
+        _pool_item(
+            "deleted",
+            material_status="DELETED",
+            pool_joined_at=None,
+            last_seen_at=now - timedelta(hours=2),
+        )
+    )
+    db.add(
+        _pool_item(
+            "no_time",
+            material_status="DELIVERY_OK",
+            pool_joined_at=None,
+            last_seen_at=now - timedelta(hours=3),
+        )
+    )
+    db.add(
+        _pool_item(
+            "no_status",
+            material_status="",
+            pool_joined_at=None,
+            last_seen_at=now - timedelta(hours=4),
+        )
+    )
+    # 有入池时间的不算未知；其它账户的不在范围
+    db.add(
+        _pool_item(
+            "known",
+            material_status="DELIVERY_OK",
+            pool_joined_at=now - timedelta(hours=5),
+        )
+    )
+    db.add(
+        _pool_item(
+            "other_adv",
+            advertiser_id="adv-other",
+            material_status="DELIVERY_OK",
+            pool_joined_at=None,
+        )
+    )
+    db.commit()
+
+    first = live_board_service.unknown_join_materials(db, ["adv"], page=1, page_size=2)
+    assert first["total"] == 4
+    assert first["pageSize"] == 2
+    assert len(first["items"]) == 2
+    # 按最后可见倒序：先 gone，再 deleted
+    assert [item["materialId"] for item in first["items"]] == ["gone", "deleted"]
+    assert first["items"][0]["reasonCode"] == "MATERIAL_GONE"
+    assert first["items"][0]["advertiserName"] == "测试店铺"
+    assert first["items"][1]["reasonCode"] == "MATERIAL_INVALID"
+
+    second = live_board_service.unknown_join_materials(db, ["adv"], page=2, page_size=2)
+    assert [item["materialId"] for item in second["items"]] == ["no_time", "no_status"]
+    assert [item["reasonCode"] for item in second["items"]] == [
+        "REPORT_NO_CREATE_TIME",
+        "UNKNOWN",
+    ]
+    # 字段完整
+    item = second["items"][0]
+    for key in (
+        "advertiserId",
+        "advertiserName",
+        "materialId",
+        "title",
+        "inPlan",
+        "materialStatus",
+        "auditStatus",
+        "seen",
+        "lastSeenAt",
+        "materialCreatedAt",
+        "poolJoinedAt",
+        "poolJoinedSource",
+        "reasonCode",
+    ):
+        assert key in item
+
+    assert live_board_service.unknown_join_materials(db, [], page=1, page_size=10)["total"] == 0
