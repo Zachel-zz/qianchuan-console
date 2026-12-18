@@ -17,22 +17,27 @@
     </div>
 
     <el-table v-if="!isStop" v-loading="loading" :data="rows" size="small" empty-text="暂无判定流水">
-      <el-table-column label="时间" width="165">
+      <el-table-column label="时间" width="150">
         <template #default="{ row }">
           <span class="mono muted">{{ formatUtcDateTime(row.createdAt) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="计划" min-width="170">
+      <el-table-column label="计划" min-width="150" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.planId || '—' }}</span></template>
       </el-table-column>
-      <el-table-column label="决策" width="105">
+      <el-table-column label="决策" width="88">
         <template #default="{ row }">
           <el-tag :type="DECISION[row.decision]?.type || 'info'" size="small" effect="light">
             {{ DECISION[row.decision]?.label || row.decision }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="命中优先级" width="160">
+      <el-table-column
+        label="命中优先级"
+        width="168"
+        show-overflow-tooltip
+        :tooltip-formatter="tierTooltip"
+      >
         <template #default="{ row }">
           <el-tag
             v-if="row.ruleTier"
@@ -42,30 +47,37 @@
           >
             {{ row.ruleTier }}
           </el-tag>
-          <div class="muted scenario-events__code-label">
+          <span class="muted scenario-events__tier-text">
             {{ RULE_CONDITIONS[row.ruleCondition] || row.ruleCondition || '—' }}
-          </div>
+          </span>
         </template>
       </el-table-column>
-      <el-table-column label="原因码" width="190">
+      <el-table-column
+        label="原因码"
+        width="188"
+        show-overflow-tooltip
+        :tooltip-formatter="reasonTooltip"
+      >
         <template #default="{ row }">
-          <div class="mono scenario-events__code">{{ row.reasonCode || '—' }}</div>
-          <div class="muted scenario-events__code-label">{{ REASON_LABELS[row.reasonCode] || '' }}</div>
+          <span class="mono scenario-events__code">{{ row.reasonCode || '—' }}</span>
+          <span v-if="REASON_LABELS[row.reasonCode]" class="muted scenario-events__code-label">
+            · {{ REASON_LABELS[row.reasonCode] }}
+          </span>
         </template>
       </el-table-column>
-      <el-table-column label="理由（含阈值算式）" min-width="300" show-overflow-tooltip>
+      <el-table-column label="理由（含阈值算式）" min-width="200" show-overflow-tooltip>
         <template #default="{ row }">{{ row.reason || '—' }}</template>
       </el-table-column>
-      <el-table-column label="本场 ROI" width="95">
+      <el-table-column label="本场 ROI" width="84">
         <template #default="{ row }">{{ roiText(row.sessionRoi) }}</template>
       </el-table-column>
-      <el-table-column label="目标 ROI" width="95">
+      <el-table-column label="目标 ROI" width="84">
         <template #default="{ row }">{{ roiText(row.targetRoi) }}</template>
       </el-table-column>
-      <el-table-column label="阈值 ROI" width="95">
+      <el-table-column label="阈值 ROI" width="84">
         <template #default="{ row }"><span class="scenario-events__hit">{{ roiText(row.thresholdRoi) }}</span></template>
       </el-table-column>
-      <el-table-column label="素材" width="90">
+      <el-table-column label="素材" width="78">
         <template #default="{ row }">
           <el-tooltip v-if="row.materialCount" :content="idText(row.materialIds)" placement="top">
             <span>{{ row.materialCount }} 条</span>
@@ -73,7 +85,7 @@
           <span v-else class="muted">—</span>
         </template>
       </el-table-column>
-      <el-table-column label="结果" min-width="140">
+      <el-table-column label="结果" min-width="172" show-overflow-tooltip>
         <template #default="{ row }">
           <span v-if="row.ok" class="muted">ok</span>
           <span v-else class="scenario-events__fail">{{ row.code || '—' }} {{ row.message }}</span>
@@ -82,43 +94,50 @@
     </el-table>
 
     <el-table v-else v-loading="loading" :data="rows" size="small" empty-text="暂无停投流水">
-      <el-table-column label="时间" width="165">
+      <el-table-column label="时间" width="150">
         <template #default="{ row }">
           <span class="mono muted">{{ formatUtcDateTime(row.createdAt) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="计划" min-width="170">
+      <el-table-column label="计划" min-width="150" show-overflow-tooltip>
         <template #default="{ row }"><span class="mono">{{ row.planId || '—' }}</span></template>
       </el-table-column>
-      <el-table-column label="判定节点" width="90">
+      <el-table-column label="判定节点" width="84">
         <template #default="{ row }">第 {{ row.hourIndex }} 次</template>
       </el-table-column>
-      <el-table-column label="状态" width="95">
+      <el-table-column label="状态" width="88">
         <template #default="{ row }">
           <el-tag :type="STOP_STATUS[row.status]?.type || 'info'" size="small" effect="light">
             {{ STOP_STATUS[row.status]?.label || row.status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="原因码" width="220">
+      <el-table-column
+        label="原因码"
+        width="188"
+        show-overflow-tooltip
+        :tooltip-formatter="reasonTooltip"
+      >
         <template #default="{ row }">
-          <div class="mono scenario-events__code">{{ row.reasonCode || '—' }}</div>
-          <div class="muted scenario-events__code-label">{{ REASON_LABELS[row.reasonCode] || '' }}</div>
+          <span class="mono scenario-events__code">{{ row.reasonCode || '—' }}</span>
+          <span v-if="REASON_LABELS[row.reasonCode]" class="muted scenario-events__code-label">
+            · {{ REASON_LABELS[row.reasonCode] }}
+          </span>
         </template>
       </el-table-column>
-      <el-table-column label="理由（含阈值算式）" min-width="280" show-overflow-tooltip>
+      <el-table-column label="理由（含阈值算式）" min-width="200" show-overflow-tooltip>
         <template #default="{ row }">{{ row.reason || '—' }}</template>
       </el-table-column>
-      <el-table-column label="本场 ROI" width="95">
+      <el-table-column label="本场 ROI" width="84">
         <template #default="{ row }">{{ roiText(row.sessionRoi) }}</template>
       </el-table-column>
-      <el-table-column label="目标 ROI" width="95">
+      <el-table-column label="目标 ROI" width="84">
         <template #default="{ row }">{{ roiText(row.targetRoi) }}</template>
       </el-table-column>
-      <el-table-column label="阈值 ROI" width="95">
+      <el-table-column label="阈值 ROI" width="84">
         <template #default="{ row }"><span class="scenario-events__hit">{{ roiText(row.thresholdRoi) }}</span></template>
       </el-table-column>
-      <el-table-column label="结束" width="90">
+      <el-table-column label="结束" width="84">
         <template #default="{ row }">
           <el-tooltip :content="idText(row.stoppedTasks)" placement="top">
             <el-tag v-if="row.stoppedTasks?.length" type="danger" size="small" effect="plain">
@@ -128,7 +147,7 @@
           </el-tooltip>
         </template>
       </el-table-column>
-      <el-table-column label="暂停" width="90">
+      <el-table-column label="暂停" width="84">
         <template #default="{ row }">
           <el-tooltip :content="idText(row.pausedTasks)" placement="top">
             <el-tag v-if="row.pausedTasks?.length" type="warning" size="small" effect="plain">
@@ -190,13 +209,14 @@ const STOP_STATUS = {
   failed: { label: '失败', type: 'danger' },
 }
 
+// 条件说明：优先级已由前面的 P0/P1 标签表达，这里不再重复前缀，保证单行放得下
 const RULE_CONDITIONS = {
-  SESSION_UNDER_MIN_HOURS: 'P0 · 本场不足门槛时长，直接追投',
-  ROI_ABOVE: 'P1-条件一 · ROI ≥ 目标 × 系数',
-  ROI_BELOW: 'P1-条件二 · ROI < 目标 × 系数',
-  ROI_NO_MATCH: 'P1 · 两条条件都未命中',
-  ROI_UNAVAILABLE: 'P1 · 本场 ROI 取不到',
-  ROI_TARGET_MISSING: 'P1 · 缺目标 ROI',
+  SESSION_UNDER_MIN_HOURS: '不足门槛时长，直接追投',
+  ROI_ABOVE: '条件一 · ROI ≥ 目标×系数',
+  ROI_BELOW: '条件二 · ROI < 目标×系数',
+  ROI_NO_MATCH: '两条条件都未命中',
+  ROI_UNAVAILABLE: '本场 ROI 取不到',
+  ROI_TARGET_MISSING: '缺目标 ROI',
 }
 
 const REASON_LABELS = {
@@ -273,6 +293,17 @@ const onSizeChange = () => {
 
 const roiText = (value) => (value === null || value === undefined ? '—' : Number(value).toFixed(2))
 
+// 悬停浮层文案：「标签 + 说明」拼在一行显示不全时，浮层给完整可读文本
+const tierTooltip = ({ row }) => {
+  const condition = RULE_CONDITIONS[row.ruleCondition] || row.ruleCondition || ''
+  return [row.ruleTier, condition].filter(Boolean).join(' · ') || '—'
+}
+
+const reasonTooltip = ({ row }) => {
+  const label = REASON_LABELS[row.reasonCode] || ''
+  return [row.reasonCode, label].filter(Boolean).join(' · ') || '—'
+}
+
 const idText = (ids) => {
   const list = (ids || []).slice(0, 30).map((id) => String(id))
   return list.length ? list.join(', ') : '—'
@@ -328,12 +359,31 @@ watch(
   margin-top: 10px;
 }
 
+/* 判定流水：行高固定 44px，单元格只排一行；显示不全的内容走悬停浮层 */
+.scenario-events :deep(.el-table td.el-table__cell) {
+  height: 44px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.scenario-events :deep(.el-table td.el-table__cell > .cell) {
+  line-height: 44px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scenario-events__tier-text {
+  margin-left: 6px;
+  font-size: 12px;
+}
+
 .scenario-events__code {
   font-size: 11.5px;
 }
 
 .scenario-events__code-label {
-  font-size: 11px;
+  font-size: 11.5px;
 }
 
 .scenario-events__hit {
