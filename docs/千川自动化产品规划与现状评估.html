@@ -1258,8 +1258,8 @@
           </tr>
           <tr>
             <td>调控任务上限</td>
-            <td>同一计划在投调控任务 ≤40 个；≥36 个提前提示；暂停超 30 天自动删除。<b>注意</b>：代码按 <code>plan_id</code> 查询计数，与平台「同一抖音号 40 个」的表述不一致，属口径待确认。</td>
-            <td><code>boost_service.py:61,568-575</code>；<code>BatchView.vue:308-309</code></td>
+            <td>同一计划在投调控任务 ≤40 个；≥36 个提前提示；暂停超 30 天自动删除。<b>注意</b>：计数键实际是 <code>plan_id</code> 而非抖音号——请求体带 <code>ad_id=plan_id</code>（<code>qianchuan.py:922-929</code>），<code>activeCount</code> 只汇总该计划在投任务（<code>qianchuan.py:986</code>），与平台「同一抖音号 40 个」不一致，属口径待确认；另 <code>partial=True</code>（分页/场景失败）未参与判定，可能低估。</td>
+            <td><code>boost_service.py:60-61,411-413,568-575</code>；<code>qianchuan.py:922-929,986</code>；<code>BatchView.vue:308</code></td>
             <td class="c"><span class="pill p-part">是（按计划）</span></td>
           </tr>
           <tr>
