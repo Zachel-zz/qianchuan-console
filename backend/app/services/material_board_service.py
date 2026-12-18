@@ -1248,6 +1248,14 @@ def get_material_rank(
         _accumulate(source_rows, aggregated, source, since, period_end)
     rows = _finalize_rows(aggregated)
     _attach_local_tags(db, advertiser_id, rows)
+    # 报表已带 material_create_time_v2：顺手回写素材池，供「创建时间」列与入池时间使用，
+    # 不额外发请求；写入失败不影响报表返回
+    try:
+        from app.services import material_pool_service
+
+        material_pool_service.sync_material_create_times(db, advertiser_id, rows)
+    except Exception as exc:  # noqa: BLE001 - 回写只是补充信息，失败降级
+        logger.warning("回写素材创建时间失败：%s", exc)
     # 本场小时数：只数本场窗口内的小时桶，避免缓存里带着更早的当日数据时口径漂移
     session_hour_set = set()
     for rows_ in rows_by_source.values():
@@ -1597,12 +1605,13 @@ def _collect_plan_material_ids(
     advertiser_id: str,
     ad_ids: list[str],
     marketing_goal: str,
+    ttl: float | None = None,
 ) -> tuple[set[str], str]:
     ids: set[str] = set()
     failed: list[str] = []
     ok_plans = 0
     for ad_id in ad_ids:
-        result = plan_materials(advertiser_id, str(ad_id), marketing_goal, token)
+        result = plan_materials(advertiser_id, str(ad_id), marketing_goal, token, ttl=ttl)
         if not result["complete"]:
             # 单个计划可能已结束/被删除，平台返回「GetUniPromMaterial fail!」；
             # 允许用 10 分钟内的旧完整结果兜底，避免整个追投入口不可用。
@@ -1640,26 +1649,32 @@ def _collect_plan_material_ids(
     return ids, warning
 
 
-def live_plan_material_ids(db, advertiser_id: str) -> tuple[set[str], str]:
+def live_plan_material_ids(
+    db, advertiser_id: str, fresh: bool = False
+) -> tuple[set[str], str]:
     """当前账户直播全域计划里可调控（CUSTOM）的视频素材集合。
 
-    优先直接读素材池：池子本身按 live 全域计划逐计划采集，且只收
+    默认优先直接读素材池：池子本身按 live 全域计划逐计划采集，且只收
     material_select_type=CUSTOM；in_plan + DELIVERY_OK 即直播计划内、审核通过的在投素材。
     读池不产生平台请求，避免「添加视频」每次打开都逐计划翻页触发 40100。
     池子尚未采集过该账户时，再回退到平台实时拉取。
+
+    fresh=True：跳过素材池，直接按「当轮新鲜」口径回源平台（plan_materials ttl=0）。
+    自动追投提交前用它逐条校验候选，避免拿 5 分钟滞后的池子误杀刚 add 的素材。
     """
     from app.models.live import LiveMaterialPoolItem
 
-    rows = db.scalars(
-        select(LiveMaterialPoolItem.material_id).where(
-            LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
-            LiveMaterialPoolItem.seen.is_(True),
-            LiveMaterialPoolItem.in_plan.is_(True),
-            LiveMaterialPoolItem.material_status == "DELIVERY_OK",
-        )
-    ).all()
-    if rows:
-        return {str(item) for item in rows}, ""
+    if not fresh:
+        rows = db.scalars(
+            select(LiveMaterialPoolItem.material_id).where(
+                LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
+                LiveMaterialPoolItem.seen.is_(True),
+                LiveMaterialPoolItem.in_plan.is_(True),
+                LiveMaterialPoolItem.material_status == "DELIVERY_OK",
+            )
+        ).all()
+        if rows:
+            return {str(item) for item in rows}, ""
 
     token = _access_token(db)
     if not token:
@@ -1667,7 +1682,13 @@ def live_plan_material_ids(db, advertiser_id: str) -> tuple[set[str], str]:
     ads, error = _ad_ids(advertiser_id, token)
     if error:
         return set(), error
-    return _collect_plan_material_ids(token, advertiser_id, ads, "LIVE_PROM_GOODS")
+    return _collect_plan_material_ids(
+        token,
+        advertiser_id,
+        ads,
+        "LIVE_PROM_GOODS",
+        ttl=0.0 if fresh else None,
+    )
 
 
 def product_plan_material_ids(db, advertiser_id: str, ad_id: str) -> tuple[set[str], str]:

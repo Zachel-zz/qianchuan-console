@@ -126,6 +126,11 @@
             </div>
           </template>
         </el-table-column>
+        <el-table-column label="创建时间" width="150">
+          <template #default="{ row }">
+            <span class="muted">{{ row.createTime || '—' }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="素材追投" width="112">
           <template #default="{ row }">
             <div v-if="boostStateOf(row) === 'PROCESSING'" class="lsb__boost">

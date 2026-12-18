@@ -228,6 +228,9 @@ def probe_accounts(db, advertiser_ids: list[str] | None = None) -> dict:
 
     changed = 0
     baselines = 0
+    # 本轮「非投放态 → DELIVERY_OK」的账户：调度器据此立即跑一轮素材池/加素材/追投，
+    # 不用等 5 分钟快照（下播不触发，仍由 5 分钟轮次兜底）
+    opened_ids: list[str] = []
 
     def _apply() -> None:
         nonlocal changed, baselines
@@ -235,6 +238,7 @@ def probe_accounts(db, advertiser_ids: list[str] | None = None) -> dict:
 
         changed = 0
         baselines = 0
+        opened_ids.clear()
         for account, data, retries in probed_ids:
             # 先算缺口：_apply_delivery_status 会覆盖 delivery_synced_at
             previous_synced = account.delivery_synced_at
@@ -260,6 +264,7 @@ def probe_accounts(db, advertiser_ids: list[str] | None = None) -> dict:
                         )
                     )
                     if opened:
+                        opened_ids.append(str(account.advertiser_id))
                         from app.services import control_task_reconcile_service
 
                         control_task_reconcile_service.schedule_on_live_reconcile(
@@ -278,6 +283,8 @@ def probe_accounts(db, advertiser_ids: list[str] | None = None) -> dict:
         "changed": changed,
         "baselines": baselines,
         "failed": failed,
+        # 开播账户：调度器立即触发一轮自动化（素材池 → 加素材 → 追投）
+        "opened": opened_ids,
         "skipped": len(accounts) - probed - failed,
         "failures": failures,
         "observedAt": observed_at.isoformat(timespec="seconds"),

@@ -115,8 +115,9 @@ class LiveMaterialPoolItem(Base):
     - video/get：千川素材库本地上传视频（含未加入投放），有 create_time 与 source。
 
     因此「是否已加入投放」= material_id 是否出现在上面第一份清单里；
-    「新增」按 plan_joined_at：采集时观测到素材进入计划的本地时刻（UTC），
-    历史存量一律 NULL（早于采集，时间未知），不拿首次观测时间冒充。
+    「入池时间」记 pool_joined_at：优先取素材报表创建时间（平台没有入池创建时间字段），
+    取不到时用本地首次观测时间并标注来源；「当天新增」按它判定。
+    历史存量（本字段上线前已入池）保持 NULL，不拿首次观测时间冒充。
     """
 
     __tablename__ = "live_material_pool_items"
@@ -143,8 +144,14 @@ class LiveMaterialPoolItem(Base):
     # 不再用于「当天新增」判定；历史存量不回填。
     plan_joined_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # 平台素材创建时间（报表 material_create_time_v2 / 素材库 create_time），UTC。
-    # 「当天新增」统一按此字段判定，观测时间不参与。
+    # 用于「视频素材」表的「创建时间」列展示，观测时间不参与。
     material_created_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 素材入池时间（UTC）：平台没有「直播计划视频素材的入池创建时间」字段，因此优先用
+    # 素材报表创建时间（material_create_time_v2 / 素材库 create_time）作参考值，
+    # 取不到时用本地首次观测时间，并在 pool_joined_source 写明来源便于追溯。
+    # 与 first_seen_at（首次观测）分开存，互不覆盖；历史存量不回填，保持 NULL。
+    pool_joined_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    pool_joined_source: Mapped[str] = mapped_column(String(24), default="")
     # 首次采集（服务第一次看到该账户）写入的存量素材，不算「新增」
     is_baseline: Mapped[bool] = mapped_column(Boolean, default=False)
     # 最近一次采集是否仍在池里（素材会被删除/下架）

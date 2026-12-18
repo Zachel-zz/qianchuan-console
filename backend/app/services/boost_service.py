@@ -196,8 +196,14 @@ def validate_audience_fields(audience: dict | None) -> str:
     return ""
 
 
-def _validate(db: Session, payload) -> tuple[Advertiser, list[str], dict, str]:
-    """校验并返回（账户, 去重素材ID, 归一化参数, 错误信息）。"""
+def _validate(
+    db: Session, payload, allowed_material_ids: set[str] | None = None
+) -> tuple[Advertiser, list[str], dict, str]:
+    """校验并返回（账户, 去重素材ID, 归一化参数, 错误信息）。
+
+    allowed_material_ids：调用方已按「当轮新鲜」口径拿到的可调控素材集合（自动追投用），
+    传入后直接用它做业务域校验，不再读 5 分钟滞后的素材池，避免误杀刚 add 的素材。
+    """
     account = db.scalars(
         select(Advertiser).where(Advertiser.advertiser_id == payload.advertiserId)
     ).first()
@@ -261,9 +267,12 @@ def _validate(db: Session, payload) -> tuple[Advertiser, list[str], dict, str]:
     # 不能只看素材 ID 是否存在——同一 ID 可能同时出现在直播与商品计划两侧。
     if needs_material:
         if control_type == "live_boost":
-            allowed, domain_error = material_board_service.live_plan_material_ids(
-                db, payload.advertiserId
-            )
+            if allowed_material_ids is not None:
+                allowed, domain_error = {str(item) for item in allowed_material_ids}, ""
+            else:
+                allowed, domain_error = material_board_service.live_plan_material_ids(
+                    db, payload.advertiserId
+                )
             domain_label = "直播计划"
         else:
             allowed, domain_error = material_board_service.product_plan_material_ids(
@@ -473,10 +482,20 @@ def _build_call(normalized: dict, advertiser_id: str, material_ids: list[str]) -
     }
 
 
-def build_preview(db: Session, payload, light: bool = False) -> dict:
+def build_preview(
+    db: Session,
+    payload,
+    light: bool = False,
+    allowed_material_ids: set[str] | None = None,
+) -> dict:
     """light=True 用于执行提交：跳过素材榜/素材元数据的逐计划翻页（限流时单次可等 30 秒），
-    只做账户、计划、素材池等本地校验，保证点「提交」能尽快返回。"""
-    account, material_ids, normalized, error = _validate(db, payload)
+    只做账户、计划、素材池等本地校验，保证点「提交」能尽快返回。
+
+    allowed_material_ids：自动追投传入当轮新鲜的可调控集合，校验不再读滞后的素材池。
+    """
+    account, material_ids, normalized, error = _validate(
+        db, payload, allowed_material_ids=allowed_material_ids
+    )
     if error:
         raise batch_service.BatchError(error, 404 if account is None else 400)
 
