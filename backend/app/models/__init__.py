@@ -28,6 +28,7 @@ from app.models.live import (
     LiveBigEventWindow,
     LiveCostSnapshot,
     LiveMaterialAddRecord,
+    LiveMaterialPoolDeploy,
     LiveMaterialPoolItem,
     LivePlanStatusEvent,
     LiveSpeedControl,
