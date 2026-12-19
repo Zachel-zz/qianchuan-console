@@ -32,8 +32,9 @@
               素材消耗为估算，场次指标为平台口径；真实 token 校准前场次指标待校准
             </p>
             <p class="lsd__caliber-desc">
-              场次指标取乘方「dimension_data/room」平台原值；素材按场次时间窗 ∩ 小时桶的
-              5 分钟可消耗分钟比例估算。两侧口径不同，不可直接相加或互相校验。
+              场次指标取乘方「dimension_data/room」平台原值；素材按场次归因窗口内的
+              5 分钟整桶归一场估算，不做跨场比例拆分，下播后滑翔消耗已归上一场。
+              两侧口径不同，不可直接相加或互相校验。
             </p>
           </div>
         </div>
@@ -108,7 +109,7 @@
             </h3>
             <span class="lsd__drill-meta">
               <template v-if="detail.drilldownAvailable">
-                共 {{ materials.length }} 条 · 素材合计 ¥{{ money(detail.materialCostSum) }}
+                共 {{ materials.length }} 条 · 素材归因合计 ¥{{ money(detail.materialCostSum) }}
               </template>
               <template v-else>本场不可下钻</template>
             </span>
@@ -195,24 +196,35 @@
           </ul>
         </section>
 
-        <!-- 底部固定恒等式：素材合计 + 未归属 = 场次消耗 -->
-        <div class="lsd__identity" data-testid="live-session-identity">
-          <div class="lsd__identity-main">
-            <span>素材合计 <b>¥{{ money(detail.materialCostSum) }}</b></span>
-            <span class="lsd__identity-op">+</span>
-            <span>未归属 <b>¥{{ money(detail.unassignedCost) }}</b></span>
-            <span class="lsd__identity-op">=</span>
-            <span>场次消耗 <b>¥{{ money(detail.sessionCost) }}</b></span>
-            <el-tag v-if="detail.materialCostScaled" size="small" type="warning" effect="plain">
-              已按场次消耗收敛
-            </el-tag>
-            <el-tag v-if="!detail.drilldownAvailable" size="small" type="info" effect="plain">
-              未下钻，素材合计按 0 计
-            </el-tag>
+        <!-- 底部固定汇总：四段分开显示，不强行拼「素材合计 + 未归属 = 场次消耗」 -->
+        <div class="lsd__summary" data-testid="live-session-summary">
+          <div class="lsd__summary-grid">
+            <div class="lsd__summary-item" data-testid="live-session-material-cost">
+              <span class="lsd__summary-label">素材归因合计</span>
+              <b class="lsd__summary-value num">{{ materialCostDisplay }}</b>
+              <span class="lsd__summary-tip">5 分钟整桶归一场 · 估算</span>
+            </div>
+            <div class="lsd__summary-item" data-testid="live-session-tail-cost">
+              <span class="lsd__summary-label">其中滑翔消耗</span>
+              <b class="lsd__summary-value num">{{ tailCostDisplay }}</b>
+              <span class="lsd__summary-tip">下播后滑翔消耗已归上一场</span>
+            </div>
+            <div class="lsd__summary-item" data-testid="live-session-platform-cost">
+              <span class="lsd__summary-label">平台场次消耗</span>
+              <b class="lsd__summary-value num">{{ platformCostDisplay }}</b>
+              <span class="lsd__summary-tip">平台口径原值</span>
+            </div>
+            <div class="lsd__summary-item" data-testid="live-session-overflow-cost">
+              <span class="lsd__summary-label">未归属 / 差额</span>
+              <b class="lsd__summary-value num">{{ overflowDisplay }}</b>
+              <span class="lsd__summary-tip">overflowCost，前端不重算</span>
+            </div>
           </div>
-          <p class="lsd__identity-desc">
-            未归属 = 场次消耗 − 视频素材估算，包含直播间画面、场外时段与未归因素材，不摊回素材；
-            素材侧为估算，场次侧为平台口径。
+          <p class="lsd__summary-desc">
+            素材归因合计按 5 分钟整桶归一场，不做跨场比例拆分；场次归因窗口延到同账户下一场开播前，
+            最后一场按结束 +15 分钟封顶，下播后滑翔消耗归上一场。
+            素材归因合计可能高于平台场次消耗，高出的部分就是滑翔 / 跨场差，因此不再用
+            「素材合计 + 未归属 = 平台场次消耗」强行对齐；差额以接口 overflowCost 为准。
           </p>
         </div>
       </template>
@@ -281,7 +293,43 @@ const metricsReady = computed(() => detail.value?.metrics?.available === true)
 
 const money = (value) =>
   value === null || value === undefined || value === '' ? '-' : formatMoney(value)
+const yuan = (value) =>
+  value === null || value === undefined || value === '' ? '-' : `¥${formatMoney(value)}`
 const percent = (value) => formatPercent(value)
+
+// 差额可能为负：负数写成 -¥x.xx，避免出现 ¥-x.xx
+const signedMoney = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) {
+    return '-'
+  }
+  return number < 0 ? `-¥${formatMoney(Math.abs(number))}` : `¥${formatMoney(number)}`
+}
+
+// 四段汇总分开显示：不可用显示「-」，不拿 0 冒充
+const materialCostDisplay = computed(() => {
+  const data = detail.value
+  if (!data?.drilldownAvailable) return '-'
+  return yuan(data.materialCostSum)
+})
+
+const tailCostDisplay = computed(() => {
+  const data = detail.value
+  if (!data?.drilldownAvailable) return '-'
+  return yuan(data.tailCost)
+})
+
+const platformCostDisplay = computed(() => {
+  const data = detail.value
+  if (!metricsReady.value) return '-'
+  return yuan(data.sessionCost)
+})
+
+const overflowDisplay = computed(() => {
+  const data = detail.value
+  if (!data?.drilldownAvailable || !metricsReady.value) return '-'
+  return signedMoney(data.overflowCost)
+})
 
 const displayTime = (text, fallback = '-') => {
   const raw = String(text || '')
@@ -628,7 +676,8 @@ const load = async () => {
   color: var(--qc-ink-3);
 }
 
-.lsd__identity {
+/* 底部固定四段汇总：素材归因 / 其中滑翔 / 平台场次 / 未归属差额 */
+.lsd__summary {
   position: sticky;
   bottom: -20px;
   z-index: 2;
@@ -639,29 +688,52 @@ const load = async () => {
   box-shadow: 0 -6px 12px rgba(17, 22, 26, 0.05);
 }
 
-.lsd__identity-main {
+.lsd__summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.lsd__summary-item {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 13px;
-  color: var(--qc-ink-2);
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--qc-line);
 }
 
-.lsd__identity-main b {
-  color: var(--qc-ink);
-  font-variant-numeric: tabular-nums;
+.lsd__summary-item:last-child {
+  padding-right: 0;
+  border-right: 0;
 }
 
-.lsd__identity-op {
-  color: var(--qc-ink-3);
-  font-weight: 700;
-}
-
-.lsd__identity-desc {
-  margin: 5px 0 0;
+.lsd__summary-label {
   font-size: 11px;
-  line-height: 1.6;
+  letter-spacing: 0.04em;
+  color: var(--qc-ink-3);
+}
+
+.lsd__summary-value {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--qc-ink);
+}
+
+.lsd__summary-tip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__summary-desc {
+  margin: 8px 0 0;
+  font-size: 10.5px;
+  line-height: 1.65;
   color: var(--qc-ink-3);
 }
 
@@ -682,6 +754,15 @@ const load = async () => {
 
   .lsd__meta {
     grid-template-columns: repeat(2, minmax(160px, auto));
+  }
+
+  .lsd__summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lsd__summary-item:nth-child(2n) {
+    padding-right: 0;
+    border-right: 0;
   }
 }
 </style>

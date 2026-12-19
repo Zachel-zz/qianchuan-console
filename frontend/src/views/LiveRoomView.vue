@@ -8,7 +8,8 @@
           <span v-if="board.generatedAt"> · 数据截至 {{ formatUtcDateTime(board.generatedAt) }}</span>
         </p>
         <p v-else class="page__subtitle">
-          按开播日复盘直播场次 · 场次指标取平台口径，素材消耗为估算，真实 token 校准前场次指标待校准
+          按开播日复盘直播场次 · 场次指标取平台口径，素材消耗为估算，下播后滑翔消耗已归上一场；
+          真实 token 校准前场次指标待校准
         </p>
       </div>
     </div>
