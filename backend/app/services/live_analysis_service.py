@@ -15,11 +15,11 @@
   · stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 单位元，
     total_prepay_and_pay_order_roi2 是整体支付 ROI，净成交/退款用 *_roi2_1h 系列字段。
 - 素材下钻：素材主题只有 range_stat_time_hour + material_id，没有 room 维度。
-  归场规则（用户口径）：归因窗口 = 本场开播 → 下一场开播（同账户同抖音号优先，
-  找不到同抖音号才用同账户）；当天最后一场没有下一场，按下播 +15 分钟封顶（可配置）。
-  素材按整桶归属：桶开始时间落在哪个场次窗口就整桶计该场，不做跨场比例拆分、
-  同一桶不重复计入。平台场次指标保持原值，另外给 tailCost（滑翔）与 attributedCost
-  （素材归因合计）；素材合计高于平台值时给 overflowCost，不缩放。
+  归场规则（用户最终口径）：归因小时桶 = 开播所在小时 → 下播所在小时（闭区间）逐个整点桶
+  整桶求和，跨零点把次日 0 点桶算进来；不做分钟比例拆分、不做下一场切割、不做 15 分钟封顶。
+  同一小时桶被同账户两场同时覆盖时，按各场在该小时的分钟占比拆分，保证同一桶不重复计入。
+  AIGC / AI成片当前没有接口字段，用 max(场次总消耗 − 直播画面 − 视频素材, 0) 作为
+  「AIGC+AI成片」差额估算；素材合计高于场次总消耗时给 overflowCost，不缩放、不摊回。
 """
 from __future__ import annotations
 
@@ -660,12 +660,8 @@ def sync_advertiser(
 
 
 # ---------------------------------------------------------------------------
-# 素材归场：归因窗口（下一场切割 / 最后一场 +N 分钟封顶）+ 整桶归属
+# 素材归场：开播小时 → 下播小时逐桶整桶求和（跨零点含次日 0 点）
 # ---------------------------------------------------------------------------
-
-
-def _tail_minutes() -> int:
-    return max(int(getattr(settings, "live_analysis_tail_minutes", 15) or 0), 0)
 
 
 def _row_hour_on_day(item: dict, day: date) -> datetime | None:
@@ -691,32 +687,146 @@ def _fetch_material_rows(db, advertiser_id: str, day: date, token: str) -> tuple
     """单日直播视频素材的小时桶行（range_stat_time_hour + material_id）。"""
     if not token:
         return [], "缺少千川 access_token"
-    metric_fields = list(dict.fromkeys(MATERIAL_SPEC["metrics"].values()))
-    filters = [
-        {
-            "field": "roi2_material_type_v3",
-            "operator": 7,
-            "values": [MATERIAL_SPEC["materialType"]],
-        }
-    ]
-    start_time = f"{day.isoformat()} 00:00:00"
-    end_time = f"{day.isoformat()} 23:59:59"
+    return _fetch_report_rows(
+        db,
+        advertiser_id,
+        day,
+        token,
+        topic=MATERIAL_SPEC["topic"],
+        dimensions=MATERIAL_SPEC["dimensions"],
+        metric_fields=list(MATERIAL_SPEC["metrics"].values()),
+        filters=[
+            {
+                "field": "roi2_material_type_v3",
+                "operator": 7,
+                "values": [MATERIAL_SPEC["materialType"]],
+            }
+        ],
+    )
+
+
+def _hour_floor(value: datetime) -> datetime:
+    return value.replace(minute=0, second=0, microsecond=0)
+
+
+def _session_end_local(session: DimLiveRoomSession) -> datetime:
+    """场次下播时间（北京时间）；在播场次取当前时刻。"""
+    return to_bj(session.room_end_at) if session.room_end_at else bj_now()
+
+
+def session_hour_keys(session: DimLiveRoomSession) -> list[datetime]:
+    """归因小时桶：开播所在小时 → 下播所在小时闭区间，按北京时间升序。
+
+    下播时间正好落在整点（如 08:00:00）时按上一小时计：08:00 属于「已经播完」的
+    07:00~08:00 桶，避免把没有任何直播分钟的下一个小时桶也算进来。
+    跨零点时循环自然带出次日 0 点桶。
+    """
+    start_local = to_bj(session.room_start_at)
+    end_local = _session_end_local(session)
+    if end_local < start_local:
+        end_local = start_local
+    if end_local > start_local:
+        end_local = end_local - timedelta(seconds=1)
+    cursor = _hour_floor(start_local)
+    last = _hour_floor(end_local)
+    keys: list[datetime] = []
+    while cursor <= last:
+        keys.append(cursor)
+        cursor += timedelta(hours=1)
+    return keys
+
+
+def _hour_minutes(hour_start: datetime, start_local: datetime, end_local: datetime) -> float:
+    """场次在该小时桶内的直播分钟数（0~60）。"""
+    begin = max(hour_start, start_local)
+    finish = min(hour_start + timedelta(hours=1), end_local)
+    return max((finish - begin).total_seconds() / 60, 0.0)
+
+
+def _hour_shares(
+    db, session: DimLiveRoomSession, hours: list[datetime]
+) -> dict[datetime, float]:
+    """同一小时桶被同账户多场覆盖时按直播分钟占比拆分；正常不重叠时为 1（整桶）。
+
+    只考虑开播日前后各一天的场次：跨零点场次的次日 0 点桶可能同时被
+    「前一天开播、凌晨仍在播」的另一场覆盖。
+    """
+    start_local = to_bj(session.room_start_at)
+    end_local = _session_end_local(session)
+    rows = db.scalars(
+        select(DimLiveRoomSession).where(
+            DimLiveRoomSession.advertiser_id == session.advertiser_id,
+            DimLiveRoomSession.stat_date.between(
+                session.stat_date - timedelta(days=1), session.stat_date + timedelta(days=1)
+            ),
+        )
+    ).all()
+    totals = {hour: 0.0 for hour in hours}
+    for row in rows:
+        row_start = to_bj(row.room_start_at)
+        row_end = _session_end_local(row)
+        if row_end < row_start:
+            row_end = row_start
+        for hour in hours:
+            if row_start < hour + timedelta(hours=1) and row_end > hour:
+                totals[hour] += _hour_minutes(hour, row_start, row_end)
+    shares: dict[datetime, float] = {}
+    for hour in hours:
+        total = totals[hour]
+        own = _hour_minutes(hour, start_local, end_local)
+        if total <= 0:
+            shares[hour] = 1.0
+        elif own <= 0:
+            shares[hour] = 0.0
+        else:
+            shares[hour] = min(own / total, 1.0)
+    return shares
+
+
+def _fetch_screen_rows(db, advertiser_id: str, day: date, token: str) -> tuple[list[dict], str]:
+    """单日「直播间画面」小时桶行（只有 hour 维度，一条小时桶一行）。"""
+    if not token:
+        return [], "缺少千川 access_token"
+    fields = material_board_service.source_metric_fields("live_screen")
+    return _fetch_report_rows(
+        db,
+        advertiser_id,
+        day,
+        token,
+        topic=material_board_service.SCREEN_TOPIC,
+        dimensions=["range_stat_time_hour"],
+        metric_fields=[fields["cost"]],
+        filters=[],
+    )
+
+
+def _fetch_report_rows(
+    db,
+    advertiser_id: str,
+    day: date,
+    token: str,
+    *,
+    topic: str,
+    dimensions: list[str],
+    metric_fields: list[str],
+    filters: list[dict],
+) -> tuple[list[dict], str]:
     rows: list[dict] = []
     for page in range(1, MATERIAL_MAX_PAGES + 1):
         body, error = material_board_service._get(
             material_board_service.DATA_PATH,
             {
                 "advertiser_id": advertiser_id,
-                "data_topic": MATERIAL_SPEC["topic"],
+                "data_topic": topic,
                 "data_period": settings.report_data_period,
-                "dimensions": json.dumps(MATERIAL_SPEC["dimensions"]),
-                "metrics": json.dumps(metric_fields),
+                "dimensions": json.dumps(dimensions),
+                "metrics": json.dumps(list(dict.fromkeys(metric_fields))),
                 "filters": json.dumps(filters),
                 "order_by": json.dumps(
                     [{"type": 2, "field": material_board_service.SORT_FIELDS["cost"]}]
                 ),
-                "start_time": start_time,
-                "end_time": end_time,
+                "start_time": f"{day.isoformat()} 00:00:00",
+                "end_time": f"{day.isoformat()} 23:59:59",
                 "page": page,
                 "page_size": MATERIAL_PAGE_SIZE,
             },
@@ -725,7 +835,7 @@ def _fetch_material_rows(db, advertiser_id: str, day: date, token: str) -> tuple
             ttl=60,
         )
         if body is None:
-            return rows, error or "素材小时桶拉取失败"
+            return rows, error or "小时桶拉取失败"
         data = body.get("data") or {}
         batch = data.get("rows") or []
         rows.extend(item for item in batch if isinstance(item, dict))
@@ -735,92 +845,31 @@ def _fetch_material_rows(db, advertiser_id: str, day: date, token: str) -> tuple
     return material_board_service._dedupe_rows(rows), ""
 
 
-def next_session_of(db, session: DimLiveRoomSession) -> tuple[DimLiveRoomSession | None, str]:
-    """同一天、同账户的下一场：同 aweme 优先，找不到再退回同账户任意抖音号。
-
-    跨天不算「下一场」：当天最后一场按结束 +N 分钟封顶，否则隔夜的空桶会被算进来。
-    """
-    rows = db.scalars(
-        select(DimLiveRoomSession)
-        .where(
-            DimLiveRoomSession.advertiser_id == session.advertiser_id,
-            DimLiveRoomSession.stat_date == session.stat_date,
-            DimLiveRoomSession.room_start_at > session.room_start_at,
-        )
-        .order_by(DimLiveRoomSession.room_start_at)
-    ).all()
-    if not rows:
-        return None, ""
-    if session.aweme_id:
-        for row in rows:
-            if row.aweme_id == session.aweme_id:
-                return row, "same_aweme"
-    return rows[0], "same_account"
-
-
-def attribution_window(
-    session: DimLiveRoomSession, next_session: DimLiveRoomSession | None, match: str
-) -> dict:
-    """素材归因窗口：[开播, 下一场开播) 或 [开播, 下播 + N 分钟)。"""
-    tail = _tail_minutes()
-    end_utc = session.room_end_at
-    if end_utc is None:
-        return {
-            "startAt": session.room_start_at,
-            "endAt": utcnow(),
-            "endBasis": "living",
-            "nextSession": None,
-            "match": match,
-            "tailMinutes": tail,
-        }
-    if next_session is not None:
-        return {
-            "startAt": session.room_start_at,
-            "endAt": next_session.room_start_at,
-            "endBasis": "next_session",
-            "nextSession": next_session,
-            "match": match,
-            "tailMinutes": tail,
-        }
-    return {
-        "startAt": session.room_start_at,
-        "endAt": end_utc + timedelta(minutes=tail),
-        "endBasis": "tail_cap",
-        "nextSession": None,
-        "match": match,
-        "tailMinutes": tail,
-    }
-
-
-def _attribute_material_buckets(
+def _collect_hour_buckets(
     db,
     advertiser_id: str,
-    window: dict,
-    core_end_utc: datetime,
+    hours: list[datetime],
+    shares: dict[datetime, float],
     token: str,
 ) -> dict:
-    """整桶归属：桶开始时间落在归因窗口内就整桶计入，不跨场比例拆分。
+    """把素材/画面小时桶按整桶（或重叠小时的分钟占比）累加到各素材。
 
-    素材报表只有小时桶（range_stat_time_hour），这里以小时桶为最小归属单位：
-    同一小时桶只会命中一个场次的窗口（窗口按下一场开播切割，互不重叠），
-    因此不会出现同一桶被两场重复计入。
+    返回 {materials, videoTotal, screenTotal, screenHours, errors}。
+    素材合计严格等于各素材行 costEstimate 之和（先按行四舍五入再求和）。
     """
-    start_local = to_bj(window["startAt"])
-    end_local = to_bj(window["endAt"])
-    core_end_local = to_bj(core_end_utc)
-    if end_local <= start_local:
-        return {"materials": [], "attributed": 0.0, "core": 0.0, "tail": 0.0, "errors": []}
-    day = start_local.date()
-    last_day = (end_local - timedelta(seconds=1)).date()
-    merged: dict[str, dict] = {}
+    hour_set = set(hours)
+    days = sorted({hour.date() for hour in hours})
+    video: dict[str, dict] = {}
+    screen_total = 0.0
+    screen_hours: set[datetime] = set()
     errors: list[str] = []
-    while day <= last_day:
+    for day in days:
         rows, error = _fetch_material_rows(db, advertiser_id, day, token)
         if error:
-            errors.append(f"{day.isoformat()}：{error}")
+            errors.append(f"{day.isoformat()} 视频素材：{error}")
         for item in rows:
             hour = _row_hour_on_day(item, day)
-            if hour is None or not (start_local <= hour < end_local):
+            if hour is None or hour not in hour_set:
                 continue
             dims = item.get("dimensions") or {}
             material_id = str(material_board_service._gv(dims.get("material_id")) or "").strip()
@@ -833,7 +882,7 @@ def _attribute_material_buckets(
             )
             if cost <= 0:
                 continue
-            entry = merged.setdefault(
+            entry = video.setdefault(
                 material_id,
                 {
                     "materialId": material_id,
@@ -841,24 +890,31 @@ def _attribute_material_buckets(
                         material_board_service._gv(dims.get("roi2_material_video_name")) or ""
                     ).strip(),
                     "cost": 0.0,
-                    "coreCost": 0.0,
-                    "tailCost": 0.0,
-                    "bucketCount": 0,
+                    "hourKeys": set(),
                 },
             )
-            entry["cost"] += cost
-            entry["bucketCount"] += 1
-            if hour < core_end_local:
-                entry["coreCost"] += cost
-            else:
-                entry["tailCost"] += cost
-        day += timedelta(days=1)
-    materials = sorted(merged.values(), key=lambda item: (-item["cost"], item["materialId"]))
+            entry["cost"] += cost * shares.get(hour, 1.0)
+            entry["hourKeys"].add(hour)
+
+        screen_rows, screen_error = _fetch_screen_rows(db, advertiser_id, day, token)
+        if screen_error:
+            errors.append(f"{day.isoformat()} 直播间画面：{screen_error}")
+        screen_cost_field = material_board_service.source_metric_fields("live_screen")["cost"]
+        for item in screen_rows:
+            hour = _row_hour_on_day(item, day)
+            if hour is None or hour not in hour_set:
+                continue
+            cost = material_board_service._num(
+                material_board_service._gv((item.get("metrics") or {}).get(screen_cost_field))
+            )
+            if cost <= 0:
+                continue
+            screen_total += cost * shares.get(hour, 1.0)
+            screen_hours.add(hour)
     return {
-        "materials": materials,
-        "attributed": sum(item["cost"] for item in materials),
-        "core": sum(item["coreCost"] for item in materials),
-        "tail": sum(item["tailCost"] for item in materials),
+        "video": video,
+        "screenTotal": screen_total,
+        "screenHours": screen_hours,
         "errors": errors,
     }
 
@@ -993,45 +1049,41 @@ def _notes(
     session: DimLiveRoomSession,
     fact,
     duration: float,
-    window: dict,
+    hours: list[datetime],
+    session_cost_source: str,
     attributed: float,
-    core_attributed: float,
-    tail_cost: float,
     overflow: float,
+    residual: float,
     errors: list[str],
 ) -> list[str]:
-    tail_minutes = window["tailMinutes"]
     notes = [
         "场次消耗 / GMV / ROI 取乘方口径（dimension_data/room）平台原值；"
         "live_room/analysis 的消耗为抖音号维度且官方未标单位，只落 adCostRaw 供核对。",
-        "素材归因窗口 = 本场开播 → 下一场开播（同账户同抖音号优先，找不到同抖音号才用同账户）；"
-        f"当天最后一场没有下一场，按下播 +{tail_minutes} 分钟封顶（可配置）。",
-        "素材整桶归属：小时桶的开始时间落在哪个场次的归因窗口，就整桶计入该场；"
-        "不做跨场比例拆分，同一桶不会被两场重复计入。",
-        f"attributedCost {round(attributed, 2)} = 核心窗口 {round(core_attributed, 2)} + "
-        f"滑翔 tailCost {round(tail_cost, 2)}（下播后到下一场开播/封顶的整桶消耗）。",
+        "素材归因按「开播所在小时 → 下播所在小时」闭区间小时桶整桶求和"
+        f"（本场 {len(hours)} 个桶）；跨零点把次日 0 点桶算进来，不做分钟比例拆分、"
+        "不做下一场切割、不做 15 分钟封顶。",
+        "同一小时桶被同账户两场同时覆盖时，按各场在该小时的分钟占比拆分该小时，"
+        "保证同一桶不重复计入；正常不重叠时就是整桶相加。",
+        "AIGC / AI成片当前没有接口字段：residual = max(场次总消耗 − 直播画面 − 视频素材, 0)，"
+        "在 typeBreakdown 里归到「AIGC+AI成片」，不影响视频素材归因。",
+        "素材层是估算（报表只有小时桶，素材主题没有 room 维度），不是平台场次原值；"
+        f"场次总消耗来源 sessionCostSource={session_cost_source}。",
     ]
     if overflow > 0:
         notes.append(
-            f"素材归因合计高于平台场次消耗 {round(overflow, 2)} 元，差额记 overflowCost："
-            "来源是下播滑翔整桶与跨场整桶（平台场次口径按场次起止结算），不做缩放。"
+            f"素材归因合计高于场次总消耗 {round(overflow, 2)} 元，差额记 overflowCost："
+            "整桶求和与平台场次起止口径天然存在差，不做缩放、不摊回。"
         )
-    if session.room_status == "LIVING" or window["endBasis"] == "living":
-        notes.append("本场仍在直播：归因窗口到当前时刻为止，tailCost 为 0。")
-    if window["endBasis"] == "next_session" and window["nextSession"] is not None:
-        next_row = window["nextSession"]
-        if session.room_end_at and next_row.room_start_at < session.room_end_at:
-            notes.append(
-                "下一场开播早于本场下播（同账户不同抖音号并行直播），"
-                "为保证金不重复计入，本场归因窗口截到下一场开播。"
-            )
+    if residual > 0:
         notes.append(
-            f"归因截止：下一场 {next_row.room_id} 于 {bj_text(next_row.room_start_at)} 开播"
-            f"（匹配方式 {window['match']}）。"
+            f"差额估算 residual={round(residual, 2)}：归因小时桶合计少于场次总消耗的部分，"
+            "归到「AIGC+AI成片」。"
         )
+    if session.room_status == "LIVING":
+        notes.append("本场仍在直播：归因小时桶到当前时刻所在小时为止。")
     if duration < DRILLDOWN_MIN_MINUTES:
         notes.append(
-            f"场次时长 {duration} 分钟 < {DRILLDOWN_MIN_MINUTES} 分钟，整桶归属误差过大，不下钻。"
+            f"场次时长 {duration} 分钟 < {DRILLDOWN_MIN_MINUTES} 分钟，整桶求和误差过大，不下钻。"
         )
     if session.start_basis != "platform":
         notes.append("A 未返回开播时间，已按查询日 00:00（北京）兜底，startBasis=fallback_day。")
@@ -1103,27 +1155,26 @@ def session_detail(
         "statDatetimeRaw": "",
         "fetchedAt": "",
     }
-    session_cost = float(fact.cost or 0) if fact and fact.pull_status == "ok" else 0.0
-    next_row, match = next_session_of(db, session)
-    window = attribution_window(session, next_row, match)
-    drilldown = duration >= DRILLDOWN_MIN_MINUTES and session_cost > 0
+    platform_cost = (
+        float(fact.cost)
+        if fact is not None and fact.pull_status == "ok" and (fact.cost or 0) > 0
+        else None
+    )
+    hours = session_hour_keys(session)
+    drilldown = duration >= DRILLDOWN_MIN_MINUTES and bool(hours)
     materials: list[dict] = []
     attributed = 0.0
-    core_attributed = 0.0
-    tail_cost = 0.0
+    video_total = 0.0
+    screen_total = 0.0
     errors: list[str] = []
     if drilldown:
         token = resolve_access_token(db)
-        core_end = session.room_end_at or utcnow()
-        result = _attribute_material_buckets(db, advertiser_id, window, core_end, token)
-        errors = result["errors"]
-        attributed = round(result["attributed"], 2)
-        core_attributed = round(result["core"], 2)
-        tail_cost = round(result["tail"], 2)
-        meta = _material_meta(db, advertiser_id, [item["materialId"] for item in result["materials"]])
-        for item in result["materials"]:
+        shares = _hour_shares(db, session, hours)
+        collected = _collect_hour_buckets(db, advertiser_id, hours, shares, token)
+        errors = collected["errors"]
+        meta = _material_meta(db, advertiser_id, list(collected["video"].keys()))
+        for item in collected["video"].values():
             info = meta.get(item["materialId"]) or {}
-            cost = round(item["cost"], 2)
             materials.append(
                 {
                     "materialId": item["materialId"],
@@ -1133,19 +1184,44 @@ def session_detail(
                         f"{settings.api_prefix}/dashboard/materials/cover"
                         f"?advertiserId={advertiser_id}&materialId={item['materialId']}"
                     ),
-                    "bucketCount": item["bucketCount"],
-                    "costEstimate": cost,
-                    "coreCost": round(item["coreCost"], 2),
-                    "tailCost": round(item["tailCost"], 2),
-                    "costShare": round(cost / attributed, 4) if attributed else 0.0,
+                    "type": "video",
+                    "costEstimate": round(item["cost"], 2),
+                    "costShare": 0.0,
+                    "bucketCount": len(item["hourKeys"]),
+                    "hourKeys": [key.strftime("%Y-%m-%d %H:%M") for key in sorted(item["hourKeys"])],
                     "estimated": True,
                 }
             )
-    # 未归属只表示「核心窗口（开播→下播）内平台消耗没归到任何素材」的部分；
-    # 素材合计超过平台值时不缩放，另行给 overflowCost（下播滑翔 / 跨场整桶差）。
-    unassigned = round(max(session_cost - core_attributed, 0.0), 2)
+        screen_cost = round(collected["screenTotal"], 2)
+        screen_hours = sorted(collected["screenHours"])
+        if screen_cost > 0:
+            materials.append(
+                {
+                    "materialId": "LIVE_SCREEN",
+                    "title": "直播间画面",
+                    "coverUrl": "",
+                    "coverPath": "",
+                    "type": "live_screen",
+                    "costEstimate": screen_cost,
+                    "costShare": 0.0,
+                    "bucketCount": len(screen_hours),
+                    "hourKeys": [key.strftime("%Y-%m-%d %H:%M") for key in screen_hours],
+                    "estimated": True,
+                }
+            )
+        materials.sort(key=lambda row: (-row["costEstimate"], row["materialId"]))
+        video_total = round(
+            sum(row["costEstimate"] for row in materials if row["type"] == "video"), 2
+        )
+        screen_total = screen_cost
+        attributed = round(sum(row["costEstimate"] for row in materials), 2)
+        for row in materials:
+            row["costShare"] = round(row["costEstimate"] / attributed, 4) if attributed else 0.0
+    session_cost = platform_cost if platform_cost is not None else attributed
+    session_cost_source = "platform" if platform_cost is not None else "hour_bucket_sum"
+    known_total = round(video_total + screen_total, 2)
+    residual = round(max(session_cost - known_total, 0.0), 2)
     overflow = round(max(attributed - session_cost, 0.0), 2)
-    next_window = window["nextSession"]
     # 详情页头部需要账户名：列表有、详情缺，前端只能拿 advertiserId 顶替
     advertiser_name = (
         db.scalar(select(Advertiser.name).where(Advertiser.advertiser_id == advertiser_id)) or ""
@@ -1177,41 +1253,36 @@ def session_detail(
             "statusEventStatus": session.status_event_status,
             "mismatchReason": session.mismatch_reason,
         },
-        "attributionWindow": {
-            "startAt": bj_text(window["startAt"]),
-            "endAt": bj_text(window["endAt"]),
-            "endBasis": window["endBasis"],
-            "tailMinutes": window["tailMinutes"],
-            "match": window["match"],
-            "nextSessionRoomId": next_window.room_id if next_window else "",
-            "nextSessionStartAt": bj_text(next_window.room_start_at) if next_window else "",
-        },
+        "hourBuckets": [hour.strftime("%Y-%m-%d %H:%M") for hour in hours],
+        "bucketCount": len(hours),
         "metrics": metrics,
         "sessionCost": session_cost,
+        "sessionCostSource": session_cost_source,
         "materials": materials,
         "materialCostSum": attributed,
         "attributedCost": attributed,
-        "coreAttributedCost": core_attributed,
-        "tailCost": tail_cost,
-        "unassignedCost": unassigned,
+        "typeBreakdown": {
+            "liveScreen": screen_total,
+            "videoMaterial": video_total,
+            "aigc": 0.0,
+            "aiVideo": 0.0,
+            "residual": residual,
+            "residualAssignedTo": "AIGC+AI成片",
+        },
         "overflowCost": overflow,
         "drilldownAvailable": drilldown,
         "drilldownReason": ""
         if drilldown
-        else (
-            f"场次时长 {duration} 分钟 < {DRILLDOWN_MIN_MINUTES} 分钟"
-            if duration < DRILLDOWN_MIN_MINUTES
-            else "本场指标未就绪（消耗为 0 或 B 未成功）"
-        ),
+        else f"场次时长 {duration} 分钟 < {DRILLDOWN_MIN_MINUTES} 分钟",
         "notes": _notes(
             session,
             fact,
             duration,
-            window,
+            hours,
+            session_cost_source,
             attributed,
-            core_attributed,
-            tail_cost,
             overflow,
+            residual,
             errors,
         ),
     }

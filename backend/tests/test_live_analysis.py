@@ -369,147 +369,189 @@ def _material_row(hour_text: str, material_id: str, name: str, cost: float) -> d
     }
 
 
-def test_material_attribution_cut_by_next_session(db, monkeypatch):
-    """下一场开播切割归因窗口：下播滑翔整桶归上一场，下一场不重复计入同一桶。"""
-    _advertiser(db, "1001", "账户一")
-    _session(db, "1001", "room-a", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0), cost=100, aweme_id="aw-1")
-    _session(db, "1001", "room-b", datetime(2026, 12, 18, 11, 40), datetime(2026, 12, 18, 12, 30), cost=100, aweme_id="aw-1")
-    db.add(
-        LiveMaterialPoolItem(
-            advertiser_id="1001", material_id="111", title="素材A", cover_url="https://cdn/a.jpg"
-        )
-    )
-    db.commit()
+def _screen_row(hour_text: str, cost: float) -> dict:
+    return {
+        "dimensions": {"range_stat_time_hour": hour_text},
+        "metrics": {"stat_cost_for_overall_roi2": cost},
+    }
+
+
+def _patch_rows(monkeypatch, video: list[dict], screen: list[dict] | None = None):
     monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(svc, "_fetch_material_rows", lambda *args, **kwargs: (list(video), ""))
     monkeypatch.setattr(
-        svc,
-        "_fetch_material_rows",
-        lambda _db, _adv, day, token: (
-            [
-                _material_row("10:00 ~ 11:00", "111", "素材A", 30),
-                _material_row("10:00 ~ 11:00", "222", "素材B", 10),
-                _material_row("11:00 ~ 12:00", "111", "素材A", 20),  # 下播后滑翔，整桶归 A
-                _material_row("12:00 ~ 13:00", "222", "素材B", 40),
-            ],
-            "",
-        ),
+        svc, "_fetch_screen_rows", lambda *args, **kwargs: (list(screen or []), "")
     )
 
-    room_a = svc.session_detail(db, "1001", "room-a")
-    assert room_a["attributionWindow"]["endBasis"] == "next_session"
-    assert room_a["attributionWindow"]["nextSessionRoomId"] == "room-b"
-    assert room_a["attributionWindow"]["endAt"] == "2026-12-18 11:40:00"
-    assert room_a["attributedCost"] == 60.0
-    assert room_a["coreAttributedCost"] == 40.0
-    assert room_a["tailCost"] == 20.0
-    assert room_a["materialCostSum"] == 60.0
-    assert room_a["unassignedCost"] == 60.0  # 100 - 核心窗口归因 40
-    assert room_a["overflowCost"] == 0.0
-    row_111 = next(item for item in room_a["materials"] if item["materialId"] == "111")
-    assert row_111["title"] == "素材A"
-    assert row_111["coverUrl"] == "https://cdn/a.jpg"
-    assert row_111["bucketCount"] == 2
-    assert row_111["costEstimate"] == 50.0
-    assert row_111["coreCost"] == 30.0
-    assert row_111["tailCost"] == 20.0
-    assert row_111["costShare"] == round(50 / 60, 4)
-    assert row_111["estimated"] is True
-    assert any("下一场" in note for note in room_a["notes"])
 
-    room_b = svc.session_detail(db, "1001", "room-b")
-    # 11:00 桶起点早于 B 开播，整桶归 A，B 只有 12:00 桶
-    assert room_b["attributedCost"] == 40.0
-    assert room_b["tailCost"] == 0.0
-
-
-def test_whole_bucket_not_proportional(db, monkeypatch):
-    """开播所在整点桶不按分钟比例拆分：桶起点不在窗口内就不计入本场。"""
+def test_hour_buckets_whole_sum_from_start_hour_to_end_hour(db, monkeypatch):
+    """用户例：07:09–12:46 → 7~12 六个整点桶，素材消耗直接按桶求和。"""
     _advertiser(db, "1001", "账户一")
-    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 30), datetime(2026, 12, 18, 11, 0), cost=70)
-    _session(db, "1001", "room-next", datetime(2026, 12, 18, 12, 0), datetime(2026, 12, 18, 13, 0), cost=100)
-    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc,
-        "_fetch_material_rows",
-        lambda _db, _adv, day, token: (
-            [
-                _material_row("10:00 ~ 11:00", "111", "素材A", 60),  # 起点 10:00 < 开播 10:30 → 不属于本场
-                _material_row("11:00 ~ 12:00", "111", "素材A", 20),  # 起点在归因窗口 [10:30, 12:00) → 整桶
-            ],
-            "",
-        ),
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 7, 9), datetime(2026, 12, 18, 12, 46), cost=400)
+    costs = [100.0, 60.0, 50.0, 45.0, 40.0, 32.77]
+    hours = [f"{hour:02d}:00 ~ {hour + 1:02d}:00" for hour in range(7, 13)]
+    _patch_rows(
+        monkeypatch,
+        [_material_row(text, "7709390233300959274", "爆款素材", cost) for text, cost in zip(hours, costs)],
     )
     payload = svc.session_detail(db, "1001", "room-1")
-    assert payload["attributedCost"] == 20.0  # 不是 60 × 0.5
-    assert payload["coreAttributedCost"] == 0.0
-    assert payload["tailCost"] == 20.0
-    assert payload["unassignedCost"] == 70.0
-    assert payload["materials"][0]["bucketCount"] == 1
+    assert payload["hourBuckets"] == [f"2026-12-18 {hour:02d}:00" for hour in range(7, 13)]
+    assert payload["bucketCount"] == 6
+    assert payload["sessionCost"] == 400.0
+    assert payload["sessionCostSource"] == "platform"
+    assert payload["attributedCost"] == 327.77
+    assert payload["materialCostSum"] == 327.77
+    material = payload["materials"][0]
+    assert material["materialId"] == "7709390233300959274"
+    assert material["type"] == "video"
+    assert material["costEstimate"] == 327.77
+    assert material["bucketCount"] == 6
+    assert len(material["hourKeys"]) == 6
+    assert payload["materials"][0]["costShare"] == 1.0
+    assert payload["typeBreakdown"]["videoMaterial"] == 327.77
+    assert payload["typeBreakdown"]["residual"] == 72.23
+    assert payload["overflowCost"] == 0.0
+    assert payload["drilldownAvailable"] is True
 
 
-def test_aweme_preferred_when_finding_next_session(db, monkeypatch):
-    """同一账户不同抖音号并行：优先用同 aweme 的下一场切割，而不是更早的别号场次。"""
+def test_cross_midnight_includes_next_day_zero_bucket(db, monkeypatch):
+    """19:59–00:49 → 19~23 加次日 0 点，必须取到次日 0 点桶的数据。"""
     _advertiser(db, "1001", "账户一")
-    _session(db, "1001", "room-a", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0), cost=100, aweme_id="aw-1")
-    _session(db, "1001", "room-b", datetime(2026, 12, 18, 11, 10), datetime(2026, 12, 18, 12, 0), cost=100, aweme_id="aw-2")
-    _session(db, "1001", "room-c", datetime(2026, 12, 18, 11, 50), datetime(2026, 12, 18, 12, 30), cost=100, aweme_id="aw-1")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 19, 59), datetime(2026, 12, 19, 0, 49), cost=300)
     monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc,
-        "_fetch_material_rows",
-        lambda _db, _adv, day, token: ([_material_row("11:00 ~ 12:00", "111", "素材A", 10)], ""),
-    )
-    payload = svc.session_detail(db, "1001", "room-a")
-    assert payload["attributionWindow"]["match"] == "same_aweme"
-    assert payload["attributionWindow"]["nextSessionRoomId"] == "room-c"
-    assert payload["attributionWindow"]["endAt"] == "2026-12-18 11:50:00"
-    assert payload["tailCost"] == 10.0
+    monkeypatch.setattr(svc, "_fetch_screen_rows", lambda *args, **kwargs: ([], ""))
+
+    def fake_video(_db, _adv, day, _token):
+        if day == date(2026, 12, 18):
+            rows = [
+                _material_row(f"{hour:02d}:00 ~ {hour + 1:02d}:00", "111", "素材A", 10)
+                for hour in range(19, 24)
+            ]
+        else:
+            rows = [_material_row("00:00 ~ 01:00", "111", "素材A", 20)]
+        return rows, ""
+
+    monkeypatch.setattr(svc, "_fetch_material_rows", fake_video)
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert payload["hourBuckets"] == [
+        "2026-12-18 19:00",
+        "2026-12-18 20:00",
+        "2026-12-18 21:00",
+        "2026-12-18 22:00",
+        "2026-12-18 23:00",
+        "2026-12-19 00:00",
+    ]
+    assert payload["bucketCount"] == 6
+    assert payload["attributedCost"] == 70.0
+    material = payload["materials"][0]
+    assert "2026-12-19 00:00" in material["hourKeys"]
+    assert material["bucketCount"] == 6
 
 
-def test_last_session_tail_cap_configurable(db, monkeypatch):
-    """当天最后一场按「下播 +N 分钟」封顶，N 可配置。"""
+def test_three_sessions_sum_equals_material_day_total(db, monkeypatch):
+    """用户验证例：同一素材单日 327.77，按三场（7-12 / 13-18 / 19-次日0）小时桶求和相等。"""
     _advertiser(db, "1001", "账户一")
-    _session(db, "1001", "room-last", datetime(2026, 12, 18, 21, 0), datetime(2026, 12, 18, 22, 0), cost=100)
-    monkeypatch.setattr(svc.settings, "live_analysis_tail_minutes", 5)
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 7, 9), datetime(2026, 12, 18, 12, 46), cost=200)
+    _session(db, "1001", "room-2", datetime(2026, 12, 18, 13, 50), datetime(2026, 12, 18, 18, 43), cost=200)
+    _session(db, "1001", "room-3", datetime(2026, 12, 18, 19, 59), datetime(2026, 12, 19, 0, 49), cost=200)
+    hourly = [18.21] * 17 + [18.20]
+    day1_hours = list(range(7, 24))
     monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc,
-        "_fetch_material_rows",
-        lambda _db, _adv, day, token: (
-            [
-                _material_row("21:00 ~ 22:00", "111", "素材A", 5),
-                _material_row("22:00 ~ 23:00", "111", "素材A", 10),  # 下播后滑翔，落在封顶窗口内
-                _material_row("23:00 ~ 24:00", "111", "素材A", 50),
-            ],
-            "",
-        ),
+    monkeypatch.setattr(svc, "_fetch_screen_rows", lambda *args, **kwargs: ([], ""))
+
+    def fake_video(_db, _adv, day, _token):
+        if day == date(2026, 12, 18):
+            return [
+                _material_row(f"{hour:02d}:00 ~ {hour + 1:02d}:00", "7709390233300959274", "爆款素材", cost)
+                for hour, cost in zip(day1_hours, hourly[:17])
+            ], ""
+        return [_material_row("00:00 ~ 01:00", "7709390233300959274", "爆款素材", hourly[17])], ""
+
+    monkeypatch.setattr(svc, "_fetch_material_rows", fake_video)
+    costs = [
+        svc.session_detail(db, "1001", room)["attributedCost"]
+        for room in ("room-1", "room-2", "room-3")
+    ]
+    assert costs == [109.26, 109.26, 109.25]  # 6 桶 × 18.21 / 6 桶 × 18.21 / 5×18.21+18.20
+    assert round(sum(costs), 2) == 327.77
+    third = svc.session_detail(db, "1001", "room-3")
+    assert "2026-12-19 00:00" in third["hourBuckets"]
+    assert third["bucketCount"] == 6
+
+
+
+    """AIGC/AI成片无接口数据：差额放 residual，归「AIGC+AI成片」，不影响视频素材。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0), cost=1000)
+    _patch_rows(
+        monkeypatch,
+        [_material_row("10:00 ~ 11:00", "111", "素材A", 700)],
+        [_screen_row("10:00 ~ 11:00", 100)],
     )
-    payload = svc.session_detail(db, "1001", "room-last")
-    assert payload["attributionWindow"]["endBasis"] == "tail_cap"
-    assert payload["attributionWindow"]["tailMinutes"] == 5
-    assert payload["attributionWindow"]["endAt"] == "2026-12-18 22:05:00"
-    assert payload["attributedCost"] == 15.0  # 23:00 桶在封顶之后，不归本场
-    assert payload["coreAttributedCost"] == 5.0
-    assert payload["tailCost"] == 10.0
-    assert payload["unassignedCost"] == 95.0
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert payload["sessionCost"] == 1000.0
+    assert payload["attributedCost"] == 800.0
+    assert payload["typeBreakdown"] == {
+        "liveScreen": 100.0,
+        "videoMaterial": 700.0,
+        "aigc": 0.0,
+        "aiVideo": 0.0,
+        "residual": 200.0,
+        "residualAssignedTo": "AIGC+AI成片",
+    }
+    assert {row["type"] for row in payload["materials"]} == {"video", "live_screen"}
+    screen = next(row for row in payload["materials"] if row["type"] == "live_screen")
+    assert screen["materialId"] == "LIVE_SCREEN"
+    assert screen["costEstimate"] == 100.0
+    assert payload["overflowCost"] == 0.0
+    assert any("AIGC" in note for note in payload["notes"])
 
 
 def test_material_overflow_not_scaled(db, monkeypatch):
-    """素材归因合计高于平台场次消耗：不缩放，保留 overflowCost 并说明来源。"""
+    """素材合计高于场次总消耗：保留 overflowCost，不缩放、不摊回。"""
     _advertiser(db, "1001", "账户一")
-    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0), cost=100)
-    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc,
-        "_fetch_material_rows",
-        lambda _db, _adv, day, token: ([_material_row("10:00 ~ 11:00", "111", "素材A", 150)], ""),
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0), cost=1000)
+    _patch_rows(monkeypatch, [_material_row("10:00 ~ 11:00", "111", "素材A", 1200)])
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert payload["attributedCost"] == 1200.0
+    assert payload["materials"][0]["costEstimate"] == 1200.0
+    assert payload["overflowCost"] == 200.0
+    assert payload["typeBreakdown"]["residual"] == 0.0
+    assert any("overflowCost" in note for note in payload["notes"])
+
+
+def test_overlapping_sessions_split_hour_by_minutes(db, monkeypatch):
+    """同一小时被两场覆盖：按分钟占比拆分，合计不超过该桶，不重复计入。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-a", datetime(2026, 12, 18, 10, 30), datetime(2026, 12, 18, 11, 0), cost=100)
+    _session(db, "1001", "room-b", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 10, 50), cost=100)
+    _patch_rows(monkeypatch, [_material_row("10:00 ~ 11:00", "111", "素材A", 80)])
+    room_a = svc.session_detail(db, "1001", "room-a")
+    room_b = svc.session_detail(db, "1001", "room-b")
+    assert room_a["hourBuckets"] == ["2026-12-18 10:00"]
+    assert room_b["hourBuckets"] == ["2026-12-18 10:00"]
+    # A 在 10 点桶内 30 分钟，B 50 分钟 → 80 × 30/80 = 30，80 × 50/80 = 50
+    assert room_a["attributedCost"] == 30.0
+    assert room_b["attributedCost"] == 50.0
+    assert room_a["attributedCost"] + room_b["attributedCost"] == 80.0
+    assert any("分钟占比" in note for note in room_a["notes"])
+
+
+def test_session_cost_falls_back_to_bucket_sum(db, monkeypatch):
+    """平台场次消耗缺失时，场次总消耗用各小时桶合计兜底。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    _patch_rows(
+        monkeypatch,
+        [_material_row("10:00 ~ 11:00", "111", "素材A", 60)],
+        [_screen_row("10:00 ~ 11:00", 40)],
     )
     payload = svc.session_detail(db, "1001", "room-1")
-    assert payload["attributedCost"] == 150.0
-    assert payload["materials"][0]["costEstimate"] == 150.0  # 不缩放
-    assert payload["overflowCost"] == 50.0
-    assert payload["unassignedCost"] == 0.0
-    assert any("overflowCost" in note for note in payload["notes"])
+    assert payload["metrics"]["available"] is False
+    assert payload["sessionCost"] == 100.0
+    assert payload["sessionCostSource"] == "hour_bucket_sum"
+    assert payload["attributedCost"] == 100.0
+    assert payload["typeBreakdown"]["residual"] == 0.0
 
 
 def test_short_session_not_drillable(db, monkeypatch):
@@ -526,7 +568,7 @@ def test_short_session_not_drillable(db, monkeypatch):
     assert payload["drilldownAvailable"] is False
     assert payload["materials"] == []
     assert payload["materialCostSum"] == 0
-    assert payload["unassignedCost"] == 100.0
+    assert payload["hourBuckets"] == ["2026-12-18 10:00"]
 
 
 # ---------------------------------------------------------------------------
