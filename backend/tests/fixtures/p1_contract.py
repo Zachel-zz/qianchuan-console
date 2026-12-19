@@ -386,6 +386,8 @@ DATA_TESTID = {
     "banner_gap": "qc-banner-gap",
     "banner_contract_topic": "qc-banner-contract-topic",
     "banner_status_error": "qc-banner-status-error",
+    # 服务健康（/api/v1/health）
+    "banner_health": "qc-banner-health",
     # ---- 缺数组件 ----
     "unavailable": "qc-unavailable",
     "unavailable_text": "qc-unavailable-text",
@@ -407,7 +409,13 @@ DATA_TESTID_ATTRIBUTES = {
     "banner_readiness": {
         DATA_STATE_ATTRIBUTE: ("loading", "ready", "partial", "not-ready", "error"),
         "data-label": None,
-        "data-source": ("m0-status", "binding-report-fallback", "error"),
+        "data-source": ("m0-status", "error"),
+    },
+    # 服务健康节点（前端 2026-12-19 源码核对：data-source 为字面量 health，
+    # data-state 取 ok / loading / error）
+    "banner_health": {
+        "data-source": ("health",),
+        DATA_STATE_ATTRIBUTE: ("loading", "ok", "error"),
     },
     "banner_binding": {
         DATA_STATE_ATTRIBUTE: ("available", "unavailable"),
@@ -458,10 +466,10 @@ PRODUCT_PLAN_ERROR_STATE_VALUES = ("partial", "error")
 # 四态开关的 data-* 由 v-for 渲染在顶栏模板上，属性断言需同时看渲染文件
 SWITCH_RENDER_FILE = "layouts/DefaultLayout.vue"
 
-# 口径就绪横幅的降级链：m0-status → binding-report-fallback → 显示「口径状态不可用」。
-# 后端没有 /system/readiness；就绪判定只看 /m0/status 的 readiness，空库也必须完整结构。
-# 不允许把「取不到」显示成 ready。
-BANNER_READINESS_SOURCE_ORDER = ("m0-status", "binding-report-fallback", "error")
+# 口径就绪横幅的降级链（2026-12-19 裁决：两级）。
+# 后端空库 500 已在 a5de4b8/7c985f8 修复，`binding-report` 中间级作废：
+# 前端 data-source 正式取值域只有 m0-status | error，不允许再出现第三级。
+BANNER_READINESS_SOURCE_ORDER = ("m0-status", "error")
 BANNER_READINESS_UNAVAILABLE_STATE = "error"
 
 
@@ -517,7 +525,7 @@ CASE_IDS = {
         "P1-1-03 无接口权限返回可读原因而非空白页",
         "P1-1-04 行级数据范围越权被拒且原因可读",
         "P1-1-05 前端 data-testid 契约落地（口径横幅全套 11 个）",
-        "P1-1-06 口径就绪横幅降级链 m0-status → binding-report-fallback → 不可用",
+        "P1-1-06 口径就绪横幅降级链两级：m0-status → error（binding-report 中间级已作废）",
     ],
     "P1-2": [
         "P1-2-01 无快照：asOf 为空、状态 empty、不给 staleSeconds",

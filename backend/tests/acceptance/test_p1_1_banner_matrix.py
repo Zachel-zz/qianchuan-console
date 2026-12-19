@@ -3,6 +3,7 @@
 验收要求：四页都要有横幅；非就绪状态必须同时给出「降级文案 + 可读原因」；
 无权限时不能把页面显示成「暂无数据」（那是零消耗口径）。
 """
+import re
 from pathlib import Path
 
 from tests.acceptance.conftest import ADV_NORMAL, assert_testid_contract, p1_contract
@@ -157,7 +158,7 @@ def test_p1_1_04_row_level_scope_rejected_with_reason(p1_client, p1_headers):
 
 
 def test_p1_1_05_frontend_banner_testid_contract(frontend_sources):
-    """P1-1-05 前端契约：口径横幅 11 个 data-testid 全部落地且带约定属性。"""
+    """P1-1-05 前端契约：口径横幅 12 个 data-testid 全部落地且带约定属性。"""
     keys = (
         "caliber_banner",
         "banner_readiness",
@@ -170,6 +171,7 @@ def test_p1_1_05_frontend_banner_testid_contract(frontend_sources):
         "banner_gap",
         "banner_contract_topic",
         "banner_status_error",
+        "banner_health",
     )
     for key in keys:
         assert_testid_contract(frontend_sources, key, "P1-1-05")
@@ -179,27 +181,41 @@ def test_p1_1_05_frontend_banner_testid_contract(frontend_sources):
     assert "loading" in readiness[p1_contract.DATA_STATE_ATTRIBUTE]
     assert set(readiness["data-source"]) == set(
         p1_contract.BANNER_READINESS_SOURCE_ORDER
-    ), "P1-1-05：data-source 取值域必须与降级链一致（m0-status / binding-report-fallback / error）"
+    ), "P1-1-05：data-source 取值域必须与降级链一致（m0-status / error）"
+
+    # 服务健康节点的 data-source 是字面量 health，取值域 ok/loading/error
+    health = p1_contract.DATA_TESTID_ATTRIBUTES["banner_health"]
+    assert health["data-source"] == ("health",), (
+        "P1-1-05：qc-banner-health 的 data-source 必须是字面量 health"
+    )
+    assert set(health[p1_contract.DATA_STATE_ATTRIBUTE]) == {"loading", "ok", "error"}, (
+        "P1-1-05：qc-banner-health 的 data-state 只允许 loading/ok/error"
+    )
 
 
 def test_p1_1_06_readiness_banner_degradation_chain(frontend_sources):
-    """P1-1-06 降级链：m0-status → binding-report-fallback → 不可用，顺序不能反。"""
+    """P1-1-06 降级链两级：m0-status → error；binding-report 中间级已正式作废。"""
     text = assert_testid_contract(frontend_sources, "banner_readiness", "P1-1-06")
 
-    positions = {}
-    for source in p1_contract.BANNER_READINESS_SOURCE_ORDER:
-        assert source in text, (
-            f"P1-1-06：就绪横幅没有实现降级来源 {source}，/m0/status 空库 500 时无法回退"
-        )
-        positions[source] = text.index(source)
+    chain = p1_contract.BANNER_READINESS_SOURCE_ORDER
+    assert chain == ("m0-status", "error"), (
+        f"P1-1-06：降级链应为 m0-status → error 两级（binding-report 中间级已作废），实际 {chain}"
+    )
 
-    assert (
-        positions["m0-status"]
-        < positions["binding-report-fallback"]
-        < positions["error"]
-    ), (
-        "P1-1-06：降级顺序必须是 m0-status → binding-report-fallback → error（不可用），"
-        f"实际顺序={sorted(positions, key=positions.get)}"
+    # data-source 的实际赋值序列就是降级链：先 m0-status，失败才 error
+    assignments = re.findall(r"statusSource\.value\s*=\s*'([a-z0-9_-]+)'", text)
+    assert assignments == ["m0-status", "error"], (
+        "P1-1-06：statusSource 赋值序列必须是 ['m0-status', 'error']"
+        f"（先取 m0/status，失败才降级不可用），实际 {assignments}"
+    )
+    assert re.search(r"statusSource\s*=\s*ref\('m0-status'\)", text), (
+        "P1-1-06：statusSource 初始值必须是 m0-status，否则首帧就显示「不可用」"
+    )
+
+    # 已作废的中间级不应残留在源码里，避免前端再出现第三档取值
+    assert "binding-report-fallback" not in text, (
+        "P1-1-06：源码里仍残留已作废的 binding-report-fallback 取值，"
+        "会让 data-source 出现契约外的第三档"
     )
     # 最后一级是「不可用」，不能把取不到显示成 ready
     assert p1_contract.BANNER_READINESS_UNAVAILABLE_STATE == "error", (

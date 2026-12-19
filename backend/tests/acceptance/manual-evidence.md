@@ -14,9 +14,9 @@
 
 ```bash
 cd backend && pytest tests -q
-# 169 passed, 1 failed, 7 skipped, 1 xfailed（共 178 条）
-# 其中验收用例 62 条：53 passed, 1 failed, 7 skipped, 1 xfailed
-# 唯一失败：test_p1_1_banner_matrix.py::test_p1_1_06_readiness_banner_degradation_chain
+# 170 passed, 7 skipped, 1 xfailed（共 178 条）
+# 其中验收用例 62 条：54 passed, 7 skipped, 1 xfailed
+# 无失败：P1-1-06 已按方案②裁决转绿
 ```
 
 说明：`backend/requirements.txt` 锁定的 uvicorn/fastapi 版本在本沙箱镜像中不可得，
@@ -24,7 +24,12 @@ cd backend && pytest tests -q
 **运行机发布前请用 `pip install -r requirements.txt -r requirements-dev.txt` 重跑一遍**。
 
 本轮变更：
-- 前端 7 条由 skip 转为真实断言：**6 通过，1 失败**（`P1-1-06`，见下方缺陷）。
+- **口径变更 C1（原 BUG-03，按方案②裁决，不记缺陷）**：空库 500 已在 `a5de4b8`/`7c985f8` 修复，
+  `binding-report` 中间级作废；`CaliberStatusBanner` 的 `data-source` 正式取值域为
+  `m0-status | error`。契约与 `P1-1-06` 断言同步改为两级，并新增「源码不得残留
+  `binding-report-fallback`」的反向断言。
+- 前端 7 条全部转绿（含 `P1-1-06`）。
+- `qc-banner-health` 经源码核对确实存在，已登记进契约并由 `P1-1-05` 断言。
 - 新增 testid `qc-product-plan-error` 与用例 `P1-6-08`（商品面板计划列表 partial/error 阻断渲染）。
 - 调整 `assert_testid_contract`：四态开关的 `data-*` 由 `v-for` 渲染在 `DefaultLayout.vue`，
   属性断言改为「testid 字面量文件 + 渲染模板」一起检查（不是放宽，而是按真实渲染方式校验）。
@@ -44,16 +49,16 @@ cd backend && pytest tests -q
 
 已知缺陷：
 
-- **P1-1-BUG-03（本轮新增，前端）** `CaliberStatusBanner.vue` 的 `data-source` 只实现了
-  `m0-status` / `error` 两级，缺契约里确认过的中间级 `binding-report-fallback`
-  （源码注释写明「readiness 只认 /m0/status；不再从 binding-report 反推」）。
-  断言位置 `test_p1_1_banner_matrix.py:185-196`。
-  需要口径裁决：①前端补 fallback；或 ②确认后端 `/m0/status` 空库已 500 修复、中间级作废，
-  由前端/产品正式把 `data-source` 取值域改为两级后，再改 `p1_contract.py`。
-  在裁决前不放宽断言。
 - **P1-5-BUG-01（已修复）** `meta/system` 已补 `autoBoostRealExecute` 与 `autoBoostNotice`。
 - **P1-1-BUG-02（已修复，`7c985f8`）** 空库 `readiness` 补齐 `thresholds`，
   `test_p1_1_02` 转绿。
+
+口径变更（不记缺陷）：
+
+- **C1（原 P1-1-BUG-03）就绪横幅降级链由三级改为两级**：后端空库 500 已在
+  `a5de4b8`/`7c985f8` 修复，`binding-report` 中间级作废；`data-source` 正式取值域
+  `m0-status | error`。契约 `BANNER_READINESS_SOURCE_ORDER` 与 `P1-1-06` 已同步，
+  并新增「源码不得残留 `binding-report-fallback`」反向断言。
 
 ## 2. 手工证据（需在运行机 / 真实环境执行）
 
@@ -64,7 +69,7 @@ cd backend && pytest tests -q
 | 步骤 | 预期 | 记录点 | 状态 |
 |---|---|---|---|
 | 1. 断开千川授权（或把账户置 pending）后打开账户汇总页 | 顶部横幅显示「无数据权限」+ 降级文案 + 原因（含 40002） | 截图 + `qc-caliber-banner[data-state]` | 未执行 |
-| 2. 清空当天快照后打开直播大屏 | `qc-banner-readiness` 为 `not-ready`/`error`，`data-source` 落在 m0-status → binding-report-fallback → error 三档内 | 截图 | 未执行 |
+| 2. 清空当天快照后打开直播大屏 | `qc-banner-readiness` 为 `not-ready`/`error`，`data-source` 只能是 `m0-status` 或 `error` | 截图 | 未执行 |
 | 3. 用无 `dashboard:view` 的账号登录并直接访问概览 | 横幅「无数据权限」，不是「暂无数据」 | 截图 + 接口 403 detail | 未执行 |
 | 4. 构造契约失败返回（临时改字段名） | `qc-caliber-banner` 为 `danger`，`qc-banner-contract` 为 `partial/unavailable`，不展示 0 值 | 截图 | 未执行 |
 
@@ -163,8 +168,8 @@ pytest tests/acceptance/real_env -q -s
    当前用例只校验 24h 分支，不对 72h 做断言（避免把待定口径写成契约）。
 8. **R8 关闭权限模型未定**：`_can_close` 现为「创建人本人或管理员」，代码内有 TODO；
    用例只验证「无 batch:execute 的角色 403」，不假定「责任人本人可关闭」等未定规则。
-9. **R9 就绪横幅降级链口径待裁决（P1-1-BUG-03）**：契约三档 vs 前端两档。裁决后只改
-   `p1_contract.py` 的 `BANNER_READINESS_SOURCE_ORDER` / `DATA_TESTID_ATTRIBUTES`，或用例随前端补齐。
+9. **R9 就绪横幅降级链（已关闭）**：方案②已裁决为两级 `m0-status | error`，
+   契约与断言已同步，见口径变更 C1。
 
 ## 4. 就绪判定与 system/contract 已确认口径（后端 2026-12-19）
 
@@ -216,12 +221,11 @@ pytest tests/acceptance/real_env -q -s
 | 四态 | `qc-state-auto-boost-real-execute` | `data-state=enabled\|disabled\|unknown`、`data-field=AUTO_BOOST_REAL_EXECUTE` | P1-5-06 |
 | 行内 | `qc-caliber-pending` | `data-scope=material\|product`、`data-state=pending` | P1-2-08 |
 | 商品面板 | `qc-product-plan-error` | `data-state=partial\|error`，块内透出 message；计划列表与 `total` 清空；`data.plans` 仅诊断不渲染 | P1-6-08 |
-| 额外 | `qc-banner-health` | `data-source=health`、`data-state`（前端自加的 `/health` 展示，非 P1 契约项） | 未纳入断言 |
+| 额外 | `qc-banner-health` | `data-source=health`（字面量）、`data-state=ok\|loading\|error`（源码核对：`healthState` 三态） | P1-1-05 |
 
-降级链（`/m0/status` 取不到的场景）：契约要求 `m0-status` → `binding-report-fallback` → `error`；
-实际前端只实现 `m0-status` / `error` 两级（缺陷 P1-1-BUG-03，待口径裁决）。
-readiness 字段级口径已按 `/m0/status` 确认，P1-1-02 已对后端字段做真实断言；
-前端 7 条已随 `feat/p1-frontend` 合入转为真实断言（6 通过 / 1 失败）。
+降级链（`/m0/status` 取不到的场景，方案②裁决为两级）：`m0-status` → `error`（口径状态不可用），
+`binding-report` 中间级已作废。readiness 字段级口径已按 `/m0/status` 确认，P1-1-02 已对后端字段
+做真实断言；前端 7 条已随 `feat/p1-frontend` 合入转为真实断言并全部通过。
 
 ## 6. PR 描述用验收用例 ID
 
