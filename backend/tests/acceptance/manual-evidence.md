@@ -11,7 +11,7 @@
 
 ```bash
 cd backend && pytest tests -q
-# 58 passed, 1 failed, 14 skipped, 1 xfailed
+# 59 passed, 1 failed, 14 skipped, 1 xfailed
 # 失败：tests/acceptance/test_p1_5_four_state.py::test_p1_5_02_meta_system_exposes_auto_boost_real_execute
 #   断言：meta/system 缺少 autoBoostRealExecute（缺陷 P1-5-BUG-01，需后端补字段）
 ```
@@ -29,7 +29,7 @@ cd backend && pytest tests -q
 | P1-6-03 | `/api/v1/system/readiness` 未实现 |
 | P1-8-03 | `/api/v1/batch/boost/reject` 未实现 |
 | P1-8-05 | `/api/v1/batch/boost/effect-label` 未实现 |
-| P1-REAL-03（本地） | `/api/v1/system/contract` 未实现 |
+| P1-REAL-03（本地） | `/api/v1/system/contract` 未实现（口径已确认，等端点合入） |
 | P1-REAL-01/02/03（真实环境） | 无千川凭证与运行机网络（7 条） |
 
 已知缺陷（自动化已暴露，1 条）：
@@ -118,13 +118,31 @@ pytest tests/acceptance/real_env -q -s
 1. **R1 翻页截断无上报**：素材报表达到 `MAX_SESSION_PAGES` 后直接丢弃后续页，
    响应里没有 `truncated` 标记（`test_p1_6_05` 以 xfail 记录）。建议后端在 rank/board 返回
    `truncated: true` + 少取页数，前端横幅降级。
-2. **R2 契约未书面确认**：`p1_contract.py` 的四条 `CONTRACT_PENDING` 需前端、后端、数据口径
-   逐条确认后才算锁定；确认后只改该文件即可。
+2. **R2 契约未全部书面确认**：`system/contract` 口径已由后端确认（见第 4 节）；
+   仍待确认：`system/readiness` 端点命名与返回字段、五要素取值、24h 效果标签实体。
+   确认后只改 `p1_contract.py` 即可。
 3. **R3 五要素/24h 标签无实体**：当前只做契约守卫与接口探针，无法验证真实回填逻辑。
 4. **R4 A30/B25 语义待确认**：派工单未给出这两个标识到账户 ID 的映射，脚本用环境变量注入，
    联调时需数据口径确认哪两个账户属于本轮拦截范围。
 
-## 4. PR 描述用验收用例 ID
+## 4. system/contract 已确认口径（后端 2026-12-19）
+
+- 路径：`GET /api/v1/system/contract`
+- 四个 topic：`OVERALL_ROI_LIVE_AWEME`、`OVERALL_ROI_PRODUCT_PROJECT`、
+  `OVERALL_ROI_LIVE_MATERIAL_VIDEO`、`OVERALL_ROI_PRODUCT_MATERIAL`
+- 顶层响应：`status(ok|error)`、`reason`、`dataPeriod`、`advertiserId`、`cached`、`fetchedAt`
+- `topics` 为**对象**（主题名为键），每个 topic：
+  `{status, reason, code, metrics[], dimensions[], max_day, max_day_by_hour, raw}`
+- 在投任务数三态 `activeTaskCountState ∈ {ok, degraded, unavailable}`：
+  `degraded → ACTIVE_TASK_COUNT_PARTIAL`（partial/翻页不完整）、
+  `unavailable → ACTIVE_TASK_COUNT_UNKNOWN`（完全取不到）、达到 40 个 → `ACTIVE_TASK_LIMIT`。
+  取不到任务数不得当成 0 个任务放行。
+
+对应断言：`test_p1_9_04_system_contract_endpoint`（端点合入后自动生效）、
+`test_p1_9_06_active_task_blocking_semantics_fixed`（已生效）、
+`real_env/test_real_contract_topics.py`（联调时执行）。
+
+## 5. PR 描述用验收用例 ID
 
 P1-1-01 ~ P1-1-05；P1-2-01 ~ P1-2-06；P1-5-01 ~ P1-5-05；P1-6-01 ~ P1-6-05；
 P1-8-01 ~ P1-8-05；P1-REAL-01 ~ P1-REAL-03（完整描述见 `p1_contract.py:CASE_IDS`）。

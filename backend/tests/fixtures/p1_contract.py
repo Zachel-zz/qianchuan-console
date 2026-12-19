@@ -30,8 +30,6 @@ CONTRACT_PENDING = (
     "四态里的「未知」缺少数据来源。",
     "P1-8：五要素与「24h 效果标签」当前代码库没有对应实体/接口，"
     "五要素取值口径需数据口径工程师确认后再落库。",
-    "system/contract：四 topic 具体取哪四个主题由后端确认（本文件按 P1 派工单取"
-    "直播视频素材 / 直播间画面 / 直播账户计划 / 商品全域计划）。",
 )
 
 # --------------------------------------------------------------------------- #
@@ -123,7 +121,9 @@ EXISTING_BOOST_REASON_CODES = {
     "PLAN_NOT_DELIVERING": "计划当前不在投放中，不能创建调控任务",
     "LIVE_ROOM_OFF": "直播间未开播，不能创建放量追投",
     "BUDGET_EXCEEDS_PLAN": "调控预算需低于计划日预算",
-    "ACTIVE_TASK_LIMIT": "该计划在投调控任务已达上限",
+    "ACTIVE_TASK_LIMIT": "该计划在投调控任务已达上限（≥40 个）",
+    "ACTIVE_TASK_COUNT_PARTIAL": "在投任务数只取到部分（partial/翻页不完整），按「已满/未知」谨慎处理",
+    "ACTIVE_TASK_COUNT_UNKNOWN": "在投任务数完全取不到，不能当成 0 个任务放行",
     "BALANCE_INSUFFICIENT": "账户可用余额低于本次调控预算",
     "ROOM_MATERIAL_MISSING": "未取到直播间画面素材 ID",
 }
@@ -205,8 +205,8 @@ CONTRACT_TOPICS = {
         },
         "zero_cost_risk": "主题/消耗字段不匹配时接口成功但消耗为 0，必须回 ZERO_COST 而非当成无投放",
     },
-    "OVERALL_ROI_LIVE_MATERIAL_LIVE": {
-        "label": "直播间画面",
+    "OVERALL_ROI_PRODUCT_MATERIAL": {
+        "label": "商品素材",
         "dimensions": [
             "range_stat_time_hour",
             "material_id",
@@ -216,14 +216,12 @@ CONTRACT_TOPICS = {
             "total_prepay_and_pay_settle_overall_roi2_1h": "1h 净成交综合ROI（倍）",
             "total_order_settle_amount_for_roi2_1h": "1h 净成交金额（元）",
             "total_order_settle_count_for_roi2_1h": "1h 净成交单数",
-            "total_pay_order_count_for_roi2_fork": "整体成交单数（画面主题必须走 fork 字段）",
-            "total_pay_order_gmv_include_coupon_for_roi2_fork": "整体成交金额（含券，元，fork 字段）",
+            "total_pay_order_count_for_roi2": "整体成交单数",
+            "total_pay_order_gmv_include_coupon_for_roi2": "整体成交金额（含券，元）",
             "total_refund_order_gmv_for_roi2_1h_all": "1h 退款金额（元）",
             "total_refund_order_count_for_roi2_1h": "1h 退款单数",
-            "live_show_count_exclude_video_for_roi2": "整体展示次数（排除视频）",
-            "live_watch_count_exclude_video_for_roi2": "整体点击次数（排除视频）",
         },
-        "zero_cost_risk": "同名非 fork 字段单位为分（放大 100 倍），取错字段会导致金额错 100 倍",
+        "zero_cost_risk": "商品素材与直播素材同名字段口径不同，混用会让素材消耗串板块",
     },
     "OVERALL_ROI_LIVE_AWEME": {
         "label": "直播账户/计划",
@@ -268,6 +266,49 @@ ROI_FIELD_SEPARATION = {
     "pay_roi": "total_pay_order_gmv_include_coupon_for_roi2 / stat_cost_for_overall_roi2",
     "refund_rate": "total_refund_order_gmv_for_roi2_1h_all / total_pay_order_gmv_include_coupon_for_roi2",
 }
+
+# --------------------------------------------------------------------------- #
+# 4.1 system/contract 响应结构（后端 2026-12-19 确认）
+# --------------------------------------------------------------------------- #
+# GET /api/v1/system/contract
+CONTRACT_ENDPOINT = "/api/v1/system/contract"
+# 顶层字段：status(ok|error) / reason / dataPeriod / advertiserId / cached / fetchedAt
+CONTRACT_RESPONSE_KEYS = (
+    "status",
+    "reason",
+    "dataPeriod",
+    "advertiserId",
+    "cached",
+    "fetchedAt",
+)
+CONTRACT_STATUS_VALUES = ("ok", "error")
+# topics 是「主题 -> 明细」的对象，不是数组
+CONTRACT_TOPICS_VALUE_TYPE = "mapping"
+# 每个 topic 明细字段（raw 为平台原始返回，便于对账）
+CONTRACT_TOPIC_KEYS = (
+    "status",
+    "reason",
+    "code",
+    "metrics",
+    "dimensions",
+    "max_day",
+    "max_day_by_hour",
+    "raw",
+)
+
+# 调控任务数探测三态（前端口径）：取不全不能当成「0 个任务」
+ACTIVE_TASK_COUNT_STATES = ("ok", "degraded", "unavailable")
+ACTIVE_TASK_COUNT_STATE_KEY = "activeTaskCountState"
+# 阻断阈值：在投调控任务 ≥40 个即阻断（平台单计划上限）
+ACTIVE_TASK_LIMIT = 40
+# 三态对应的原因码
+ACTIVE_TASK_COUNT_REASON_CODES = {
+    "ok": "",
+    "degraded": "ACTIVE_TASK_COUNT_PARTIAL",
+    "unavailable": "ACTIVE_TASK_COUNT_UNKNOWN",
+}
+ACTIVE_TASK_LIMIT_REASON_CODE = "ACTIVE_TASK_LIMIT"
+
 
 # --------------------------------------------------------------------------- #
 # 5. 五要素 / 驳回 / 24h 效果标签（P1-8）

@@ -69,26 +69,84 @@ def test_p1_9_03_181_days_ago_rejected_180_accepted():
 
 
 def test_p1_9_04_system_contract_endpoint(require_api_path, p1_client, p1_headers):
-    """P1-REAL-03 system/contract：一次返回四 topic 字段清单与 180 天上限。"""
-    require_api_path("/api/v1/system/contract", "P1-REAL-03")
+    """P1-REAL-03 system/contract：返回四 topic 明细、响应元信息与阻断三态。"""
+    require_api_path(p1_contract.CONTRACT_ENDPOINT, "P1-REAL-03")
 
-    response = p1_client.get("/api/v1/system/contract", headers=p1_headers("admin"))
+    response = p1_client.get(p1_contract.CONTRACT_ENDPOINT, headers=p1_headers("admin"))
     assert response.status_code == 200, f"P1-REAL-03：契约接口失败：{response.text}"
 
     payload = response.json()
-    assert payload.get("historyMaxDays") == 180, (
-        f"P1-REAL-03：契约接口必须返回 180 天上限，实际 {payload.get('historyMaxDays')!r}"
+    for key in p1_contract.CONTRACT_RESPONSE_KEYS:
+        assert key in payload, f"P1-REAL-03：响应缺少顶层字段 {key}"
+
+    assert payload["status"] in p1_contract.CONTRACT_STATUS_VALUES, (
+        f"P1-REAL-03：status 只能是 ok/error，实际 {payload['status']!r}"
     )
-    topics = {item["topic"]: item for item in payload.get("topics") or []}
+    if payload["status"] != "ok":
+        assert str(payload.get("reason") or "").strip(), (
+            "P1-REAL-03：status=error 时必须给原因，不能只回一个失败状态"
+        )
+
+    topics = payload.get("topics")
+    assert isinstance(topics, dict), (
+        f"P1-REAL-03：topics 必须是以主题名为键的对象，实际 {type(topics).__name__}"
+    )
     assert set(topics) == set(p1_contract.CONTRACT_TOPICS), (
-        f"P1-REAL-03：topic 清单与契约不一致，实际 {sorted(topics)}"
+        f"P1-REAL-03：topic 清单与后端确认口径不一致，实际 {sorted(topics)}"
     )
+
     for topic, item in topics.items():
-        assert item.get("fields"), f"P1-REAL-03：{topic} 没有字段清单"
-        for field_item in item["fields"]:
-            assert {"name", "type", "meaning", "missingPolicy"} <= set(field_item), (
-                f"P1-REAL-03：{topic} 的字段项必须含 name/type/meaning/missingPolicy，"
-                f"实际 {sorted(field_item)}"
+        for key in p1_contract.CONTRACT_TOPIC_KEYS:
+            assert key in item, f"P1-REAL-03：{topic} 缺少字段 {key}"
+
+        assert item["status"] in p1_contract.CONTRACT_STATUS_VALUES, (
+            f"P1-REAL-03：{topic} 的 status 非法：{item['status']!r}"
+        )
+        if item["status"] == "ok":
+            assert item.get("metrics"), f"P1-REAL-03：{topic} 状态 ok 但 metrics 为空"
+            assert item.get("dimensions"), f"P1-REAL-03：{topic} 状态 ok 但 dimensions 为空"
+        else:
+            assert str(item.get("reason") or "").strip(), (
+                f"P1-REAL-03：{topic} 状态 error 但没有 reason，前端无法降级展示"
+            )
+
+        # 三态与阻断码：取不到任务数不得当成 0 个任务
+        state = item.get(p1_contract.ACTIVE_TASK_COUNT_STATE_KEY)
+        assert state in p1_contract.ACTIVE_TASK_COUNT_STATES, (
+            f"P1-REAL-03：{topic} 的 {p1_contract.ACTIVE_TASK_COUNT_STATE_KEY} "
+            f"必须是 {p1_contract.ACTIVE_TASK_COUNT_STATES} 之一，实际 {state!r}"
+        )
+        expected_code = p1_contract.ACTIVE_TASK_COUNT_REASON_CODES[state]
+        if expected_code:
+            assert item.get("reasonCode") == expected_code or item.get("code") == expected_code, (
+                f"P1-REAL-03：{topic} 任务数状态 {state} 必须带阻断码 {expected_code}，"
+                f"实际 code={item.get('code')!r} / reasonCode={item.get('reasonCode')!r}"
+            )
+
+
+def test_p1_9_06_active_task_blocking_semantics_fixed():
+    """P1-REAL-03 阻断语义：三态与阻断码一一对应，阈值固定 40。"""
+    states = p1_contract.ACTIVE_TASK_COUNT_STATES
+    mapping = p1_contract.ACTIVE_TASK_COUNT_REASON_CODES
+
+    assert states == ("ok", "degraded", "unavailable"), (
+        f"P1-REAL-03：在投任务数只允许 ok/degraded/unavailable 三态，实际 {states}"
+    )
+    assert set(mapping) == set(states), (
+        "P1-REAL-03：每个状态都必须有对应阻断码（ok 为空），否则前端不知道要不要降级"
+    )
+    assert mapping["ok"] == "", "P1-REAL-03：只有取数完整（ok）才允许没有阻断码"
+    assert mapping["degraded"] == "ACTIVE_TASK_COUNT_PARTIAL", (
+        "P1-REAL-03：partial/翻页不完整必须用 ACTIVE_TASK_COUNT_PARTIAL"
+    )
+    assert mapping["unavailable"] == "ACTIVE_TASK_COUNT_UNKNOWN", (
+        "P1-REAL-03：完全取不到必须用 ACTIVE_TASK_COUNT_UNKNOWN"
+    )
+    assert p1_contract.ACTIVE_TASK_LIMIT == 40, "P1-REAL-03：在投任务数阻断阈值固定 40"
+    for code in (*mapping.values(), p1_contract.ACTIVE_TASK_LIMIT_REASON_CODE):
+        if code:
+            assert code in p1_contract.ALL_REASON_CODES, (
+                f"P1-REAL-03：阻断码 {code} 未登记到枚举，前端会显示空文案"
             )
 
 
