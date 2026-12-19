@@ -61,7 +61,7 @@ def get_live_session(
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
-    """场次详情：场次指标 + 素材消耗估算明细 + 未归属 + 说明。"""
+    """场次详情：平台场次指标原值 + 素材整桶归因明细 + 滑翔/溢出/未归属 + 说明。"""
     allowed = scoped_ids(db, user, advertiserId)
     if advertiserId not in allowed:
         raise HTTPException(status_code=403, detail="无权访问该账户")

@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     # ALL_DATA=两阶段合并，合并后 ROI 无业务意义，因此不作为默认值，只能在明确需要时显式选择。
     report_data_period: str = "OVER_ALL_DATA"
 
+    # 直播分析素材归因：当天最后一场没有「下一场开播」可切割时，
+    # 归因窗口按本场下播 + N 分钟封顶（用户口径，下播后滑翔 5-10 分钟要归上一场）。
+    live_analysis_tail_minutes: int = 15
+
     # 新建商品计划走哪个千川写接口：
     #   overall_video=乘方主线（契约 v1.1 §2.3，overall_video/create）；
     #   uni_aweme=旧全域创编入口，仅作本地/灰度回滚验证用，不设为默认。
