@@ -1,0 +1,129 @@
+"""直播间盯盘 → 直播分析：场次维表 + 场次指标事实表。
+
+口径来源（官方文档，2026-12 核对）：
+1. 场次发现：GET /open_api/v3.0/report/live_room/analysis/get/
+   返回 room_id / room_create_time / room_finish_time / room_status / room_title /
+   room_cover，指标在 fields 对象里（std_ad_cost_amount_td 描述只有「消耗」，未标单位）。
+   仅天级查询、最大 62 天、T+1 产出；filtering 必填（aweme_ids ≤10 或 room_ids ≤100）。
+2. 场次指标：GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/
+   room_id 必填，返回 stat_cost_for_roi2（单位元）/ total_pay_order_gmv_for_roi2（元）/
+   total_prepay_and_pay_order_roi2（整体支付ROI）/ 净成交 / 退款等；180 天。
+   文档明确：dimension 为空时 stat_datetime 返回 room_id（不是时间），因此不能拿它推日期。
+
+时间口径：库内时间列统一存无时区 UTC；stat_date 是北京开播日（跨零点场次归开播日）。
+两张表都以平台原值为准：A 的消耗原值单独落 ad_cost_raw + ad_cost_unit，
+不与 B 的 stat_cost_for_roi2 混用（A 是抖音号维度、含该抖音号下所有账户）。
+"""
+from datetime import date, datetime
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.clock import utcnow
+from app.db.base import Base
+
+
+class DimLiveRoomSession(Base):
+    """直播间场次维表：一场直播一行。
+
+    - room_start_at / room_end_at：A 的 room_create_time / room_finish_time（北京）转 UTC；
+      场次时间以 A 为准，不用计划状态事件覆盖。
+    - status_event_at：本地 live_plan_status_events 里同账户最近的 DELIVERY_OK 观测时间（UTC），
+      只用于交叉校准；与 A 相差 >10 分钟时 window_mismatch=True 并保留双值。
+    - stat_date：北京开播日，跨零点场次归开播日（业务口径，见服务层说明）。
+    """
+
+    __tablename__ = "dim_live_room_session"
+    __table_args__ = (
+        UniqueConstraint(
+            "advertiser_id", "room_id", "room_start_at", name="uq_live_room_session"
+        ),
+        Index("ix_live_room_session_adv_start", "advertiser_id", "room_start_at"),
+        Index("ix_live_room_session_adv_date", "advertiser_id", "stat_date"),
+        Index("ix_live_room_session_status", "advertiser_id", "room_status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    advertiser_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    room_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    aweme_id: Mapped[str] = mapped_column(String(32), default="")
+    anchor_nick: Mapped[str] = mapped_column(String(128), default="")
+    room_title: Mapped[str] = mapped_column(String(255), default="")
+    room_cover: Mapped[str] = mapped_column(String(500), default="")
+    room_start_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    room_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    room_status: Mapped[str] = mapped_column(String(16), default="")
+    stat_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # platform=开播时间来自 A；fallback_day=A 未返回开播时间，按查询日 00:00（北京）兜底
+    start_basis: Mapped[str] = mapped_column(String(16), default="platform")
+    source: Mapped[str] = mapped_column(String(40), default="live_room_analysis")
+    # 接口原值（北京时间字符串），便于对账；不做二次换算
+    start_time_raw: Mapped[str] = mapped_column(String(32), default="")
+    end_time_raw: Mapped[str] = mapped_column(String(32), default="")
+    window_mismatch: Mapped[bool] = mapped_column(Boolean, default=False)
+    status_event_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status_event_status: Mapped[str] = mapped_column(String(32), default="")
+    mismatch_reason: Mapped[str] = mapped_column(String(200), default="")
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class FactLiveRoomSessionMetrics(Base):
+    """场次指标事实表：B 接口一场一行（按 账户+场次+开播日 唯一，幂等 upsert）。
+
+    cost/gmv/roi 等全部是 B 的乘方口径原值（单位元 / 倍），不做二次换算；
+    ad_cost_raw 是 A 的 std_ad_cost_amount_td 原值，只用于与场次消耗交叉核对，
+    因官方文档未标注该字段单位（且 A 是抖音号维度、含所有账户），不能直接相加或替代。
+    """
+
+    __tablename__ = "fact_live_room_session_metrics"
+    __table_args__ = (
+        UniqueConstraint(
+            "advertiser_id", "room_id", "stat_date", name="uq_live_room_session_metrics"
+        ),
+        Index("ix_fact_live_room_metrics_adv_date", "advertiser_id", "stat_date"),
+        Index("ix_fact_live_room_metrics_room", "advertiser_id", "room_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    advertiser_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    room_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    stat_date: Mapped[date] = mapped_column(Date, nullable=False)
+    cost: Mapped[float] = mapped_column(Float, default=0)
+    gmv: Mapped[float] = mapped_column(Float, default=0)
+    roi: Mapped[float] = mapped_column(Float, default=0)
+    settle_amount: Mapped[float] = mapped_column(Float, default=0)
+    settle_order_count: Mapped[float] = mapped_column(Float, default=0)
+    settle_roi: Mapped[float] = mapped_column(Float, default=0)
+    refund_amount: Mapped[float] = mapped_column(Float, default=0)
+    refund_order_count: Mapped[float] = mapped_column(Float, default=0)
+    pay_order_count: Mapped[float] = mapped_column(Float, default=0)
+    # A 的消耗原值：单位未知，必须与单位字段一起读
+    ad_cost_raw: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ad_cost_unit: Mapped[str] = mapped_column(String(16), default="unknown")
+    metric_source: Mapped[str] = mapped_column(String(48), default="uni_promotion_room")
+    # platform=B 直接返回 ROI；computed=平台未返回、用 GMV/消耗 兜底算出
+    roi_source: Mapped[str] = mapped_column(String(16), default="platform")
+    # B 原始 stat_datetime（dimension 为空时官方返回 room_id）
+    stat_datetime_raw: Mapped[str] = mapped_column(String(64), default="")
+    raw_json: Mapped[str] = mapped_column(Text, default="{}")
+    pull_status: Mapped[str] = mapped_column(String(16), default="ok")
+    pull_error: Mapped[str] = mapped_column(String(255), default="")
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )

@@ -17,6 +17,7 @@ from app.services import (
     control_task_reconcile_service,
     daily_report_service,
     feishu_bot_service,
+    live_analysis_scheduler,
     live_scheduler,
     product_catalog_service,
     rate_limit_watchdog_service,
@@ -48,6 +49,8 @@ async def lifespan(app: FastAPI):
     stock_boost_service.start_baseline_poller()
     # 直播盯盘：状态 60 秒 / 素材快照 300 秒两条独立节拍
     live_scheduler.start()
+    # 直播分析场次同步：00:30 A / 00:40 B / 今日在播 30 分钟刷新 / 首次回补 30 天
+    live_analysis_scheduler.start()
     # 调控任务后台对账：5 分钟一轮，外部改动同步到本地并对页面缓存失效
     control_task_reconcile_service.start()
     # 商品维度 / 计划-商品-素材归属 / 素材日消耗拆分（按日快照）

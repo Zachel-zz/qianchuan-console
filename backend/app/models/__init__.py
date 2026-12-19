@@ -36,6 +36,7 @@ from app.models.live import (
     MaterialTag,
     MaterialTagLink,
 )
+from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
 from app.models.m0 import (
     BridgeMaterialSession,
     DimSessionHour,
@@ -103,4 +104,6 @@ __all__ = [
     "DoudianLiveRoomProductWeekly",
     "DoudianVideoCartWeekly",
     "DoudianVideoNoCartWeekly",
+    "DimLiveRoomSession",
+    "FactLiveRoomSessionMetrics",
 ]

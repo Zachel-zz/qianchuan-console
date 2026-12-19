@@ -1,0 +1,1071 @@
+"""直播分析：场次同步（A 发现 + B 指标）与查询（场次列表 / 场次下钻）。
+
+口径与依据（官方文档，2026-12 核对，云端无真实 token 未实测返回）：
+- A：GET /open_api/v3.0/report/live_room/analysis/get/
+  · 天级查询（start_time/end_time 必须从 00:00 起），最大跨度 62 天，指标 T+1 产出；
+  · filtering 必填：aweme_ids ≤10（该抖音号下全量直播间）或 room_ids ≤100；
+  · 返回 room_id / room_create_time / room_finish_time / room_status / room_title /
+    room_cover，指标在 fields 对象里；std_ad_cost_amount_td 文档描述只有「消耗」，
+    没有任何单位说明 → 本模块按「单位未知」落 ad_cost_raw + ad_cost_unit=unknown，不猜。
+  · 文档另注明：返回数据含该抖音号下「所有账户」，因此 A 的消耗不能当本账户场次消耗。
+- B：GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/
+  · room_id 必填，180 天内；dimension 不传返回区间汇总；
+  · 文档明确「dimension 为空时 stat_datetime 返回 room_id」，所以不能用它推日期，
+    场次日期一律取 A 的 room_create_time（推断，无接口字段支撑的部分见 note）；
+  · stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 单位元，
+    total_prepay_and_pay_order_roi2 是整体支付 ROI，净成交/退款用 *_roi2_1h 系列字段。
+- 素材下钻：素材主题只有 range_stat_time_hour + material_id，没有 room 维度，
+  只能按「场次时间窗 ∩ 小时桶」的 5 分钟可消耗分钟比例估算，场次层是平台原值、
+  素材层是估算；未归属部分（直播间画面、场外时段）不摊回素材。
+"""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import date, datetime, time, timedelta
+
+from sqlalchemy import func, select
+
+from app.core.clock import utcnow
+from app.core.config import settings
+from app.datasource.auth import resolve_access_token
+from app.datasource.base import SourceStatus
+from app.datasource.qianchuan import QianchuanSource
+from app.db.session import run_write
+from app.models.advertising import Advertiser
+from app.models.live import LiveMaterialPoolItem
+from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
+from app.services import material_board_service
+
+logger = logging.getLogger(__name__)
+
+LIVE_ROOM_ANALYSIS_PATH = "/open_api/v3.0/report/live_room/analysis/get/"
+ROOM_METRICS_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/"
+
+# A 的请求字段：消耗 + 少量互动指标；全部取自官方应答字段清单，不传未知字段
+LIVE_ROOM_FIELDS = [
+    "std_ad_cost_amount_td",
+    "std_ad_show_cnt_td",
+    "std_ad_click_cnt_td",
+    "all_live_watch_ucnt_td",
+    "all_live_enter_room_urate_td",
+    "all_avg_live_watch_duration_seconds_td",
+]
+# B 的请求指标：消耗 / GMV / 支付ROI / 订单 / 净成交 / 退款（字段名全部来自官方应答）
+ROOM_METRIC_FIELDS = [
+    "stat_cost_for_roi2",
+    "total_pay_order_gmv_for_roi2",
+    "total_pay_order_count_for_roi2",
+    "total_prepay_and_pay_order_roi2",
+    "total_order_settle_amount_for_roi2_1h",
+    "total_order_settle_count_for_roi2_1h",
+    "total_prepay_and_pay_settle_roi2_1h",
+    "total_refund_order_gmv_for_roi2_1h_all",
+    "total_refund_order_count_for_roi2_1h",
+]
+
+MAX_SPAN_DAYS = 62  # 官方：最大时间范围 62 天
+AWEME_ID_LIMIT = 10  # 官方：aweme_ids 最多 10 个
+ROOM_ID_LIMIT = 100  # 官方：room_ids 最多 100 个
+ROOM_PAGE_SIZE = 100  # 官方：page_size 最大 100
+ROOM_MAX_PAGES = 20
+BACKFILL_DAYS = 30
+MISMATCH_TOLERANCE = timedelta(minutes=10)
+STATUS_EVENT_MATCH_WINDOW = timedelta(hours=3)
+DRILLDOWN_MIN_MINUTES = 10
+MATERIAL_PAGE_SIZE = 200
+MATERIAL_MAX_PAGES = 20
+
+# A 的消耗单位：官方文档字段描述只有「消耗」，没有任何单位说明。
+# 因此保留原值 + 单位标记，禁止按「元」或「分」解释；拿到真实返回后改这一个常量即可。
+LIVE_ROOM_COST_UNIT = "unknown"
+
+STATUS_LABELS = {
+    "END": "已结束",
+    "LIVING": "直播中",
+    "PAUSE": "暂停",
+    "PREPARING": "准备中",
+}
+STATUS_FINISHED = ("END", "PAUSE")
+
+MATERIAL_SPEC = material_board_service.MATERIAL_SOURCES[0]  # live_video：hour + material_id + 素材名
+
+
+# ---------------------------------------------------------------------------
+# 时间口径：库内 UTC，业务按北京日切
+# ---------------------------------------------------------------------------
+
+
+def bj_now() -> datetime:
+    """当前北京时间（naive，仅用于业务日切与展示，不落库）。"""
+    return utcnow() + timedelta(hours=8)
+
+
+def bj_day(day: date) -> datetime:
+    return datetime.combine(day, time.min)
+
+
+def to_utc(local: datetime) -> datetime:
+    return local - timedelta(hours=8)
+
+
+def to_bj(utc_value: datetime) -> datetime:
+    return utc_value + timedelta(hours=8)
+
+
+def bj_text(utc_value: datetime | None) -> str:
+    return to_bj(utc_value).strftime("%Y-%m-%d %H:%M:%S") if utc_value else ""
+
+
+def utc_iso(value: datetime | None) -> str:
+    return value.isoformat(timespec="seconds") if value else ""
+
+
+def _parse_bj_time(text) -> datetime | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _num(value) -> float | None:
+    if isinstance(value, dict):
+        value = value.get("ValueStr") if value.get("ValueStr") not in (None, "") else value.get("Value")
+    if value in (None, "", "-"):
+        return None
+    try:
+        return float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _clamp_days(start_date: date, end_date: date) -> tuple[date, date]:
+    """把查询区间收敛到 62 天（超出时保留最近的 end_date 侧）。"""
+    if start_date > end_date:
+        start_date, end_date = end_date, start_date
+    if (end_date - start_date).days + 1 > MAX_SPAN_DAYS:
+        start_date = end_date - timedelta(days=MAX_SPAN_DAYS - 1)
+    return start_date, end_date
+
+
+# ---------------------------------------------------------------------------
+# A：场次发现
+# ---------------------------------------------------------------------------
+
+
+def _session_rows(data: dict) -> list[dict]:
+    if not isinstance(data, dict):
+        return []
+    rows = data.get("list")
+    if rows is None:
+        rows = data.get("rows")
+    return [item for item in (rows or []) if isinstance(item, dict)]
+
+
+def fetch_room_sessions(
+    advertiser_id: str,
+    aweme_ids: list[str],
+    start_date: date,
+    end_date: date,
+    token: str,
+) -> dict:
+    """按抖音号批量发现场次（逐账户调用；aweme_ids 按 10 个一组切分）。"""
+    sessions: list[dict] = []
+    errors: list[str] = []
+    ids = [str(item) for item in aweme_ids if str(item)]
+    for offset in range(0, len(ids), AWEME_ID_LIMIT):
+        chunk = ids[offset : offset + AWEME_ID_LIMIT]
+        for page in range(1, ROOM_MAX_PAGES + 1):
+            params = {
+                "advertiser_id": advertiser_id,
+                "start_time": f"{start_date.isoformat()} 00:00:00",
+                "end_time": f"{end_date.isoformat()} 23:59:59",
+                "fields": json.dumps(LIVE_ROOM_FIELDS),
+                "filtering": json.dumps({"aweme_ids": chunk}),
+                "order_field": "std_ad_cost_amount_td",
+                "order_type": "DESC",
+                "page": page,
+                "page_size": ROOM_PAGE_SIZE,
+            }
+            body, error = material_board_service._get(
+                LIVE_ROOM_ANALYSIS_PATH, params, token, retries=2, ttl=0
+            )
+            if body is None:
+                errors.append(f"场次接口失败（aweme={chunk[0]}）：{error or '未知错误'}")
+                break
+            rows = _session_rows(body.get("data") or {})
+            for item in rows:
+                item["_aweme_id"] = chunk[0] if len(chunk) == 1 else ""
+                sessions.append(item)
+            if len(rows) < ROOM_PAGE_SIZE:
+                break
+            if page == ROOM_MAX_PAGES:
+                errors.append(f"场次翻页达到上限 {ROOM_MAX_PAGES} 页，结果可能不完整")
+    if errors and not sessions:
+        return {"status": SourceStatus.ERROR, "sessions": [], "errors": errors}
+    return {
+        "status": SourceStatus.OK if sessions else SourceStatus.EMPTY,
+        "sessions": sessions,
+        "errors": errors,
+    }
+
+
+def _normalize_session(item: dict, fallback_day: date) -> dict | None:
+    """A 原始行 → 入库字段（时间转 UTC，stat_date 取北京开播日）。"""
+    room_id = str(item.get("room_id") or "").strip()
+    if not room_id:
+        return None
+    start_local = _parse_bj_time(item.get("room_create_time"))
+    end_local = _parse_bj_time(item.get("room_finish_time"))
+    basis = "platform"
+    if start_local is None:
+        # 接口没给开播时间时按查询日 00:00 兜底，并显式标记，不能当成平台原值
+        start_local = bj_day(fallback_day)
+        basis = "fallback_day"
+    start_utc = to_utc(start_local)
+    end_utc = to_utc(end_local) if end_local else None
+    if end_utc is not None and end_utc < start_utc:
+        end_utc = None
+    fields = item.get("fields") or {}
+    return {
+        "room_id": room_id,
+        "aweme_id": str(item.get("_aweme_id") or ""),
+        "anchor_nick": str(item.get("anchor_nick") or "")[:128],
+        "room_title": str(item.get("room_title") or "")[:255],
+        "room_cover": str(item.get("room_cover") or "")[:500],
+        "room_start_at": start_utc,
+        "room_end_at": end_utc,
+        "room_status": str(item.get("room_status") or "")[:16],
+        "stat_date": start_local.date(),
+        "start_basis": basis,
+        "start_time_raw": str(item.get("room_create_time") or "")[:32],
+        "end_time_raw": str(item.get("room_finish_time") or "")[:32],
+        "ad_cost_raw": _num(fields.get("std_ad_cost_amount_td")),
+    }
+
+
+def _status_windows(db, advertiser_id: str) -> list[tuple[datetime, datetime | None, str]]:
+    """本地计划状态事件切出的场次起点，只用于与 A 的开播时间交叉校准。"""
+    from app.services.m0_service import build_session_windows
+
+    try:
+        windows = build_session_windows(db, advertiser_ids=[advertiser_id])
+    except Exception:  # 交叉校准失败不能挡住场次同步
+        logger.debug("构建状态事件场次失败 advertiser_id=%s", advertiser_id, exc_info=True)
+        return []
+    return [(item.start_at, item.end_at, item.end_status) for item in windows]
+
+
+def _match_status_event(
+    windows: list[tuple[datetime, datetime | None, str]], start_utc: datetime
+) -> tuple[datetime | None, str, str, bool]:
+    """返回（本地状态事件时间, 事件结束态, 不一致原因, 是否不一致）。"""
+    candidates = [
+        item
+        for item in windows
+        if abs((item[0] - start_utc).total_seconds()) <= STATUS_EVENT_MATCH_WINDOW.total_seconds()
+    ]
+    if not candidates:
+        return None, "", "本地无同账户状态事件可比对", False
+    event = min(candidates, key=lambda item: abs((item[0] - start_utc).total_seconds()))
+    diff = abs((event[0] - start_utc).total_seconds())
+    if diff > MISMATCH_TOLERANCE.total_seconds():
+        return (
+            event[0],
+            event[2],
+            f"与本地状态事件相差 {int(diff // 60)} 分钟（>10 分钟）",
+            True,
+        )
+    return event[0], event[2], "", False
+
+
+def _apply_sessions(db, advertiser_id: str, items: list[dict], windows) -> tuple[int, int]:
+    created = 0
+    updated = 0
+
+    def _apply() -> None:
+        nonlocal created, updated
+        created = 0
+        updated = 0
+        rows = db.scalars(
+            select(DimLiveRoomSession).where(
+                DimLiveRoomSession.advertiser_id == advertiser_id
+            )
+        ).all()
+        existing = {(row.room_id, row.room_start_at): row for row in rows}
+        by_room_date = {(row.room_id, row.stat_date): row for row in rows}
+        for item in items:
+            event_at, event_status, reason, mismatch = _match_status_event(
+                windows, item["room_start_at"]
+            )
+            row = existing.get((item["room_id"], item["room_start_at"]))
+            if row is not None:
+                updated += 1
+            else:
+                # 平台把开播时间修正了几分钟时沿用原行，避免同一场次出现两行
+                # （两行会共用一条事实记录，列表里同一场消耗被重复展示）。
+                # 间隔 >30 分钟视为同一直播间的另一场，照常新建。
+                same_day = by_room_date.get((item["room_id"], item["stat_date"]))
+                if same_day is not None and abs(
+                    (same_day.room_start_at - item["room_start_at"]).total_seconds()
+                ) <= 1800:
+                    row = same_day
+                    row.room_start_at = item["room_start_at"]
+                    existing[(item["room_id"], item["room_start_at"])] = row
+                    updated += 1
+                else:
+                    row = DimLiveRoomSession(
+                        advertiser_id=advertiser_id,
+                        room_id=item["room_id"],
+                        room_start_at=item["room_start_at"],
+                        stat_date=item["stat_date"],
+                    )
+                    db.add(row)
+                    by_room_date[(item["room_id"], item["stat_date"])] = row
+                    created += 1
+            row.aweme_id = item["aweme_id"] or row.aweme_id
+            row.anchor_nick = item["anchor_nick"]
+            row.room_title = item["room_title"]
+            row.room_cover = item["room_cover"]
+            row.room_end_at = item["room_end_at"]
+            row.room_status = item["room_status"]
+            row.stat_date = item["stat_date"]
+            row.start_basis = item["start_basis"]
+            row.start_time_raw = item["start_time_raw"]
+            row.end_time_raw = item["end_time_raw"]
+            row.source = "live_room_analysis"
+            row.window_mismatch = mismatch
+            row.status_event_at = event_at
+            row.status_event_status = event_status
+            row.mismatch_reason = reason
+            row.fetched_at = utcnow()
+
+    if not run_write(db, _apply, label="直播分析场次落库"):
+        return 0, 0
+    return created, updated
+
+
+def _apply_session_costs(db, advertiser_id: str, items: list[dict]) -> None:
+    """A 的消耗原值先落事实表占位行（pull_status=pending），等 B 指标补齐。"""
+
+    def _apply() -> None:
+        for item in items:
+            if item["ad_cost_raw"] is None:
+                continue
+            row = db.scalars(
+                select(FactLiveRoomSessionMetrics).where(
+                    FactLiveRoomSessionMetrics.advertiser_id == advertiser_id,
+                    FactLiveRoomSessionMetrics.room_id == item["room_id"],
+                    FactLiveRoomSessionMetrics.stat_date == item["stat_date"],
+                )
+            ).first()
+            if row is None:
+                row = FactLiveRoomSessionMetrics(
+                    advertiser_id=advertiser_id,
+                    room_id=item["room_id"],
+                    stat_date=item["stat_date"],
+                    pull_status="pending",
+                )
+                db.add(row)
+            row.ad_cost_raw = item["ad_cost_raw"]
+            row.ad_cost_unit = LIVE_ROOM_COST_UNIT
+
+    run_write(db, _apply, label="直播分析场次消耗占位")
+
+
+def sync_sessions(
+    db, advertiser_id: str, start_date: date, end_date: date, *, token: str = ""
+) -> dict:
+    """A：场次发现 + 维表 upsert（幂等，按 账户+room_id+开播时间 唯一）。"""
+    token = token or resolve_access_token(db)
+    if not token:
+        return {
+            "advertiserId": advertiser_id,
+            "sessions": 0,
+            "created": 0,
+            "updated": 0,
+            "errors": ["缺少千川 access_token"],
+        }
+    start_date, end_date = _clamp_days(start_date, end_date)
+    source = QianchuanSource(db, access_token=token)
+    awemes = source.fetch_aweme_authorized(advertiser_id)
+    if awemes.get("status") != SourceStatus.OK:
+        return {
+            "advertiserId": advertiser_id,
+            "sessions": 0,
+            "created": 0,
+            "updated": 0,
+            "errors": [f"授权抖音号拉取失败：{awemes.get('message') or '接口不可用'}"],
+        }
+    aweme_ids = [item["awemeId"] for item in (awemes.get("data") or {}).get("awemes") or []]
+    if not aweme_ids:
+        return {
+            "advertiserId": advertiser_id,
+            "sessions": 0,
+            "created": 0,
+            "updated": 0,
+            "errors": ["账户下无授权抖音号，无法发现直播间"],
+        }
+
+    fetched = fetch_room_sessions(advertiser_id, aweme_ids, start_date, end_date, token)
+    items = []
+    for item in fetched.get("sessions") or []:
+        normalized = _normalize_session(item, end_date)
+        if normalized is not None:
+            items.append(normalized)
+    windows = _status_windows(db, advertiser_id) if items else []
+    created, updated = _apply_sessions(db, advertiser_id, items, windows)
+    _apply_session_costs(db, advertiser_id, items)
+    return {
+        "advertiserId": advertiser_id,
+        "sessions": len(items),
+        "created": created,
+        "updated": updated,
+        "errors": list(fetched.get("errors") or []),
+    }
+
+
+# ---------------------------------------------------------------------------
+# B：场次指标
+# ---------------------------------------------------------------------------
+
+
+def _metric_rows(data: dict) -> list[dict]:
+    if not isinstance(data, dict):
+        return []
+    rows = data.get("list")
+    if rows is None:
+        rows = data.get("rows")
+    if isinstance(rows, list):
+        return [item for item in rows if isinstance(item, dict)]
+    # 兜底：个别返回把指标直接放在 data 上
+    if any(key in data for key in ROOM_METRIC_FIELDS):
+        return [data]
+    return []
+
+
+def fetch_room_metrics(
+    advertiser_id: str,
+    room_id: str,
+    start_local: datetime,
+    end_local: datetime,
+    token: str,
+) -> dict:
+    """B：取一场直播的乘方口径指标（dimension 不传 = 区间汇总）。"""
+    params = {
+        "advertiser_id": advertiser_id,
+        "room_id": room_id,
+        "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+        "end_time": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+        "metrics": json.dumps(ROOM_METRIC_FIELDS),
+        "order_field": "stat_cost_for_roi2",
+        "order_type": "DESC",
+        "page": 1,
+        "page_size": 10,
+    }
+    body, error = material_board_service._get(ROOM_METRICS_PATH, params, token, retries=2, ttl=0)
+    if body is None:
+        return {"status": SourceStatus.ERROR, "message": error or "场次指标接口失败", "rows": []}
+    rows = _metric_rows(body.get("data") or {})
+    if not rows:
+        return {
+            "status": SourceStatus.EMPTY,
+            "message": "场次指标返回空（room_id 无乘方数据）",
+            "rows": [],
+        }
+    total = {key: 0.0 for key in ROOM_METRIC_FIELDS}
+    for item in rows:
+        for key in ROOM_METRIC_FIELDS:
+            value = _num(item.get(key))
+            if value is not None:
+                total[key] += value
+    stat_datetime = str((rows[0].get("stat_datetime") if rows else "") or "")
+    return {
+        "status": SourceStatus.OK,
+        "message": "",
+        "rows": rows,
+        "totals": total,
+        # 官方：dimension 为空时 stat_datetime 返回 room_id，不能当时间解析
+        "stat_datetime": stat_datetime,
+        "roi_from_platform": len(rows) == 1
+        and _num(rows[0].get("total_prepay_and_pay_order_roi2")) is not None,
+    }
+
+
+def _fact_values(payload: dict) -> dict:
+    totals = payload.get("totals") or {}
+    cost = totals.get("stat_cost_for_roi2", 0.0)
+    gmv = totals.get("total_pay_order_gmv_for_roi2", 0.0)
+    roi = totals.get("total_prepay_and_pay_order_roi2", 0.0)
+    roi_source = "platform" if payload.get("roi_from_platform") else "computed"
+    if roi_source == "computed":
+        roi = gmv / cost if cost else 0.0
+    return {
+        "cost": round(cost, 2),
+        "gmv": round(gmv, 2),
+        "roi": round(roi, 4),
+        "settle_amount": round(totals.get("total_order_settle_amount_for_roi2_1h", 0.0), 2),
+        "settle_order_count": totals.get("total_order_settle_count_for_roi2_1h", 0.0),
+        "settle_roi": round(totals.get("total_prepay_and_pay_settle_roi2_1h", 0.0), 4),
+        "refund_amount": round(totals.get("total_refund_order_gmv_for_roi2_1h_all", 0.0), 2),
+        "refund_order_count": totals.get("total_refund_order_count_for_roi2_1h", 0.0),
+        "pay_order_count": totals.get("total_pay_order_count_for_roi2", 0.0),
+        "roi_source": roi_source,
+        "stat_datetime_raw": str(payload.get("stat_datetime") or "")[:64],
+    }
+
+
+def _metric_window(row: DimLiveRoomSession) -> tuple[datetime, datetime]:
+    """B 的查询窗口：直接用场次起止（北京时间）。
+
+    推断（无接口字段支撑）：官方只要求 room_id，没写清是否按 start/end 裁剪；
+    按场次窗口取更贴近「一场直播」口径，同一天同直播间开两场时也不会互相污染。
+    若实测发现平台忽略窗口返回整日汇总，需要改为按场次时段二次裁剪。
+    """
+    start_local = to_bj(row.room_start_at)
+    if row.room_end_at is not None:
+        return start_local, to_bj(row.room_end_at)
+    return start_local, bj_now()
+
+
+def _apply_metrics(db, advertiser_id: str, updates: list[dict]) -> None:
+    def _apply() -> None:
+        for item in updates:
+            row = db.scalars(
+                select(FactLiveRoomSessionMetrics).where(
+                    FactLiveRoomSessionMetrics.advertiser_id == advertiser_id,
+                    FactLiveRoomSessionMetrics.room_id == item["room_id"],
+                    FactLiveRoomSessionMetrics.stat_date == item["stat_date"],
+                )
+            ).first()
+            if row is None:
+                row = FactLiveRoomSessionMetrics(
+                    advertiser_id=advertiser_id,
+                    room_id=item["room_id"],
+                    stat_date=item["stat_date"],
+                )
+                db.add(row)
+            if item["status"] == SourceStatus.OK:
+                for key, value in item["values"].items():
+                    setattr(row, key, value)
+                row.pull_status = "ok"
+                row.pull_error = ""
+            else:
+                row.pull_status = "error" if item["status"] == SourceStatus.ERROR else "empty"
+                row.pull_error = str(item["message"] or "")[:255]
+            row.metric_source = "uni_promotion_room"
+            row.raw_json = item["raw_json"]
+            row.fetched_at = utcnow()
+
+    run_write(db, _apply, label="直播分析场次指标落库")
+
+
+def _session_query(db, advertiser_id: str, start_date: date, end_date: date, only_living: bool):
+    query = select(DimLiveRoomSession).where(
+        DimLiveRoomSession.advertiser_id == advertiser_id
+    )
+    if only_living:
+        # 在播刷新不限开播日：跨零点仍在播的场次也要能刷到
+        query = query.where(
+            DimLiveRoomSession.room_status == "LIVING",
+            DimLiveRoomSession.room_start_at >= to_utc(bj_day(start_date)) - timedelta(days=2),
+        )
+    else:
+        query = query.where(DimLiveRoomSession.stat_date.between(start_date, end_date))
+    return db.scalars(query.order_by(DimLiveRoomSession.room_start_at)).all()
+
+
+def sync_metrics(
+    db,
+    advertiser_id: str,
+    start_date: date,
+    end_date: date,
+    *,
+    only_living: bool = False,
+    token: str = "",
+) -> dict:
+    """B：逐场取指标并 upsert（幂等，按 账户+room_id+开播日 唯一）。"""
+    token = token or resolve_access_token(db)
+    if not token:
+        return {"advertiserId": advertiser_id, "rooms": 0, "ok": 0, "errors": ["缺少千川 access_token"]}
+    rooms = _session_query(db, advertiser_id, start_date, end_date, only_living)
+    updates: list[dict] = []
+    errors: list[str] = []
+    ok = 0
+    for row in rooms:
+        start_local, end_local = _metric_window(row)
+        payload = fetch_room_metrics(advertiser_id, row.room_id, start_local, end_local, token)
+        if payload["status"] == SourceStatus.OK:
+            values = _fact_values(payload)
+            ok += 1
+            raw = json.dumps(
+                {"rows": payload["rows"], "requestWindow": [f"{start_local}", f"{end_local}"]},
+                ensure_ascii=False,
+                default=str,
+            )
+        else:
+            values = {}
+            raw = json.dumps({"error": payload.get("message")}, ensure_ascii=False)
+            errors.append(f"room {row.room_id}：{payload.get('message') or '指标拉取失败'}")
+            logger.warning(
+                "直播分析场次指标失败 advertiser_id=%s room_id=%s status=%s message=%s",
+                advertiser_id,
+                row.room_id,
+                payload["status"],
+                payload.get("message"),
+            )
+        updates.append(
+            {
+                "room_id": row.room_id,
+                "stat_date": row.stat_date,
+                "status": payload["status"],
+                "message": payload.get("message"),
+                "values": values,
+                "raw_json": raw,
+            }
+        )
+    if updates:
+        _apply_metrics(db, advertiser_id, updates)
+    return {
+        "advertiserId": advertiser_id,
+        "rooms": len(rooms),
+        "ok": ok,
+        "errors": errors,
+    }
+
+
+def sync_advertiser(
+    db, advertiser_id: str, start_date: date, end_date: date, *, only_living: bool = False
+) -> dict:
+    """单账户一次完整同步：先 A 落场次，再 B 落指标。失败只影响本账户。"""
+    token = resolve_access_token(db)
+    sessions = sync_sessions(db, advertiser_id, start_date, end_date, token=token)
+    metrics = sync_metrics(
+        db, advertiser_id, start_date, end_date, only_living=only_living, token=token
+    )
+    return {
+        "advertiserId": advertiser_id,
+        "sessions": sessions,
+        "metrics": metrics,
+        "errors": list(sessions.get("errors") or []) + list(metrics.get("errors") or []),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 素材分摊：场次时间窗 + 小时桶内 5 分钟可消耗分钟比例
+# ---------------------------------------------------------------------------
+
+
+def _row_hour_on_day(item: dict, day: date) -> datetime | None:
+    """小时桶 → 北京时间整点；优先带日期的 stat_time_hour，否则用本次请求日兜底。"""
+    dims = item.get("dimensions") or {}
+    stat = dims.get("stat_time_hour")
+    text = ""
+    if isinstance(stat, dict):
+        text = str(stat.get("ValueStr") or "").strip()
+    elif stat not in (None, ""):
+        text = str(stat).strip()
+    if text:
+        try:
+            return datetime.strptime(text, "%Y-%m-%d %H:%M")
+        except ValueError:
+            return None
+    return material_board_service._hour_start(
+        dims.get("range_stat_time_hour"), bj_day(day)
+    )
+
+
+def _fetch_material_rows(db, advertiser_id: str, day: date, token: str) -> tuple[list[dict], str]:
+    """单日直播视频素材的小时桶行（range_stat_time_hour + material_id）。"""
+    if not token:
+        return [], "缺少千川 access_token"
+    metric_fields = list(dict.fromkeys(MATERIAL_SPEC["metrics"].values()))
+    filters = [
+        {
+            "field": "roi2_material_type_v3",
+            "operator": 7,
+            "values": [MATERIAL_SPEC["materialType"]],
+        }
+    ]
+    start_time = f"{day.isoformat()} 00:00:00"
+    end_time = f"{day.isoformat()} 23:59:59"
+    rows: list[dict] = []
+    for page in range(1, MATERIAL_MAX_PAGES + 1):
+        body, error = material_board_service._get(
+            material_board_service.DATA_PATH,
+            {
+                "advertiser_id": advertiser_id,
+                "data_topic": MATERIAL_SPEC["topic"],
+                "data_period": settings.report_data_period,
+                "dimensions": json.dumps(MATERIAL_SPEC["dimensions"]),
+                "metrics": json.dumps(metric_fields),
+                "filters": json.dumps(filters),
+                "order_by": json.dumps(
+                    [{"type": 2, "field": material_board_service.SORT_FIELDS["cost"]}]
+                ),
+                "start_time": start_time,
+                "end_time": end_time,
+                "page": page,
+                "page_size": MATERIAL_PAGE_SIZE,
+            },
+            token,
+            retries=2,
+            ttl=60,
+        )
+        if body is None:
+            return rows, error or "素材小时桶拉取失败"
+        data = body.get("data") or {}
+        batch = data.get("rows") or []
+        rows.extend(item for item in batch if isinstance(item, dict))
+        total_page = int((data.get("page_info") or {}).get("total_page") or 1)
+        if page >= total_page or len(batch) < MATERIAL_PAGE_SIZE:
+            break
+    return material_board_service._dedupe_rows(rows), ""
+
+
+def _overlap_minutes_5min(start: datetime, end: datetime) -> float:
+    """窗口重叠分钟，向下取整到 5 分钟桶（可消耗的最小粒度）。"""
+    total = (end - start).total_seconds() / 60
+    if total <= 0:
+        return 0.0
+    return float(int(total // 5) * 5)
+
+
+def _material_estimates(
+    db, advertiser_id: str, start_utc: datetime, end_utc: datetime, token: str
+) -> tuple[list[dict], float, list[str]]:
+    """按场次时间窗拆分素材消耗估算；返回（素材行, 估算合计, 错误）。"""
+    start_local = to_bj(start_utc)
+    end_local = to_bj(end_utc)
+    day = start_local.date()
+    last_day = end_local.date()
+    hourly: dict[tuple[str, str], dict] = {}
+    errors: list[str] = []
+    while day <= last_day:
+        rows, error = _fetch_material_rows(db, advertiser_id, day, token)
+        if error:
+            errors.append(f"{day.isoformat()}：{error}")
+        for item in rows:
+            hour = _row_hour_on_day(item, day)
+            if hour is None:
+                continue
+            dims = item.get("dimensions") or {}
+            material_id = str(material_board_service._gv(dims.get("material_id")) or "").strip()
+            if material_id in ("", "-", "None"):
+                continue
+            overlap = _overlap_minutes_5min(
+                max(hour, start_local), min(hour + timedelta(hours=1), end_local)
+            )
+            if overlap <= 0:
+                continue
+            ratio = overlap / 60.0
+            cost = material_board_service._num(
+                material_board_service._gv(
+                    (item.get("metrics") or {}).get(MATERIAL_SPEC["metrics"]["cost"])
+                )
+            )
+            key = (day.isoformat(), material_id)
+            entry = hourly.setdefault(
+                key,
+                {
+                    "materialId": material_id,
+                    "name": str(
+                        material_board_service._gv(dims.get("roi2_material_video_name")) or ""
+                    ).strip(),
+                    "cost": 0.0,
+                    "hours": 0,
+                },
+            )
+            entry["cost"] += cost * ratio
+            entry["hours"] += 1
+        day += timedelta(days=1)
+
+    merged: dict[str, dict] = {}
+    for entry in hourly.values():
+        row = merged.setdefault(
+            entry["materialId"],
+            {"materialId": entry["materialId"], "name": entry["name"], "cost": 0.0, "hours": 0},
+        )
+        row["cost"] += entry["cost"]
+        row["hours"] += entry["hours"]
+        if not row["name"]:
+            row["name"] = entry["name"]
+    result = [row for row in merged.values() if row["cost"] > 0]
+    result.sort(key=lambda item: (-item["cost"], item["materialId"]))
+    return result, sum(item["cost"] for item in result), errors
+
+
+def _material_meta(db, advertiser_id: str, material_ids: list[str]) -> dict[str, dict]:
+    if not material_ids:
+        return {}
+    rows = db.execute(
+        select(
+            LiveMaterialPoolItem.material_id,
+            LiveMaterialPoolItem.title,
+            LiveMaterialPoolItem.cover_url,
+        ).where(
+            LiveMaterialPoolItem.advertiser_id == advertiser_id,
+            LiveMaterialPoolItem.material_id.in_(material_ids),
+        )
+    ).all()
+    return {
+        str(row.material_id): {"title": row.title or "", "coverUrl": row.cover_url or ""}
+        for row in rows
+    }
+
+
+# ---------------------------------------------------------------------------
+# 查询
+# ---------------------------------------------------------------------------
+
+
+def _duration_minutes(row: DimLiveRoomSession) -> float:
+    end = row.room_end_at or utcnow()
+    return round(max((end - row.room_start_at).total_seconds() / 60, 0), 1)
+
+
+def _metrics_payload(fact: FactLiveRoomSessionMetrics) -> dict:
+    ok = fact.pull_status == "ok"
+    return {
+        "available": ok,
+        "cost": fact.cost if ok else None,
+        "gmv": fact.gmv if ok else None,
+        "roi": fact.roi if ok else None,
+        "settleAmount": fact.settle_amount if ok else None,
+        "settleOrderCount": fact.settle_order_count if ok else None,
+        "settleRoi": fact.settle_roi if ok else None,
+        "payOrderCount": fact.pay_order_count if ok else None,
+        "refundAmount": fact.refund_amount if ok else None,
+        "refundOrderCount": fact.refund_order_count if ok else None,
+        "roiSource": fact.roi_source,
+        "adCostRaw": fact.ad_cost_raw,
+        "adCostUnit": fact.ad_cost_unit,
+        "pullStatus": fact.pull_status,
+        "pullError": fact.pull_error,
+        "statDatetimeRaw": fact.stat_datetime_raw,
+        "fetchedAt": utc_iso(fact.fetched_at),
+    }
+
+
+def list_sessions(
+    db,
+    advertiser_ids: list[str],
+    start_date: date,
+    end_date: date,
+    page: int = 1,
+    page_size: int = 10,
+) -> dict:
+    """场次列表：默认按开播时间倒序，分页默认 10。"""
+    if not advertiser_ids:
+        return {"total": 0, "page": page, "pageSize": page_size, "items": []}
+    base = (
+        select(DimLiveRoomSession, FactLiveRoomSessionMetrics, Advertiser.name)
+        .outerjoin(
+            FactLiveRoomSessionMetrics,
+            (FactLiveRoomSessionMetrics.advertiser_id == DimLiveRoomSession.advertiser_id)
+            & (FactLiveRoomSessionMetrics.room_id == DimLiveRoomSession.room_id)
+            & (FactLiveRoomSessionMetrics.stat_date == DimLiveRoomSession.stat_date),
+        )
+        .outerjoin(Advertiser, Advertiser.advertiser_id == DimLiveRoomSession.advertiser_id)
+        .where(
+            DimLiveRoomSession.advertiser_id.in_(advertiser_ids),
+            DimLiveRoomSession.stat_date.between(start_date, end_date),
+        )
+    )
+    total = db.scalar(
+        select(func.count())
+        .select_from(DimLiveRoomSession)
+        .where(
+            DimLiveRoomSession.advertiser_id.in_(advertiser_ids),
+            DimLiveRoomSession.stat_date.between(start_date, end_date),
+        )
+    ) or 0
+    rows = db.execute(
+        base.order_by(DimLiveRoomSession.room_start_at.desc(), DimLiveRoomSession.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    items = []
+    for session, fact, advertiser_name in rows:
+        items.append(
+            {
+                "advertiserId": session.advertiser_id,
+                "advertiserName": advertiser_name or "",
+                "roomId": session.room_id,
+                "roomTitle": session.room_title,
+                "anchorNick": session.anchor_nick,
+                "roomCover": session.room_cover,
+                "startAt": bj_text(session.room_start_at),
+                "endAt": bj_text(session.room_end_at),
+                "startAtUtc": utc_iso(session.room_start_at),
+                "endAtUtc": utc_iso(session.room_end_at),
+                "statDate": session.stat_date.isoformat(),
+                "durationMinutes": _duration_minutes(session),
+                "status": session.room_status,
+                "statusLabel": STATUS_LABELS.get(session.room_status, session.room_status or "未知"),
+                "hasMetrics": bool(fact and fact.pull_status == "ok"),
+                "cost": fact.cost if fact and fact.pull_status == "ok" else None,
+                "gmv": fact.gmv if fact and fact.pull_status == "ok" else None,
+                "roi": fact.roi if fact and fact.pull_status == "ok" else None,
+                "settleAmount": fact.settle_amount if fact and fact.pull_status == "ok" else None,
+                "payOrderCount": fact.pay_order_count if fact and fact.pull_status == "ok" else None,
+                "windowMismatch": bool(session.window_mismatch),
+            }
+        )
+    return {
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "dateRange": {"startDate": start_date.isoformat(), "endDate": end_date.isoformat()},
+        "items": items,
+    }
+
+
+def _notes(session: DimLiveRoomSession, fact, duration: float, scaled: bool, errors: list[str]) -> list[str]:
+    notes = [
+        "场次消耗 / GMV / ROI 取乘方口径（dimension_data/room）平台原值；"
+        "live_room/analysis 的消耗为抖音号维度且官方未标单位，只落 adCostRaw 供核对。",
+        "素材消耗为估算：素材主题没有 room 维度，按场次时间窗 ∩ 小时桶的 5 分钟可消耗分钟比例拆分。",
+        "未归属 = 场次消耗 − 视频素材估算，包含直播间画面、场外时段与未归因素材，不摊回素材。",
+    ]
+    if scaled:
+        notes.append("素材估算合计超过场次消耗，已按比例收敛到场次消耗（materialCostScaled=true）。")
+    if duration < DRILLDOWN_MIN_MINUTES:
+        notes.append(f"场次时长 {duration} 分钟 < {DRILLDOWN_MIN_MINUTES} 分钟，素材拆分误差过大，不下钻。")
+    if session.start_basis != "platform":
+        notes.append("A 未返回开播时间，已按查询日 00:00（北京）兜底，startBasis=fallback_day。")
+    if session.window_mismatch:
+        notes.append(session.mismatch_reason or "场次时间与本地状态事件不一致，已保留双值。")
+    if fact is None:
+        notes.append("本场尚未拉取到场次指标（B 未成功或还没到同步时间）。")
+    elif fact.pull_status != "ok":
+        notes.append(f"本场指标拉取状态 {fact.pull_status}：{fact.pull_error or '无错误信息'}")
+    notes.extend(errors)
+    return notes
+
+
+def session_detail(db, advertiser_id: str, room_id: str) -> dict | None:
+    """场次详情：指标 + 素材估算明细 + 未归属 + 说明。"""
+    session = db.scalars(
+        select(DimLiveRoomSession)
+        .where(
+            DimLiveRoomSession.advertiser_id == advertiser_id,
+            DimLiveRoomSession.room_id == room_id,
+        )
+        .order_by(DimLiveRoomSession.room_start_at.desc())
+    ).first()
+    if session is None:
+        return None
+    fact = db.scalars(
+        select(FactLiveRoomSessionMetrics).where(
+            FactLiveRoomSessionMetrics.advertiser_id == advertiser_id,
+            FactLiveRoomSessionMetrics.room_id == room_id,
+            FactLiveRoomSessionMetrics.stat_date == session.stat_date,
+        )
+    ).first()
+    duration = _duration_minutes(session)
+    end_utc = session.room_end_at or utcnow()
+    metrics = _metrics_payload(fact) if fact else {
+        "available": False,
+        "cost": None,
+        "gmv": None,
+        "roi": None,
+        "settleAmount": None,
+        "settleOrderCount": None,
+        "settleRoi": None,
+        "payOrderCount": None,
+        "refundAmount": None,
+        "refundOrderCount": None,
+        "roiSource": "",
+        "adCostRaw": None,
+        "adCostUnit": LIVE_ROOM_COST_UNIT,
+        "pullStatus": "missing",
+        "pullError": "",
+        "statDatetimeRaw": "",
+        "fetchedAt": "",
+    }
+    session_cost = float(fact.cost or 0) if fact and fact.pull_status == "ok" else 0.0
+    drilldown = duration >= DRILLDOWN_MIN_MINUTES and session_cost > 0
+    materials: list[dict] = []
+    material_sum = 0.0
+    errors: list[str] = []
+    scaled = False
+    if drilldown:
+        token = resolve_access_token(db)
+        estimates, material_sum, errors = _material_estimates(
+            db, advertiser_id, session.room_start_at, end_utc, token
+        )
+        if material_sum > session_cost > 0:
+            factor = session_cost / material_sum
+            for item in estimates:
+                item["cost"] = item["cost"] * factor
+            material_sum = session_cost
+            scaled = True
+        meta = _material_meta(db, advertiser_id, [item["materialId"] for item in estimates])
+        for item in estimates:
+            info = meta.get(item["materialId"]) or {}
+            cost = round(item["cost"], 2)
+            materials.append(
+                {
+                    "materialId": item["materialId"],
+                    "title": info.get("title") or item["name"] or "",
+                    "coverUrl": info.get("coverUrl") or "",
+                    "coverPath": (
+                        f"{settings.api_prefix}/dashboard/materials/cover"
+                        f"?advertiserId={advertiser_id}&materialId={item['materialId']}"
+                    ),
+                    "hours": item["hours"],
+                    "costEstimate": cost,
+                    "costShare": round(cost / session_cost, 4) if session_cost else 0.0,
+                    "estimated": True,
+                }
+            )
+        material_sum = round(sum(item["costEstimate"] for item in materials), 2)
+    unassigned = round(max(session_cost - material_sum, 0.0), 2)
+    return {
+        "advertiserId": advertiser_id,
+        "roomId": session.room_id,
+        "roomTitle": session.room_title,
+        "anchorNick": session.anchor_nick,
+        "roomCover": session.room_cover,
+        "awemeId": session.aweme_id,
+        "startAt": bj_text(session.room_start_at),
+        "endAt": bj_text(session.room_end_at),
+        "startAtUtc": utc_iso(session.room_start_at),
+        "endAtUtc": utc_iso(session.room_end_at),
+        "statDate": session.stat_date.isoformat(),
+        "durationMinutes": duration,
+        "status": session.room_status,
+        "statusLabel": STATUS_LABELS.get(session.room_status, session.room_status or "未知"),
+        "windowMismatch": bool(session.window_mismatch),
+        "window": {
+            "startAt": bj_text(session.room_start_at),
+            "endAt": bj_text(session.room_end_at),
+            "startBasis": session.start_basis,
+            "startTimeRaw": session.start_time_raw,
+            "endTimeRaw": session.end_time_raw,
+            "statusEventAt": bj_text(session.status_event_at),
+            "statusEventStatus": session.status_event_status,
+            "mismatchReason": session.mismatch_reason,
+        },
+        "metrics": metrics,
+        "sessionCost": session_cost,
+        "materials": materials,
+        "materialCostSum": material_sum,
+        "unassignedCost": unassigned,
+        "materialCostScaled": scaled,
+        "drilldownAvailable": drilldown,
+        "drilldownReason": ""
+        if drilldown
+        else (
+            f"场次时长 {duration} 分钟 < {DRILLDOWN_MIN_MINUTES} 分钟"
+            if duration < DRILLDOWN_MIN_MINUTES
+            else "本场指标未就绪（消耗为 0 或 B 未成功）"
+        ),
+        "notes": _notes(session, fact, duration, scaled, errors),
+    }
