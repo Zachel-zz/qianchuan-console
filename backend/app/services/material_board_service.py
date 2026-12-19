@@ -83,6 +83,14 @@ _SCREEN_METRIC_FIELDS = {
     "showCount": "live_show_count_exclude_video_for_roi2",
     "clickCount": "live_watch_count_exclude_video_for_roi2",
 }
+# 画面主题的「核心字段」兜底集：只保留盯盘表实际展示的成本 / ROI / 净成交。
+# 平台对画面主题的部分可选指标（展示、点击、退款）偶发返回
+# code=40000「下游依赖服务相关错误」；去掉可选字段重试一次即可恢复，
+# 缺失字段按 0 处理，不影响本表展示列。展示/点击仅用于其他视图，不在这里兜底。
+_SCREEN_CORE_METRIC_FIELDS = {
+    key: _SCREEN_METRIC_FIELDS[key]
+    for key in ("cost", "roi", "settleAmount", "settleOrderCount", "payOrderCount", "gmv")
+}
 
 
 def source_metric_fields(source_key: str) -> dict:
@@ -431,7 +439,7 @@ def _fetch_source_rows(
         dict.fromkeys((source.get("metrics") or source_metric_fields(source["key"])).values())
     )
 
-    def _page(page: int) -> tuple[list[dict], int, str]:
+    def _page(page: int, metrics: list[str]) -> tuple[list[dict], int, str]:
         body, err = _get(
             DATA_PATH,
             {
@@ -439,7 +447,7 @@ def _fetch_source_rows(
                 "data_topic": source["topic"],
                 "data_period": settings.report_data_period,
                 "dimensions": json.dumps(source["dimensions"]),
-                "metrics": json.dumps(metric_fields),
+                "metrics": json.dumps(metrics),
                 "filters": json.dumps(filters),
                 "order_by": json.dumps([{"type": 2, "field": SORT_FIELDS["cost"]}]),
                 "start_time": start_time,
@@ -456,8 +464,44 @@ def _fetch_source_rows(
         info = data.get("page_info") or {}
         return data.get("rows") or [], int(info.get("total_page") or 1), ""
 
-    first_rows, total_page, error = _page(1)
+    first_rows, total_page, error = _page(1, metric_fields)
+    if error and _should_retry_screen_with_core(source, error):
+        # 画面主题整段指标查询被平台下游拒绝时，缩到核心指标（成本/ROI/净成交）重试一次；
+        # 成功则照常出画面行，不再把 code=40000 抛给页面。
+        core_metrics = list(dict.fromkeys(_SCREEN_CORE_METRIC_FIELDS.values()))
+        logger.warning(
+            "直播间画面整段字段查询失败，改用核心 %s 个字段重试：advertiser_id=%s "
+            "data_topic=%s dimensions=%s filters=%s 窗口=%s~%s 原错误=%s",
+            len(core_metrics),
+            advertiser_id,
+            source["topic"],
+            source["dimensions"],
+            filters,
+            start_time,
+            end_time,
+            error,
+        )
+        first_rows, total_page, error = _page(1, core_metrics)
+        if not error:
+            metric_fields = core_metrics
     if error:
+        # 失败必须留痕完整请求（不含 token），否则线上只能看到「code=40000」无法定位字段/窗口
+        logger.warning(
+            "素材报表取数失败 source=%s advertiser_id=%s data_topic=%s data_period=%s "
+            "dimensions=%s metrics=%s filters=%s order_by=%s 窗口=%s~%s page_size=%s error=%s",
+            source["key"],
+            advertiser_id,
+            source["topic"],
+            settings.report_data_period,
+            source["dimensions"],
+            metric_fields,
+            filters,
+            [{"type": 2, "field": SORT_FIELDS["cost"]}],
+            start_time,
+            end_time,
+            SESSION_PAGE_SIZE,
+            error,
+        )
         return [], error
     if not paged or total_page <= 1:
         return _dedupe_rows(first_rows), ""
@@ -465,12 +509,23 @@ def _fetch_source_rows(
     pages = range(2, min(total_page, max_pages) + 1)
     rows = list(first_rows)
     with _page_pool(PAGE_WORKERS) as pool:
-        for batch, _, err in pool.map(_page, pages):
+        for batch, _, err in pool.map(lambda page: _page(page, metric_fields), pages):
             if err:
                 error = err
                 continue
             rows.extend(batch)
     return _dedupe_rows(rows), error
+
+
+def _should_retry_screen_with_core(source: dict, error: str) -> bool:
+    """画面主题遇平台下游 40000/400153 时用核心字段重试；其它来源保持原样。"""
+    if source.get("key") != "live_screen":
+        return False
+    text = str(error or "")
+    return any(
+        token in text
+        for token in ("code=40000", "code=400153", "code=50000", "下游依赖")
+    )
 
 
 def _explicit_day(window_start: str) -> datetime:
@@ -848,6 +903,7 @@ def _fetch_day_rows(
         return {
             "rowsBySource": {},
             "errors": ["缺少千川 access_token，无法拉取素材数据"],
+            "sourceErrors": {},
             "fetchedAtLocal": now,
             "fetchedAtUtc": utcnow(),
             "cached": False,
@@ -867,13 +923,16 @@ def _fetch_day_rows(
         )
     rows_by_source: dict[str, list[dict]] = {}
     errors: list[str] = []
+    source_errors: dict[str, str] = {}
     for source, (rows, error) in zip(wanted, results):
         rows_by_source[source["key"]] = rows
         if error:
             errors.append(f"{source['label']}：{error}")
+            source_errors[source["key"]] = error
     entry = {
         "rowsBySource": rows_by_source,
         "errors": errors,
+        "sourceErrors": source_errors,
         "fetchedAtLocal": now,
         "fetchedAtUtc": utcnow(),
         "maxPages": max_pages,
@@ -1111,6 +1170,10 @@ def get_material_rank(
         "sessionIsLive": session_state.get("isLive") if period != "session" else None,
         "sessionEndAt": "",
         "sessionNote": "",
+        # 直播间画面来源状态：失败时前端展示「—/无数据」，不把 code=40000 当成整卡错误
+        "screenAvailable": True,
+        "screenError": "",
+        "screenRowCount": 0,
     }
     # 自然日维度的窗口：起点按自然日 00:00，终点为开区间（None 表示到现在）
     period_start = None
@@ -1213,9 +1276,30 @@ def get_material_rank(
         for key, value in day["rowsBySource"].items()
         if not source_keys or key in source_keys
     }
-    errors = day["errors"]
+    errors = day.get("errors") or []
+    # 直播间画面是可选来源：整段查询失败时只降级成「—/无数据」，
+    # 不再把 code=40000 写进整卡错误，也不影响视频素材与账户指标刷新。
+    source_errors = day.get("sourceErrors") or {}
+    screen_in_scope = not source_keys or "live_screen" in source_keys
+    screen_error = str(source_errors.get("live_screen") or "") if screen_in_scope else ""
+    if screen_error:
+        screen_label = next(
+            (item["label"] for item in DAY_ROW_SOURCES if item["key"] == "live_screen"),
+            "直播间画面",
+        )
+        errors = [item for item in errors if not str(item).startswith(f"{screen_label}：")]
+    base.update(
+        {
+            "screenAvailable": not screen_error,
+            "screenError": screen_error,
+            "screenRowCount": len(rows_by_source.get("live_screen") or []),
+        }
+    )
     if not rows_by_source:
-        return {**base, "error": "；".join(errors) or "素材数据拉取失败"}
+        return {
+            **base,
+            "error": "；".join(errors) or screen_error or "素材数据拉取失败",
+        }
 
     # 事实口径优先：计划状态变更；历史不足才回落到小时桶推定
     status_session = session_state
