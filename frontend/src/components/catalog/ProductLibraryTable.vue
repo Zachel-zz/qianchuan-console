@@ -298,7 +298,15 @@
                 content="所选周期没有「计划商品整体」快照，整体指标待核；视频素材数据不能冒充整体口径"
                 placement="top"
               >
-                <el-tag class="pcell__pending" type="warning" effect="plain" size="small">
+                <el-tag
+                  class="pcell__pending"
+                  type="warning"
+                  effect="plain"
+                  size="small"
+                  data-testid="qc-caliber-pending"
+                  data-scope="product"
+                  data-state="pending"
+                >
                   待核
                 </el-tag>
               </el-tooltip>

@@ -361,7 +361,15 @@
                 content="该素材有直播消耗，但所选周期未匹配到直播场次，场次归因待核"
                 placement="top"
               >
-                <el-tag class="mcell__pending" type="warning" effect="plain" size="small">
+                <el-tag
+                  class="mcell__pending"
+                  type="warning"
+                  effect="plain"
+                  size="small"
+                  data-testid="qc-caliber-pending"
+                  data-scope="material"
+                  data-state="pending"
+                >
                   待核
                 </el-tag>
               </el-tooltip>

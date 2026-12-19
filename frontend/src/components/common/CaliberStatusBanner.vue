@@ -130,10 +130,18 @@
             :data-topic="item.key"
             :data-state="item.ok ? 'ok' : 'error'"
           >
-            <span class="caliber-detail__topic-name">{{ item.key }}</span>
-            <span :class="item.ok ? 'is-ok' : 'is-error'">
-              {{ item.ok ? '可用' : item.reason || '不可用' }}
-            </span>
+            <div class="caliber-detail__topic-main">
+              <span class="caliber-detail__topic-name">{{ item.key }}</span>
+              <span :class="item.ok ? 'is-ok' : 'is-error'">
+                {{ item.ok ? '可用' : item.reason || '不可用' }}
+              </span>
+            </div>
+            <div class="caliber-detail__topic-meta">
+              code {{ item.code || '—' }} · metrics {{ item.metrics.length }} ·
+              dimensions {{ item.dimensions.length }} · max_day {{ item.maxDay || '—' }} ·
+              raw {{ item.hasRaw ? '有' : '—' }}
+              <template v-if="item.maxDayByHour">· max_day_by_hour {{ item.maxDayByHour }}</template>
+            </div>
           </li>
         </ul>
 
@@ -155,6 +163,8 @@ const status = ref(null)
 const contract = ref(null)
 const statusError = ref('')
 const contractError = ref('')
+// 记录状态数据来源，便于测试区分主接口 / 降级报告 / 完全失败
+const statusSource = ref('m0-status')
 const detailsVisible = ref(false)
 
 const load = async () => {
@@ -169,7 +179,9 @@ const load = async () => {
     try {
       const fallback = await fetchM0BindingReport()
       status.value = { ...fallback, topGaps: (fallback.gaps || []).slice(0, 3) }
+      statusSource.value = 'binding-report-fallback'
     } catch (error) {
+      statusSource.value = 'error'
       statusError.value =
         error?.response?.data?.detail || error?.message || '接口请求失败'
     }
@@ -177,8 +189,11 @@ const load = async () => {
   if (contractResult.status === 'fulfilled') {
     const data = contractResult.value || {}
     contract.value = data
-    if (data.status && data.status !== 'ok') {
+    // 契约字段缺失（没有 status / topics）一律按自检不可用降级，不推断为可用
+    if (data.status !== 'ok') {
       contractError.value = data.reason || '自检不可用'
+    } else if (!Object.keys(data.topics || {}).length) {
+      contractError.value = '自检不可用：响应缺少 topics'
     }
   } else {
     contractError.value =
@@ -198,6 +213,17 @@ const tone = computed(() => {
   if (readiness.value.state === '部分待核') return 'warn'
   return 'danger'
 })
+const readinessState = computed(() => {
+  if (statusError.value) return 'error'
+  const state = readiness.value?.state
+  if (state === '就绪') return 'ready'
+  if (state === '部分待核') return 'partial'
+  if (state === '未就绪') return 'not-ready'
+  return 'loading'
+})
+const bindingState = computed(() =>
+  binding.value?.denominator ? 'available' : 'unavailable',
+)
 const pct = (value) => {
   const number = Number(value)
   return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : '—'
@@ -235,10 +261,22 @@ const topicRows = computed(() => {
   return Object.entries(topics).map(([key, item]) => ({
     key,
     ok: item?.status === 'ok',
+    status: item?.status || 'missing',
     reason: item?.reason || '',
+    code: item?.code || '',
+    metrics: item?.metrics || [],
+    dimensions: item?.dimensions || [],
+    maxDay: item?.max_day || '',
+    maxDayByHour: item?.max_day_by_hour || '',
+    hasRaw: item?.raw !== undefined && item?.raw !== null,
   }))
 })
 const contractOkCount = computed(() => topicRows.value.filter((item) => item.ok).length)
+const contractState = computed(() => {
+  if (contractError.value) return 'unavailable'
+  if (!contract.value) return 'loading'
+  return contractOkCount.value === topicRows.value.length ? 'ok' : 'partial'
+})
 const contractText = computed(() => {
   if (contractError.value) return '自检不可用'
   if (!topicRows.value.length) return '读取中'
@@ -425,12 +463,22 @@ onMounted(load)
 }
 
 .caliber-detail__topics li {
+  display: block;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--qc-line);
+}
+
+.caliber-detail__topic-main {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 4px 0;
-  border-bottom: 1px dashed var(--qc-line);
+}
+
+.caliber-detail__topic-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--qc-ink-4);
 }
 
 .caliber-detail__topic-name {

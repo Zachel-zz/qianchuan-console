@@ -82,14 +82,20 @@ export const fetchAdvertiserBalances = () =>
 export const fetchPlans = (params) => request.get('/plans', { params })
 export const fetchPlanDetail = (planPk) => request.get(`/plans/${planPk}`)
 export const fetchSystemMeta = (config = {}) => request.get('/meta/system', config)
+// P1-1 接口路径只在封装处维护；后端复核后如有变更，仅改这里
+const M0_STATUS_PATH = '/m0/status'
+const M0_BINDING_REPORT_PATH = '/m0/binding-report'
+const SYSTEM_CONTRACT_PATH = '/system/contract'
+
 // M0 口径状态：就绪度 / 四要素绑定率 / 首要缺口；看板顶部横幅只读，不阻塞页面
-export const fetchM0Status = (config = {}) => request.get('/m0/status', { silent: true, ...config })
+export const fetchM0Status = (config = {}) =>
+  request.get(M0_STATUS_PATH, { silent: true, ...config })
 // /m0/status 在「库内无素材快照」等边界会整体失败；同源报告可继续给出就绪度与缺口
 export const fetchM0BindingReport = (config = {}) =>
-  request.get('/m0/binding-report', { silent: true, ...config })
-// 乘方报表契约自检：4 个 topic 的字段声明；失败返回 status=error + reason，不抛业务异常
+  request.get(M0_BINDING_REPORT_PATH, { silent: true, ...config })
+// 乘方报表契约自检：status(ok|error) + dataPeriod + topics；失败按「自检不可用」降级
 export const fetchSystemContract = (config = {}) =>
-  request.get('/system/contract', { silent: true, ...config })
+  request.get(SYSTEM_CONTRACT_PATH, { silent: true, ...config })
 // 商品库 / 素材库：按 DateRangePicker 的 period + 自定义区间聚合
 export const fetchMaterialLibrary = (params, config = {}) =>
   request.get('/catalog-library/materials', { params, ...config })
