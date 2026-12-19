@@ -24,9 +24,25 @@
       </el-alert>
 
       <template v-else-if="detail">
-        <!-- 场次同步数据状态：40002 无权限时详情也有 dataStatus，必须说清不是「没数据」 -->
+        <!-- v3 已停用：历史场次只剩本地观测，不是权限错误 -->
         <el-alert
-          v-if="detailDenied"
+          v-if="detailLocalOnly"
+          class="lsd__alert"
+          type="info"
+          :closable="false"
+          show-icon
+          title="历史场次仅本地观测，无法回补"
+          data-testid="live-session-local-only-alert"
+        >
+          <div class="lsd__alert-body">
+            <span class="lsd__alert-text">{{ detailLocalOnlyText }}</span>
+            <el-button size="small" type="primary" plain @click="load">重试</el-button>
+          </div>
+        </el-alert>
+
+        <!-- 真实 40002（其他接口/历史记录）仍按权限问题展示 -->
+        <el-alert
+          v-else-if="detailDenied"
           class="lsd__alert"
           type="error"
           :closable="false"
@@ -46,7 +62,7 @@
           type="warning"
           :closable="false"
           show-icon
-          title="部分账户缺少直播场次报表权限"
+          :title="detailPartialTitle"
           data-testid="live-session-partial-alert"
         >
           <div class="lsd__alert-body">
@@ -66,6 +82,22 @@
         >
           <div class="lsd__alert-body">
             <span class="lsd__alert-text">{{ detailPermissionText }}</span>
+            <el-button size="small" type="primary" plain @click="load">重试</el-button>
+          </div>
+        </el-alert>
+
+        <!-- B 场次指标真实返回 40002 时单独提示，与已停用的 v3 报表无关 -->
+        <el-alert
+          v-if="detailMetricsDenied"
+          class="lsd__alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="场次指标接口无权限（40002）"
+          data-testid="live-session-metrics-permission-alert"
+        >
+          <div class="lsd__alert-body">
+            <span class="lsd__alert-text">{{ detailMetricsDeniedText }}</span>
             <el-button size="small" type="primary" plain @click="load">重试</el-button>
           </div>
         </el-alert>
@@ -394,19 +426,47 @@ const statusDotClass = (status) => STATUS_DOT[status] || 'led--off'
 const isNumericId = (id) => /^\d+$/.test(String(id || ''))
 const metricsReady = computed(() => detail.value?.metrics?.available === true)
 
-// 详情数据状态：permission_denied / partial / error 都要单独说明，不能只留空白指标
+// 详情数据状态：local_only（v3 停用）/ 真实 40002 / partial / error 分别说明
 const detailDataStatus = computed(() => detail.value?.dataStatus || null)
-const detailDenied = computed(() => detailDataStatus.value?.status === 'permission_denied')
-const detailPartial = computed(() => detailDataStatus.value?.status === 'partial')
-const detailError = computed(() => detailDataStatus.value?.status === 'error')
+const detailStatus = computed(() => detailDataStatus.value?.status || '')
+const detailLocalOnly = computed(
+  () => detailStatus.value === 'local_only' || detailDataStatus.value?.localOnly === true,
+)
+const detailDenied = computed(() => detailStatus.value === 'permission_denied')
+const detailPartial = computed(() => detailStatus.value === 'partial')
+const detailError = computed(() => detailStatus.value === 'error')
+const detailPartialTitle = computed(() => {
+  const accounts = detailDataStatus.value?.accounts || []
+  const denied = accounts.some((item) => item.status === 'permission_denied')
+  return denied ? '部分账户缺少直播场次报表权限' : '部分账户仅本地观测，无法回补'
+})
 const detailPermissionText = computed(() => {
   const meta = detailDataStatus.value
   if (!meta) return ''
   const parts = []
   if (meta.platformCode) parts.push(`平台码 code=${meta.platformCode}`)
-  if (meta.platformMessage) parts.push(`平台原文：${meta.platformMessage}`)
-  if (meta.hint) parts.push(meta.hint)
-  return parts.join('；') || '平台未返回错误原文；指标显示「-」不代表 0。'
+  if (meta.message) parts.push(meta.message)
+  if (meta.platformMessage) parts.push(`接口原文：${meta.platformMessage}`)
+  if (meta.hint && meta.hint !== meta.message) parts.push(meta.hint)
+  return parts.join('；') || '接口未返回说明；指标显示「-」不代表 0。'
+})
+const detailLocalOnlyText = computed(
+  () =>
+    detailDataStatus.value?.hint ||
+    detailDataStatus.value?.message ||
+    'v3 report/live_room/analysis/get 已停用，历史场次仅保留本地已观测记录，无法回补。',
+)
+
+// B 场次指标真实 40002：只有这一类才继续用「缺少权限」的说法
+const detailMetricsDenied = computed(
+  () => detail.value?.metrics?.pullStatus === 'permission_denied',
+)
+const detailMetricsDeniedText = computed(() => {
+  const metrics = detail.value?.metrics
+  const parts = []
+  if (metrics?.pullError) parts.push(metrics.pullError)
+  parts.push('场次指标接口返回 40002，需在千川开放平台确认 B 报表接口权限；指标显示「-」不代表 0。')
+  return parts.join('；')
 })
 
 // 素材归因合计：最终契约用 attributedCost，materialCostSum 保留为别名

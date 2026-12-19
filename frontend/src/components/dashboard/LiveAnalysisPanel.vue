@@ -164,14 +164,14 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="在投计划数" min-width="116" align="right">
+        <el-table-column label="账户在投计划数" min-width="132" align="right">
           <template #header>
             <el-tooltip
-              content="账户维度在投计划数（与账户汇总同源 activePlanCount）；今日场次接口不返回场次级计划数"
+              content="账户维度在投计划数（与账户汇总同源 activePlanCount），不是单场次计划数；今日场次接口暂未返回 room_delivery 场次级字段"
               placement="top"
               :show-after="120"
             >
-              <span class="la__th-help">在投计划数</span>
+              <span class="la__th-help">账户在投计划数</span>
             </el-tooltip>
           </template>
           <template #default="{ row }">
@@ -233,7 +233,7 @@
     </el-alert>
 
     <el-alert
-      v-else-if="note"
+      v-else-if="note && historyEmptyState === 'none'"
       class="la__alert"
       type="info"
       :closable="false"
@@ -247,16 +247,49 @@
         <span class="tag-soft">{{ total }} 场</span>
       </div>
 
-      <!-- 40002 无权限不是「没有场次」：给明确空态 + 平台原文 + 重试，不留空白表格 -->
+      <!-- v3 已停用：历史只剩本地观测，不是权限错误，也不能用空表暗示没有场次 -->
       <div
-        v-if="historyEmptyState === 'permission'"
+        v-if="historyEmptyState === 'local_only'"
+        class="la__denied la__denied--local"
+        data-testid="live-analysis-local-only-empty"
+      >
+        <el-icon class="la__denied-icon"><InfoFilled /></el-icon>
+        <h3 class="la__denied-title">历史场次仅本地观测，无法回补</h3>
+        <p class="la__denied-desc">
+          场次发现已切换 today_live/room/get。当前应用为千川应用，
+          v3 report/live_room/analysis/get 属巨量引擎接口，千川权限点表中无此项，已停用。
+          昨日及之前的历史场次只保留本地已观测记录，无法回补；这不代表没有场次，也不代表消耗为 0。
+          今日场次可在上方「今日在播 / 今日场次」查看。
+        </p>
+        <dl class="la__denied-meta">
+          <div>
+            <dt>场次发现</dt>
+            <dd>{{ discoveryText }}</dd>
+          </div>
+          <div>
+            <dt>切换说明</dt>
+            <dd>{{ statusHintText }}</dd>
+          </div>
+        </dl>
+        <ul v-if="localOnlyAccounts.length" class="la__denied-list">
+          <li v-for="item in localOnlyAccounts" :key="item.advertiserId">
+            <span class="mono">{{ accountLabel(item.advertiserId) }}</span>
+            <span>{{ item.message || '仅本地观测，无法回补' }}</span>
+          </li>
+        </ul>
+        <el-button type="primary" plain @click="reload">重试</el-button>
+      </div>
+
+      <!-- 真实 40002（其他接口/历史记录）仍按权限问题展示 -->
+      <div
+        v-else-if="historyEmptyState === 'permission'"
         class="la__denied"
         data-testid="live-analysis-permission-empty"
       >
         <el-icon class="la__denied-icon"><Lock /></el-icon>
         <h3 class="la__denied-title">缺少直播场次报表权限</h3>
         <p class="la__denied-desc">
-          千川 report/live_room/analysis/get 对所选账户返回无权限，昨日及之前的历史场次暂时取不到。
+          接口对所选账户返回 40002 无权限，昨日及之前的场次暂时取不到。
           这不代表没有场次，也不代表消耗为 0；今日场次可在上方「今日在播 / 今日场次」查看。
         </p>
         <dl class="la__denied-meta">
@@ -266,11 +299,11 @@
           </div>
           <div>
             <dt>平台原文</dt>
-            <dd class="mono la__denied-message">{{ platformMessageText }}</dd>
+            <dd class="mono la__denied-message">{{ statusMessageText }}</dd>
           </div>
           <div>
             <dt>处理建议</dt>
-            <dd>{{ permissionHintText }}</dd>
+            <dd>{{ statusHintText }}</dd>
           </div>
         </dl>
         <ul v-if="deniedAccounts.length > 1" class="la__denied-list">
@@ -288,19 +321,25 @@
         data-testid="live-analysis-partial-empty"
       >
         <el-icon class="la__denied-icon"><WarningFilled /></el-icon>
-        <h3 class="la__denied-title">部分账户缺少直播场次报表权限</h3>
+        <h3 class="la__denied-title">{{ partialTitle }}</h3>
         <p class="la__denied-desc">
-          {{ deniedAccounts.length }} / {{ historyAccountCount }} 个账户返回平台无权限（code=40002），
-          其余账户在所选范围内也没有已同步场次，因此列表为空；不代表消耗为 0。
+          <template v-if="partialHasDenied">
+            {{ deniedAccounts.length }} / {{ historyAccountCount }} 个账户返回 40002，
+            其余账户在所选范围内也没有已同步场次，因此列表为空；不代表消耗为 0。
+          </template>
+          <template v-else>
+            {{ localOnlyAccounts.length }} / {{ historyAccountCount }} 个账户历史场次仅本地观测，
+            其余账户在所选范围内也没有已同步场次，因此列表为空；不代表消耗为 0。
+          </template>
         </p>
         <dl class="la__denied-meta">
           <div>
-            <dt>平台原文</dt>
-            <dd class="mono la__denied-message">{{ platformMessageText }}</dd>
+            <dt>场次发现</dt>
+            <dd>{{ discoveryText }}</dd>
           </div>
           <div>
-            <dt>处理建议</dt>
-            <dd>{{ permissionHintText }}</dd>
+            <dt>说明</dt>
+            <dd>{{ partialHasDenied ? statusMessageText : statusHintText }}</dd>
           </div>
         </dl>
         <el-button type="primary" plain @click="reload">重试</el-button>
@@ -461,7 +500,7 @@ import { PERIOD_OPTIONS } from '@/constants'
 import { useAccountStore } from '@/stores/account'
 import { addDays, formatDate, resolvePresetRange, todayOf } from '@/utils/dateRange'
 import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
-import { Lock, WarningFilled } from '@element-plus/icons-vue'
+import { InfoFilled, Lock, WarningFilled } from '@element-plus/icons-vue'
 
 const accountStore = useAccountStore()
 
@@ -527,16 +566,22 @@ const activeRow = ref(null)
 let loadSeq = 0
 let todaySeq = 0
 
-// ---------------- 历史场次的数据状态（含 40002 无权限） ----------------
+// ---------------- 历史场次的数据状态（local_only / 真实 40002） ----------------
 
 const historyStatus = computed(() => dataStatus.value?.status || '')
+// 场次发现来源：today_live（已切换）或 local_only（只剩本地观测）
+const historyDiscovery = computed(() => dataStatus.value?.discovery || '')
 const historyAccounts = computed(() => dataStatus.value?.accounts || [])
 const historyAccountCount = computed(() => historyAccounts.value.length)
 const deniedAccounts = computed(() =>
   historyAccounts.value.filter((item) => item.status === 'permission_denied'),
 )
+const localOnlyAccounts = computed(() =>
+  historyAccounts.value.filter((item) => item.status === 'local_only'),
+)
 const historyEmptyState = computed(() => {
   if (rows.value.length) return 'none'
+  if (historyStatus.value === 'local_only') return 'local_only'
   if (historyStatus.value === 'permission_denied') return 'permission'
   if (historyStatus.value === 'partial') return 'partial'
   return 'none'
@@ -545,13 +590,23 @@ const historyEmptyState = computed(() => {
 const platformCodeText = computed(() =>
   dataStatus.value?.platformCode ? `code=${dataStatus.value.platformCode}` : '平台未返回错误码',
 )
-const platformMessageText = computed(
-  () => dataStatus.value?.platformMessage || '平台未返回错误原文',
+// local_only 用 message/hint 说明切换原因；真实 40002 才用 platformMessage
+const statusMessageText = computed(
+  () =>
+    dataStatus.value?.message ||
+    dataStatus.value?.platformMessage ||
+    '接口未返回错误原文',
 )
-const permissionHintText = computed(
+const statusHintText = computed(
   () =>
     dataStatus.value?.hint ||
-    '需在千川开放平台为该应用申请直播场次报表接口权限后重试',
+    dataStatus.value?.message ||
+    '已停用 v3 report/live_room/analysis/get，场次发现改由 today_live/room/get 负责',
+)
+const discoveryText = computed(() =>
+  historyDiscovery.value === 'local_only'
+    ? '仅本地观测（local_only）：历史无法回补'
+    : 'today_live / room / get',
 )
 
 const accountLabel = (advertiserId) => {
@@ -559,29 +614,46 @@ const accountLabel = (advertiserId) => {
   return account?.name ? `${account.name}（${advertiserId}）` : advertiserId
 }
 
+// partial 的账户构成：只有真实 40002 才用「缺少权限」的说法
+const partialHasDenied = computed(() => deniedAccounts.value.length > 0)
+const partialTitle = computed(() =>
+  partialHasDenied.value
+    ? `部分账户缺少直播场次报表权限（${deniedAccounts.value.length}/${historyAccountCount.value}）`
+    : `部分账户仅本地观测，无法回补（${localOnlyAccounts.value.length}/${historyAccountCount.value}）`,
+)
+
 // 有历史行时只给警示条；没有行时由专门的空态块/空态文案说明，避免重复
 const historyAlert = computed(() => {
   const status = historyStatus.value
   if (!dataStatus.value || !rows.value.length) return null
-  if (status === 'permission_denied') {
+  if (status === 'local_only') {
     return {
       type: 'warning',
-      title: '缺少直播场次报表权限',
-      desc: `以上 ${rows.value.length} 场来自此前成功同步，可能不完整。${platformMessageText.value}；${permissionHintText.value}`,
+      title: '历史场次仅本地观测，无法回补',
+      desc: `以上 ${rows.value.length} 场来自本地已观测记录，可能不完整。${statusHintText.value}`,
     }
   }
   if (status === 'partial') {
     return {
       type: 'warning',
-      title: `部分账户缺少直播场次报表权限（${deniedAccounts.value.length}/${historyAccountCount.value}）`,
-      desc: `${deniedAccounts.value.map((item) => item.advertiserId).join('、')} 无权限：${platformMessageText.value}；${permissionHintText.value}`,
+      title: partialTitle.value,
+      desc: partialHasDenied.value
+        ? `${deniedAccounts.value.map((item) => item.advertiserId).join('、')} 返回 40002：${statusMessageText.value}`
+        : `部分账户历史场次仅本地观测：${statusHintText.value}`,
+    }
+  }
+  if (status === 'permission_denied') {
+    return {
+      type: 'warning',
+      title: '缺少直播场次报表权限',
+      desc: `以上 ${rows.value.length} 场来自本地已观测记录，可能不完整。${statusMessageText.value}`,
     }
   }
   if (status === 'error') {
     return {
       type: 'error',
       title: '场次同步失败',
-      desc: platformMessageText.value,
+      desc: statusMessageText.value,
     }
   }
   return null
@@ -591,7 +663,7 @@ const historyEmptyDescription = computed(() => {
   if (loading.value) return '正在加载场次…'
   const status = historyStatus.value
   if (status === 'error') return '场次同步失败，暂无可展示场次'
-  if (status === 'partial') return '部分账户无权限，其余账户没有已同步场次'
+  if (status === 'partial') return partialTitle.value
   if (status === 'unknown') return '尚无场次同步记录'
   return '所选范围内没有场次'
 })
@@ -599,10 +671,12 @@ const historyEmptyDescription = computed(() => {
 const historyEmptyHint = computed(() => {
   const status = historyStatus.value
   if (status === 'error') {
-    return `平台原文：${platformMessageText.value}；空列表不代表消耗为 0。`
+    return `接口原文：${statusMessageText.value}；空列表不代表消耗为 0。`
   }
   if (status === 'partial') {
-    return `无权限账户不会返回场次：${platformMessageText.value}`
+    return partialHasDenied.value
+      ? `无权限账户不会返回场次：${statusMessageText.value}`
+      : statusHintText.value
   }
   if (status === 'unknown') return '场次由后台定时同步写入；尚无同步记录时列表为空。'
   return '场次由后台定时同步写入；接口正常返回但无数据不代表消耗为 0。可调整日期或账户后重试。'
@@ -619,26 +693,35 @@ const todayNotice = computed(() => {
   const meta = todayDataStatus.value
   if (!meta) return null
   const status = meta.status || ''
+  if (status === 'local_only') {
+    return {
+      type: 'info',
+      title: '场次发现已切换 today_live',
+      desc: meta.hint || meta.message || '历史场次仅本地观测，今日场次由 today_live/room/get 实时补充。',
+      retry: false,
+    }
+  }
   if (status === 'permission_denied') {
-    const desc = [meta.hint, meta.platformMessage && `平台原文：${meta.platformMessage}`]
+    // 这里只可能是 today_live / B 指标真实返回 40002，与已停用的 v3 报表无关
+    const desc = [meta.hint, meta.platformMessage && `接口原文：${meta.platformMessage}`]
       .filter(Boolean)
       .join('；')
     return {
       type: 'warning',
-      title: todayRows.value.length
-        ? '场次报表无权限，今日场次来自 today_live'
-        : '缺少直播场次报表权限，今日场次依赖 today_live',
-      desc:
-        desc ||
-        '千川 report/live_room/analysis/get 返回 code=40002 无权限；今日场次改由 today_live/room/get 补充。',
+      title: '今日场次接口无权限（40002）',
+      desc: desc || 'today_live/room/get 返回 40002，需在千川开放平台确认对应接口权限后重试。',
       retry: true,
     }
   }
   if (status === 'partial') {
     return {
       type: 'warning',
-      title: '部分账户缺少直播场次报表权限',
-      desc: `${deniedAccounts.value.map((item) => item.advertiserId).join('、')} 无权限；今日场次仍由 today_live/room/get 补充。`,
+      title: partialHasDenied.value
+        ? '部分账户今日场次接口无权限'
+        : '部分账户历史仅本地观测',
+      desc: partialHasDenied.value
+        ? `${deniedAccounts.value.map((item) => item.advertiserId).join('、')} 返回 40002；今日场次仍由 today_live/room/get 补充。`
+        : '今日场次仍由 today_live/room/get 补充；历史场次仅本地观测，无法回补。',
       retry: true,
     }
   }
@@ -646,7 +729,7 @@ const todayNotice = computed(() => {
     return {
       type: 'error',
       title: '今日场次同步失败',
-      desc: meta.platformMessage || '今日场次同步异常，见后台同步日志。',
+      desc: meta.platformMessage || meta.message || '今日场次同步异常，见后台同步日志。',
       retry: true,
     }
   }
@@ -656,10 +739,10 @@ const todayNotice = computed(() => {
 const todayEmptyHint = computed(() => {
   const status = todayStatus.value
   if (status === 'permission_denied') {
-    return '场次报表无权限时今日场次改由 today_live/room/get 补充，调度每 30 分钟刷新一次；账户今日未开播或抖音号未授权时这里会为空，不代表消耗为 0。'
+    return 'today_live/room/get 返回 40002 时今日场次取不到，需确认该接口权限；空列表不代表消耗为 0。'
   }
   if (status === 'error') {
-    return '今日场次同步失败，见上方平台原文；可点击重试。'
+    return '今日场次同步失败，见上方接口原文；可点击重试。'
   }
   return '今日场次由 today_live/room/get 定时写入；今日平台接口不返回可用消耗 / GMV / ROI，因此不展示金额。空列表不代表消耗为 0。'
 })
@@ -671,8 +754,8 @@ const planCountOf = (row) => {
 
 const planCountReason = computed(() =>
   planCountError.value
-    ? `在投计划数读取失败：${planCountError.value}`
-    : '账户在投计划数接口（/dashboard/overview）未返回该账户数值',
+    ? `账户在投计划数读取失败：${planCountError.value}`
+    : '账户在投计划数接口（/dashboard/overview）未返回该账户数值；场次级计划数（room_delivery）暂未提供',
 )
 
 // 在投计划数取账户汇总同源字段 activePlanCount；今日场次接口没有场次级计划数，不自行推算
@@ -1154,6 +1237,14 @@ onMounted(() => {
 
 .la__denied--partial {
   background: var(--qc-warning-soft);
+}
+
+.la__denied--local {
+  background: var(--qc-inset);
+}
+
+.la__denied--local .la__denied-icon {
+  color: var(--qc-ink-3);
 }
 
 .la__denied-icon {
