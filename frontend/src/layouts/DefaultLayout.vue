@@ -78,18 +78,31 @@
           <el-tag v-if="systemMeta.qcGate?.circuitOpen" type="danger" effect="plain" round>
             千川限流熔断中，回源已降速
           </el-tag>
-          <el-tag v-if="systemMeta.mockDataSource" type="warning" effect="plain" round>
-            模拟数据源
-          </el-tag>
           <el-tag v-if="systemMeta.reportDataPeriod" type="info" effect="plain" round>
             {{ reportDataPeriodLabel }}
           </el-tag>
-          <el-tag v-if="systemMeta.boostRealExecute" type="danger" effect="plain" round>
-            调控真实执行已开启
-          </el-tag>
-          <el-tag v-else-if="systemMeta.mockExecutor" type="info" effect="plain" round>
-            模拟执行器
-          </el-tag>
+          <!-- 运维发布检查单四态：字段名与 DATA_SOURCE / EXECUTOR / BOOST_REAL_EXECUTE / AUTO_BOOST_REAL_EXECUTE 同名同义 -->
+          <div class="topbar__states" aria-label="运行开关四态" data-testid="qc-switch-states">
+            <el-tooltip
+              v-for="item in switchStates"
+              :key="item.key"
+              :content="item.tip"
+              placement="bottom"
+              :show-after="120"
+            >
+              <span
+                class="state-pill"
+                :class="`state-pill--${item.tone}`"
+                :data-testid="item.testId"
+                :data-state="item.state"
+                :data-field="item.field"
+                :data-label="item.value"
+              >
+                <span class="state-pill__label">{{ item.label }}</span>
+                <span class="state-pill__value">{{ item.value }}</span>
+              </span>
+            </el-tooltip>
+          </div>
           <el-dropdown trigger="click" @command="handleCommand">
             <div class="user">
               <div class="user__avatar">{{ auth.user?.name?.slice(0, 1) || '?' }}</div>
@@ -143,7 +156,9 @@ import { fetchLiveBoardStatus, fetchSystemMeta } from '@/api/modules/ops'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/constants'
+import { reportDataPeriodLabel as reportDataPeriodLabelOf } from '@/constants/metricMeta'
 import { balanceWarningSummaryOf } from '@/utils/balanceWarning'
+import { buildSwitchStates } from '@/utils/systemSwitch'
 
 const route = useRoute()
 const router = useRouter()
@@ -157,15 +172,11 @@ const balanceWarning = computed(() => balanceWarningSummaryOf(accountStore.accou
 const isGroupHeaderPage = computed(() => ['live', 'batch'].includes(route.name))
 
 const systemMeta = ref({ mockDataSource: false, mockExecutor: false, reportDataPeriod: '' })
-// 报表分区标识：让投手知道当前看的是乘方、全域还是合并口径
-const reportDataPeriodLabel = computed(() => {
-  const map = {
-    OVER_ALL_DATA: '乘方数据',
-    UNI_DATA: '全域数据（历史）',
-    ALL_DATA: '合并口径（乘方+全域）',
-  }
-  return map[systemMeta.value.reportDataPeriod] || `分区：${systemMeta.value.reportDataPeriod}`
-})
+// 报表分区标识：只按后端实际 data_period 展示；C-2 未定前不把合并口径写死成默认
+const reportDataPeriodLabel = computed(() => reportDataPeriodLabelOf(systemMeta.value.reportDataPeriod))
+
+// 四态只做展示，不推断：字段缺失显示「未知」，绝不回落成「关闭」
+const switchStates = computed(() => buildSwitchStates(systemMeta.value || {}))
 const passwordVisible = ref(false)
 const passwordLoading = ref(false)
 const passwordFormRef = ref(null)
@@ -514,6 +525,69 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+/* 四态常驻：每项同时写字段名与取值，避免「以为在真实执行，实际是 mock」 */
+.topbar__states {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.state-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--qc-line);
+  border-radius: 999px;
+  background: var(--qc-inset);
+  color: var(--qc-ink-2);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.state-pill__label {
+  color: var(--qc-ink-3);
+}
+
+.state-pill__value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.state-pill--safe {
+  background: var(--qc-card);
+  border-color: var(--qc-line-strong);
+}
+
+.state-pill--off {
+  background: var(--qc-inset);
+}
+
+.state-pill--real {
+  background: var(--qc-danger-soft);
+  border-color: rgba(179, 38, 30, 0.35);
+  color: var(--qc-danger);
+}
+
+.state-pill--real .state-pill__label {
+  color: var(--qc-danger);
+}
+
+.state-pill--unknown {
+  background: var(--qc-warning-soft);
+  border-color: rgba(162, 98, 0, 0.35);
+  border-style: dashed;
+  color: var(--qc-warning);
+}
+
+.state-pill--unknown .state-pill__label {
+  color: var(--qc-warning);
 }
 
 .user {

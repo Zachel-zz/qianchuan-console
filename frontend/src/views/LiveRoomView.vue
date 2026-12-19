@@ -10,6 +10,8 @@
       </div>
     </div>
 
+    <CaliberStatusBanner />
+
     <section class="panel picker">
       <div class="panel__head picker__head">
         <div class="picker__title">
@@ -86,7 +88,15 @@
             <el-icon class="stat__help"><QuestionFilled /></el-icon>
           </el-tooltip>
         </div>
-        <div class="stat__value num">{{ item.value }}</div>
+        <div class="stat__value num">
+          <QcUnavailable
+            v-if="boardUnavailable"
+            :value="null"
+            :reason="board.notes?.reason || '本次取数超时或失败，且该账户范围还没有成功过的数据'"
+            kind="snapshot"
+          />
+          <template v-else>{{ item.value }}</template>
+        </div>
         <div class="stat__sub">{{ item.sub }}</div>
         <div v-if="item.key === 'newMaterials' && unknownJoinTotal > 0" class="stat__more">
           <el-button link type="primary" size="small" @click="openUnknownDialog">
@@ -179,6 +189,8 @@ import { useRoute } from 'vue-router'
 import { QuestionFilled } from '@element-plus/icons-vue'
 
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
+import CaliberStatusBanner from '@/components/common/CaliberStatusBanner.vue'
+import QcUnavailable from '@/components/common/QcUnavailable.vue'
 
 import LiveBoardPanel from '@/components/dashboard/LiveBoardPanel.vue'
 import { fetchUnknownJoinMaterials } from '@/api/modules/ops'

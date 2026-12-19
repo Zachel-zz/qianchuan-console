@@ -3,7 +3,15 @@
     <div class="panel__head live-board__head">
       <div class="live-board__title">
         <h2 class="panel__title">直播间实时大屏</h2>
-        <span class="tag-soft">{{ boardUnavailable ? '暂无快照' : `${rooms.length} 个直播间` }}</span>
+        <span class="tag-soft">
+          <QcUnavailable
+            v-if="boardUnavailable"
+            :value="null"
+            :reason="board.notes?.reason || '本次取数超时或失败，且该账户范围还没有成功过的数据'"
+            kind="snapshot"
+          />
+          <template v-else>{{ rooms.length }} 个直播间</template>
+        </span>
         <span v-if="selectedIds.length" class="live-board__filter-note">
           已选 {{ rooms.length }}/{{ allRooms.length }}
         </span>
@@ -30,7 +38,7 @@
             <ul class="lb-caliber__list">
               <li>整体成交 / 1h 退款率：账户级 OVERALL_ROI_LIVE_AWEME，本场 = 开播所在整点 → 现在（跨天整段累计，含昨日），只含全域推广期间，未投放时段与其他品牌 GMV 天然不计入。</li>
               <li>消耗 / 1h 净成交 / 净成交 ROI：同一 topic 的账户级汇总；「1h 净成交」是 1 小时归因窗口的累计，不是滚动 60 分钟增量。</li>
-              <li>素材排行只含直播视频素材与直播间画面，商品素材（商品全域）不计入。</li>
+              <li>素材排行只含直播视频素材与直播间画面，商品素材（乘方商品）不计入。</li>
               <li>此前不一致并已修正：整体成交与退款率原取账户当日累计（会带上未投放时段），现改为本场。</li>
               <li>接口拿不到、暂不实现：GPM、曝光观看率、实时在线人数、评论区数据等大屏运营指标不在开放接口内。</li>
             </ul>
@@ -189,12 +197,14 @@
                 {{ item.label }}
                 <span v-if="item.hint" class="lb-kpi__hint">{{ item.hint }}</span>
               </dt>
-              <dd
-                class="num"
-                :class="{ 'lb-kpi__na': isNil(room[item.key]) }"
-                :title="missingOf(room, item.key) || ''"
-              >
-                {{ kpiText(room, item) }}
+              <dd class="num">
+                <QcUnavailable
+                  :value="room[item.key]"
+                  :reason="missingOf(room, item.key)"
+                  :kind="kpiMissingKind(room, item)"
+                  :format="kpiFormat(item)"
+                  :zero-as-missing="item.type === 'roi' || item.type === 'percent'"
+                />
                 <span v-if="item.sub && !isNil(room[item.sub])" class="lb-kpi__sub">
                   / {{ formatNumber(room[item.sub]) }} 单
                 </span>
@@ -292,13 +302,14 @@ import { ArrowRight, InfoFilled, Refresh, VideoCamera } from '@element-plus/icon
 import { fetchLiveBoard } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import BudgetGauge from '@/components/common/BudgetGauge.vue'
+import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
 import StatusLight from '@/components/common/StatusLight.vue'
 import LiveControlTaskDialog from '@/components/dashboard/LiveControlTaskDialog.vue'
 import LiveMaterialRankTable from '@/components/dashboard/LiveMaterialRankTable.vue'
 import { useAccountStore } from '@/stores/account'
 import { budgetUsageOf } from '@/utils/budgetWarning'
-import { formatMoney, formatNumber, formatPercentValue, formatRoi, formatUtcDateTime, maskAccountId } from '@/utils/format'
+import { formatMoney, formatNumber, formatUtcDateTime, maskAccountId } from '@/utils/format'
 import { materialCountSentence, materialCountTip } from '@/utils/liveMaterial'
 
 const props = defineProps({
@@ -405,13 +416,11 @@ const isNil = (value) => value === null || value === undefined
 // 后端提示文案里带 markdown 加粗（如「**推定**」），页面按纯文本展示
 const plainText = (text) => String(text || '').replace(/\*\*/g, '')
 
-const kpiText = (room, item) => {
+const kpiFormat = (item) => (item.type === 'percent' ? 'percentValue' : item.type)
+const kpiMissingKind = (room, item) => {
   const value = room[item.key]
-  if (isNil(value)) return '—'
-  if (item.type === 'roi') return formatRoi(value)
-  if (item.type === 'percent') return formatPercentValue(value)
-  if (item.type === 'number') return formatNumber(value)
-  return `¥${formatMoney(value)}`
+  if (!isNil(value) && Number(value) === 0) return 'zero'
+  return missingOf(room, item.key) ? 'failure' : 'empty'
 }
 
 // 缺数原因统一从接口的 missing 里取，前端不自己编原因
@@ -980,13 +989,6 @@ onUnmounted(() => {
   font-size: 11px;
   font-weight: 400;
   color: var(--qc-ink-3);
-}
-
-.lb-kpi__na {
-  color: var(--qc-ink-3);
-  font-weight: 500;
-  border-bottom: 1px dashed var(--qc-ink-3);
-  cursor: help;
 }
 
 .lb-card__tasks {
