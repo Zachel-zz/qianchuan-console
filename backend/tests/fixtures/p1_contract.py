@@ -315,49 +315,54 @@ ACTIVE_TASK_LIMIT_REASON_CODE = "ACTIVE_TASK_LIMIT"
 
 
 # --------------------------------------------------------------------------- #
-# 5. 五要素 / 驳回 / 24h 效果标签（P1-8）
+# 5. 五要素 / 驳回 / 24h 效果标签（P1-8，按 action_service 实际口径）
 # --------------------------------------------------------------------------- #
 
-# 五要素：一条可执行的调控/追投建议必须五要素齐全才允许「通过」
+# 真实出口：/api/v1/batch/actions（动作台账）。五要素 = 对象/动作/责任人/截止时间/停止条件，
+# 依据 docs 5.4 ③；任一为空则创建被拒，接口回 400 并列出缺少哪些要素。
+ACTION_LEDGER_ENDPOINT = "/api/v1/batch/actions"
+ACTION_STATUS_VALUES = ("pending", "rejected", "completed")
+ACTION_STATUS_LABELS = {
+    "pending": "待处理",
+    "rejected": "已驳回",
+    "completed": "已完成",
+}
+
 FIVE_ELEMENTS = {
-    "advertiserId": "账户（投放主体）",
-    "planId": "计划（调控落点）",
-    "materialIds": "素材（调控对象，非空且非占位符）",
-    "roiTarget": "目标 ROI（来自计划 roi2_goal，取不到必须阻断）",
-    "budgetDuration": "预算与时长（放量 0.5~24h、预算 ≥100 且低于计划预算）",
+    "targetObject": "对象",
+    "actionType": "动作类型",
+    "ownerName": "责任人",
+    "dueAt": "截止时间",
+    "stopCondition": "停止条件",
 }
 
 FIVE_ELEMENT_KEYS = tuple(FIVE_ELEMENTS)
 
-# 五要素任意一项缺失 → 该条判「不通过」，且必须带原因码
-FIVE_ELEMENT_MISSING_CODES = {
-    key: f"FIVE_ELEMENT_MISSING_{key.upper()}" for key in FIVE_ELEMENTS
-}
-
-# 驳回必须带原因码（与 docs/ai-analyst-design.md「驳回必须选原因码」一致）
+# 驳回必须带原因码（原因码 -> 中文文案，与后端 REJECT_REASONS 一致）
 REJECT_REASON_CODES = {
-    "DATA_WRONG": "数据不对",
-    "TOO_AGGRESSIVE": "动作太激进",
-    "BAD_TIMING": "时机不对",
-    "OTHER": "其他",
+    "data_wrong": "数据不对",
+    "action_too_aggressive": "动作太激进",
+    "action_infeasible": "动作不可行",
+    "timing_wrong": "时机不对",
+    "manual_done": "已人工处理",
 }
 
-# 24h 效果标签：观察窗口到期回填；无数据/被干扰不得回填成「有效」
+# 24h 效果标签：完成满 24h 才允许回填；标签三选一（没有「观察中」这个标签，
+# 未到窗口时状态仍是 completed，前端按 effectDueAt 显示「观察中」）。
 EFFECT_LABEL_VALUES = {
     "effective": "有效",
     "ineffective": "无效",
-    "inconclusive": "不可判定",
-    "pending": "观察中",
+    "inconclusive": "无法判断",
 }
 EFFECT_LABEL_WINDOW_HOURS = 24
-EFFECT_LABEL_REQUIRED_FIELDS = ("label", "windowHours", "measuredAt", "reason")
-
-# 五要素缺失码与已落地原因码合并成一张总表（前端只认这张表）
-ALL_REASON_CODES.update(
-    {
-        code: f"五要素缺失：{FIVE_ELEMENTS[key]}"
-        for key, code in FIVE_ELEMENT_MISSING_CODES.items()
-    }
+# 观察中不是标签而是状态：effectDueAt 之前不得回填
+EFFECT_PENDING_LABEL_TEXT = "观察中"
+EFFECT_LABEL_REQUIRED_FIELDS = (
+    "effectLabel",
+    "effectLabelText",
+    "effectDueAt",
+    "effectAt",
+    "effectNote",
 )
 
 
@@ -532,11 +537,12 @@ CASE_IDS = {
         "P1-6-07 直播大屏调控任务取数失败：必须标 partial=true 且带原因（不得当成没有任务）",
     ],
     "P1-8": [
-        "P1-8-01 五要素定义与完整率口径固定",
-        "P1-8-02 缺任一要素判不通过且带原因码",
-        "P1-8-03 驳回无原因码被拒（400 + 可读原因）",
-        "P1-8-04 24h 效果标签字段齐备，无数据不得回填有效",
-        "P1-8-05 效果标签回填端点回归（待后端实现）",
+        "P1-8-01 五要素口径与 action_service 一致（对象/动作/责任人/截止/停止条件）",
+        "P1-8-02 调控预览缺计划/素材/授权：拒绝并给可读原因，不建批次",
+        "P1-8-03 驳回必带原因码：空原因/非法原因 400，合法原因归一成原因码，重复驳回 409",
+        "P1-8-04 效果标签三选一，未满 24h 不得回填（状态仍是已完成，前端显示观察中）",
+        "P1-8-05 效果回填：未满 24h 409、非法标签 400、满 24h 后回填成功且字段齐备",
+        "P1-8-06 五要素缺任一项创建被拒（400 并列出缺项），齐全则创建成功（完整率 100%）",
     ],
     "P1-REAL": [
         "P1-REAL-01 A30+B25 追投拦截（真实环境，需凭证）",

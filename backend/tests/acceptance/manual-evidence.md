@@ -1,42 +1,39 @@
 # P1 验收：自动化 + 手工证据清单
 
-- 契约基线：`backend/tests/fixtures/p1_contract.py`（2026-12-19 前后端口径已确认，仅 P1-8 五要素待数据口径）
+- 契约基线：`backend/tests/fixtures/p1_contract.py`（2026-12-19 前后端口径已确认；
+  P1-8 已按 `action_service` 实际口径登记）
 - 自动化用例：`backend/tests/acceptance/`
 - 真实环境脚本：`backend/tests/acceptance/real_env/`（默认全部跳过，需 `QC_REAL_ENV=1`）
 - 分支：`feat/p1-test`；本目录只新增用例，不改 `backend/tests/test_p0_*`、不改业务代码、不改 `conftest.py`
 
 ## 1. 本次自动化执行结果（实际运行，非推测）
 
-验证基线：后端 `feat/p1-backend` 的 `a5de4b8`（`fix(p1): 修正 P0-5 汇总口径、m0 空库 500、
-control-tasks partial、四态开关字段`），把本分支的 `tests/acceptance/` 与 `tests/fixtures/`
-拷到该基线快照后执行：
+验证基线：后端 `feat/p1-backend` 的 `7c985f8`（`fix(p1): 空库 readiness 补齐 thresholds`），
+把本分支的 `tests/acceptance/` 与 `tests/fixtures/` 拷到该基线快照后执行：
 
 ```bash
 cd backend && pytest tests -q
-# 148 passed, 1 failed, 16 skipped, 1 xfailed（共 166 条）
-# 其中验收用例 55 条：37 passed, 1 failed, 16 skipped, 1 xfailed
-# 唯一失败：tests/acceptance/test_p1_1_banner_matrix.py::test_p1_1_02_readiness_from_m0_status
-#   断言位置 test_p1_1_banner_matrix.py:78-81
-#   readiness 缺少 thresholds（空库分支与有数据分支不同构）
+# 162 passed, 14 skipped, 1 xfailed（共 177 条）
+# 其中验收用例 61 条：46 passed, 14 skipped, 1 xfailed
+# 无失败：P1-1-BUG-02 已修复转绿
 ```
 
 说明：`backend/requirements.txt` 锁定的 uvicorn/fastapi 版本在本沙箱镜像中不可得，
 本次用兼容版本（fastapi 0.141.1 / SQLAlchemy 2.0.51 / pydantic 2.13.4）执行；
 **运行机发布前请用 `pip install -r requirements.txt -r requirements-dev.txt` 重跑一遍**。
 
-本轮从 skip 转真实断言 3 条：`P1-1-02`（改走 `/m0/status` readiness + `/health`）、
-`P1-6-03`（改走 `/batch/control-tasks` 上游失败降级）、`P1-9-04`（`/system/contract` 已实现）。
-新增 6 条：`P1-6-06`、`P1-6-07`、`P1-REAL-05`（4 个参数化）。
+本轮变更：
+- `P1-1-02` 转绿：空库 `readiness` 已带 `thresholds {alert:0.95, stop:0.80}`，断言未放宽。
+- `P1-8-03` / `P1-8-05` 由 skip 改为**真实断言**（出口改为 `/api/v1/batch/actions`）。
+- 新增 `P1-8-06`（五要素缺项 ×5 + 齐全 ×1）。
 
-在 `feat/p1-test`（后端 P1 未合入）直接跑会有 8 条失败，全部属于「后端改动未合入」，
-不是用例缺陷：`P1-1-02`/`P1-5-02`/`P1-6-03`/`P1-6-06`/`P1-6-07`/`P1-9-04`/`P1-REAL-05`×2。
+在 `feat/p1-test`（后端 P1 未合入）直接跑会有 17 条失败，全部属于「后端改动未合入」，
+不是用例缺陷（涉及 readiness/contract/control-tasks partial/meta-system/动作台账）。
 
-跳过项（均为「未实现 / 分支未合入」，不是通过）：
+跳过项（全部是「分支未合入 / 无真实账户」，不是通过）：
 
 | 用例 | 跳过原因 |
 |---|---|
-| P1-8-03 | `/api/v1/batch/boost/reject` 未实现 |
-| P1-8-05 | `/api/v1/batch/boost/effect-label` 未实现 |
 | P1-1-05 / P1-1-06 | 前端分支未合入（`feat/p1-frontend` 未并入本分支，`frontend/src` 无 `data-testid`） |
 | P1-2-07 / P1-2-08 | 同上 |
 | P1-5-05 / P1-5-06 | 同上 |
@@ -52,13 +49,9 @@ cd backend && pytest tests -q
 
 已知缺陷：
 
-- **P1-1-BUG-02（本轮新增）** `compute_binding_report` 空库分支（`m0_service.py:1191-1196`）
-  的 `readiness` 只有 `state/label/bindingRate/message`，缺 `thresholds`；有数据分支
-  （`m0_service.py:1342-1351`）带 `thresholds={alert:0.95, stop:0.80}`。前端阈值线在空库下
-  会读到 `undefined`。修复：空库分支补同样的 `thresholds`。断言位置
-  `test_p1_1_banner_matrix.py:78`。
-- **P1-5-BUG-01（已修复，本轮转绿）** `meta/system` 已补 `autoBoostRealExecute` 与
-  `autoBoostNotice`，`test_p1_5_02` 现为通过。
+- **P1-5-BUG-01（已修复）** `meta/system` 已补 `autoBoostRealExecute` 与 `autoBoostNotice`。
+- **P1-1-BUG-02（已修复，`7c985f8`）** 空库 `readiness` 补齐 `thresholds`，
+  `test_p1_1_02`（断言位置 `test_p1_1_banner_matrix.py:78-81`）转绿。
 
 ## 2. 手工证据（需在运行机 / 真实环境执行）
 
@@ -112,13 +105,22 @@ cd backend && pytest tests -q
 `/batch/control-tasks` 上游失败降级 200 且 `partial=true + messages`（P1-6-03），
 上游自标 `partial=true` 时原样透传（P1-6-06），直播大屏调控任务失败/回退旧快照均标 `partial=true`（P1-6-07）。
 
-### P1-8 五要素 / 驳回 / 24h 效果标签
+### P1-8 五要素 / 驳回 / 24h 效果标签（真实出口 `/api/v1/batch/actions`）
 
 | 步骤 | 预期 | 状态 |
 |---|---|---|
-| 1. 追投预览缺计划 / 缺素材 / 未授权账户 | 400 + 可读中文原因，不建批次 | 已自动化验证（3 条参数化） |
-| 2. 驳回建议不填原因码 | 400 并提示缺 reasonCode | 未执行（接口未实现） |
-| 3. 采纳后 24h 到期回填效果标签 | 有数据回「有效/无效」，无数据回「观察中/不可判定」+ 原因 | 未执行（接口未实现） |
+| 1. 调控预览缺计划 / 缺素材 / 未授权账户 | 400 + 可读中文原因，不建批次 | 已自动化验证（3 条参数化，`boost/preview`） |
+| 2. 台账创建缺任一项五要素（对象/动作/责任人/截止/停止条件） | 400 且点名缺项，不落库 | 已自动化验证（5 条参数化，P1-8-06） |
+| 3. 五要素齐全创建台账 | 201 + `ACT-YYYYMMDD-xxxx` + 状态待处理 | 已自动化验证（P1-8-06 反向） |
+| 4. 驳回不填原因 / 填非法原因 | 400 + 提示可选原因；合法中文原因归一成原因码 | 已自动化验证（P1-8-03） |
+| 5. 已完成但未满 24h 回填效果 | 409 + 最早可回填时间 | 已自动化验证（P1-8-05） |
+| 6. 满 24h 回填「有效/无效/无法判断」 | 200 + `effectLabel/effectLabelText/effectAt/effectDueAt/effectNote` | 已自动化验证（P1-8-05） |
+| 7. 生产库上真实点击一遍（驳回、完成、24h 后回填） | 与上表一致，审计流水可查 | 未执行（需运行机与真实台账数据） |
+
+口径说明（来自 `action_service`，非测试自拟）：五要素=对象/动作类型/责任人/截止时间/停止条件；
+驳回原因码=`data_wrong / action_too_aggressive / action_infeasible / timing_wrong / manual_done`；
+效果标签=`effective / ineffective / inconclusive`（「观察中」是状态不是标签）；
+完成到可回填固定 24h（退款类 72h 待产品确认，见 R7）；关闭权限暂为「创建人本人 + 管理员」（R8）。
 
 ### 真实环境（A30+B25 / 乘方 / system contract）
 
@@ -145,16 +147,19 @@ pytest tests/acceptance/real_env -q -s
 1. **R1 翻页截断无上报**：素材报表达到 `MAX_SESSION_PAGES` 后直接丢弃后续页，
    响应里没有 `truncated` 标记（`test_p1_6_05` 以 xfail 记录）。建议后端在 rank/board 返回
    `truncated: true` + 少取页数，前端横幅降级。
-2. **R2 契约已确认，仅剩数据口径项**：`system/contract`、`m0/status` readiness、四态开关字段、
-   前端 `data-testid`、在投任务数三态均已书面确认；仍待确认：五要素取值口径与 24h 效果标签实体。
-   确认后只改 `p1_contract.py` 即可。
-3. **R3 五要素/24h 标签无实体**：当前只做契约守卫与接口探针，无法验证真实回填逻辑。
+2. **R2 契约已确认**：`system/contract`、`m0/status` readiness、四态开关字段、前端 `data-testid`、
+   在投任务数三态、P1-8 五要素/驳回原因/效果标签均已按实际实现对齐；未定义项见 R7/R8。
+3. **R3 P1-8 两个口径待产品确认**：关闭权限模型（现为「创建人本人 + 管理员」）与
+   退款类 72h 观察窗口（现统一 24h）。二者未定义前，测试只按现有实现断言，不假定未来口径。
 4. **R4 A30/B25 语义待确认**：派工单未给出这两个标识到账户 ID 的映射，脚本用环境变量注入，
    联调时需数据口径确认哪两个账户属于本轮拦截范围。
-5. **R5 空库 readiness 缺 thresholds**：缺陷 P1-1-BUG-02，见第 1 节；修复前空库下前端阈值线
-   取不到值。
+5. **R5 空库 readiness 缺 thresholds**：已于 `7c985f8` 修复，`P1-1-02` 转绿。
 6. **R6 平台「同一抖音号 40 个」未实测（C-8）**：本地只验阻断逻辑，平台真实语义需真实账户，
    代码注释已声明为「本地保守阈值」。
+7. **R7 退款类 72h 未实现**：`EFFECT_DELAY_HOURS` 统一 24h，退款类动作的 72h 窗口待产品确认，
+   当前用例只校验 24h 分支，不对 72h 做断言（避免把待定口径写成契约）。
+8. **R8 关闭权限模型未定**：`_can_close` 现为「创建人本人或管理员」，代码内有 TODO；
+   用例只验证「无 batch:execute 的角色 403」，不假定「责任人本人可关闭」等未定规则。
 
 ## 4. 就绪判定与 system/contract 已确认口径（后端 2026-12-19）
 
@@ -213,4 +218,4 @@ pytest tests/acceptance/real_env -q -s
 ## 6. PR 描述用验收用例 ID
 
 P1-1-01 ~ P1-1-06；P1-2-01 ~ P1-2-08；P1-5-01 ~ P1-5-06；P1-6-01 ~ P1-6-07；
-P1-8-01 ~ P1-8-05；P1-REAL-01 ~ P1-REAL-05（完整描述见 `p1_contract.py:CASE_IDS`）。
+P1-8-01 ~ P1-8-06；P1-REAL-01 ~ P1-REAL-05（完整描述见 `p1_contract.py:CASE_IDS`）。
