@@ -479,7 +479,7 @@ def test_three_sessions_sum_equals_material_day_total(db, monkeypatch):
     assert third["bucketCount"] == 6
 
 
-
+def test_type_breakdown_residual_for_aigc(db, monkeypatch):
     """AIGC/AI成片无接口数据：差额放 residual，归「AIGC+AI成片」，不影响视频素材。"""
     _advertiser(db, "1001", "账户一")
     _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0), cost=1000)
@@ -552,6 +552,51 @@ def test_session_cost_falls_back_to_bucket_sum(db, monkeypatch):
     assert payload["sessionCostSource"] == "hour_bucket_sum"
     assert payload["attributedCost"] == 100.0
     assert payload["typeBreakdown"]["residual"] == 0.0
+
+
+def test_metrics_sync_includes_today_and_overnight_living(db, monkeypatch):
+    """今日同步：今天已结束 + 今天在播 + 昨天开播仍在播的场次都要调 B。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "today-end", datetime(2026, 12, 19, 9, 0), datetime(2026, 12, 19, 10, 0), cost=10)
+    _session(db, "1001", "today-live", datetime(2026, 12, 19, 11, 0), None, status="LIVING")
+    _session(db, "1001", "overnight-live", datetime(2026, 12, 18, 23, 0), None, status="LIVING")
+    called: list[str] = []
+    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(
+        svc,
+        "fetch_room_metrics",
+        lambda advertiser_id, room_id, start_local, end_local, token: (
+            called.append(room_id) or {"status": SourceStatus.EMPTY, "message": "", "rows": []}
+        ),
+    )
+    svc.sync_metrics(db, "1001", date(2026, 12, 19), date(2026, 12, 19))
+    assert set(called) == {"today-end", "today-live", "overnight-live"}
+
+
+def test_today_phase_refreshes_all_today_sessions(db, monkeypatch):
+    """30 分钟今日刷新不再只刷 LIVING：传 only_living=False，今日已结束也要刷。"""
+    _advertiser(db, "1001", "账户一")
+    captured: dict = {}
+    monkeypatch.setattr(
+        live_analysis_scheduler.live_analysis_service,
+        "sync_sessions",
+        lambda *args, **kwargs: {"sessions": 3, "errors": []},
+    )
+
+    def fake_metrics(_db, advertiser_id, start_date, end_date, *, only_living=False, token=""):
+        captured["onlyLiving"] = only_living
+        captured["range"] = (start_date, end_date)
+        return {"ok": 0, "errors": ["mock"]}
+
+    monkeypatch.setattr(
+        live_analysis_scheduler.live_analysis_service, "sync_metrics", fake_metrics
+    )
+    result = live_analysis_scheduler._run_phase(
+        db, ["1001"], date(2026, 12, 19), date(2026, 12, 19), "today"
+    )
+    assert captured["onlyLiving"] is False
+    assert captured["range"] == (date(2026, 12, 19), date(2026, 12, 19))
+    assert result["accounts"] == 1
 
 
 def test_short_session_not_drillable(db, monkeypatch):

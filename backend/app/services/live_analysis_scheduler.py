@@ -1,12 +1,14 @@
 """直播分析场次同步调度（进程内 daemon 线程，单 worker 运行）。
 
-节拍（用户口径）：
-- 每天 00:30 跑 A（昨日场次发现）；00:40 跑 B（昨日场次指标）——分两步是因为 A 是
-  T+1 产出、B 是乘方口径，A 先落场次、B 才能按 room_id 逐场取；
-- 白天每 30 分钟刷新一次「今日 LIVING 场次」：先调 A 查今日窗口，再只对 status=LIVING
-  的场次刷 B。注意 A 官方口径是 T+1，今日能否返回 LIVING 场次未实测（推断，无接口
-  字段支撑）：若 A 今日返回为空，这里只记日志不报错，今日场次要等次日 00:30；
-- 首次启动（场次表为空）回补最近 30 天。
+节拍：
+- 每天 00:30 跑 A（昨天 + 今天场次发现）、00:40 跑 B（昨天 + 今天场次指标）；
+- 白天每 30 分钟刷新一次今日：A 查今日窗口，B 刷今日已结束和在播的全部场次
+  （不再只刷 LIVING，也不按 stat_date < today 过滤把今天排除）；
+- 首次启动（场次表为空）回补最近 30 天，回补区间含今天。
+
+今天的数据口径：用户已确认千川后台今天有数据，因此同步不按「T+1 只拉昨天」处理。
+云端没有真实 token，今天 A/B 的实际返回未实测：若 A 今日返回 0 场，只降级记
+warning（今日场次暂不可发现），等下一轮或平台补数，不当作失败。
 
 失败隔离：逐账户串行，单账户异常只记录原因并继续下一个账户；每条失败都写
 sync_runs（source=qianchuan，granularity=room），供页面/运维查。
@@ -100,18 +102,27 @@ def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, 
                     db, advertiser_id, start_date, end_date, token=token
                 )
                 rows = int(payload.get("ok") or 0)
-            else:  # living：今日场次发现 + 只刷在播场次指标
+            elif phase == "today":  # 今日：场次发现 + 今日已结束/在播场次都刷 B 指标
                 sessions = live_analysis_service.sync_sessions(
                     db, advertiser_id, start_date, end_date, token=token
                 )
                 payload = live_analysis_service.sync_metrics(
-                    db, advertiser_id, start_date, end_date, only_living=True, token=token
+                    db, advertiser_id, start_date, end_date, token=token
                 )
                 payload["errors"] = list(sessions.get("errors") or []) + list(
                     payload.get("errors") or []
                 )
                 payload["sessions"] = sessions.get("sessions") or 0
                 rows = int(payload.get("ok") or 0)
+                if not payload["sessions"]:
+                    # A 今日返回空：降级为「今日场次暂不可发现」，只记日志不报错
+                    logger.warning(
+                        "直播分析 A 今日返回 0 场（advertiser_id=%s range=%s~%s）："
+                        "今日场次发现降级，等待下一轮或平台补数",
+                        advertiser_id,
+                        start_date,
+                        end_date,
+                    )
         except Exception as exc:  # noqa: BLE001 - 单账户异常必须隔离
             logger.exception("直播分析同步失败 advertiser_id=%s phase=%s", advertiser_id, phase)
             payload = {"errors": [f"同步异常：{exc}"]}
@@ -142,8 +153,8 @@ def _tick() -> None:
         if not _state["backfilled"]:
             start = today - timedelta(days=BACKFILL_DAYS)
             if _needs_backfill(db):
-                session_result = _run_phase(db, accounts, start, yesterday, "sessions")
-                metric_result = _run_phase(db, accounts, start, yesterday, "metrics")
+                session_result = _run_phase(db, accounts, start, today, "sessions")
+                metric_result = _run_phase(db, accounts, start, today, "metrics")
                 logger.info(
                     "直播分析首次回补完成 sessionsErrors=%s metricErrors=%s",
                     len(session_result["errors"]),
@@ -152,32 +163,33 @@ def _tick() -> None:
             _state["backfilled"] = True
         clock = (now.hour, now.minute)
         if clock >= SESSION_SYNC_TIME and _state["lastSessionSyncDate"] != today:
-            result = _run_phase(db, accounts, yesterday, yesterday, "sessions")
+            # 每日调度覆盖「昨天 + 今天」：昨天做最终修正，今天已开播/已结束的场次也要落
+            result = _run_phase(db, accounts, yesterday, today, "sessions")
             _state["lastSessionSyncDate"] = today
             _state["lastResult"] = result
             logger.info(
-                "直播分析昨日场次同步 accounts=%s ok=%s errors=%s",
+                "直播分析昨日+今日场次同步 accounts=%s ok=%s errors=%s",
                 result["accounts"],
                 result["ok"],
                 len(result["errors"]),
             )
         if clock >= METRIC_SYNC_TIME and _state["lastMetricSyncDate"] != today:
-            result = _run_phase(db, accounts, yesterday, yesterday, "metrics")
+            result = _run_phase(db, accounts, yesterday, today, "metrics")
             _state["lastMetricSyncDate"] = today
             _state["lastResult"] = result
             logger.info(
-                "直播分析昨日场次指标 accounts=%s ok=%s errors=%s",
+                "直播分析昨日+今日场次指标 accounts=%s ok=%s errors=%s",
                 result["accounts"],
                 result["ok"],
                 len(result["errors"]),
             )
         last_living = _state["lastLivingAt"]
         if last_living is None or (now - last_living).total_seconds() >= LIVING_REFRESH_SECONDS:
-            result = _run_phase(db, accounts, today, today, "living")
+            result = _run_phase(db, accounts, today, today, "today")
             _state["lastLivingAt"] = now
             _state["lastResult"] = result
             if result["errors"]:
-                logger.info("直播分析今日在播刷新 errors=%s", len(result["errors"]))
+                logger.info("直播分析今日刷新 errors=%s", len(result["errors"]))
         _state["runs"] += 1
 
 

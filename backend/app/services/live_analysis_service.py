@@ -2,7 +2,9 @@
 
 口径与依据（官方文档，2026-12 核对，云端无真实 token 未实测返回）：
 - A：GET /open_api/v3.0/report/live_room/analysis/get/
-  · 天级查询（start_time/end_time 必须从 00:00 起），最大跨度 62 天，指标 T+1 产出；
+  · 天级查询（start_time/end_time 必须从 00:00 起），最大跨度 62 天；
+  · 官方标注指标 T+1 产出，但用户已确认千川后台今天也有数据：同步不按「只拉昨天」
+    处理，今天已结束与在播场次都会取（今天实际返回未实测，A 今日为空时降级记日志）；
   · filtering 必填：aweme_ids ≤10（该抖音号下全量直播间）或 room_ids ≤100；
   · 返回 room_id / room_create_time / room_finish_time / room_status / room_title /
     room_cover，指标在 fields 对象里；std_ad_cost_amount_td 文档描述只有「消耗」，
@@ -27,7 +29,7 @@ import json
 import logging
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.core.clock import utcnow
 from app.core.config import settings
@@ -573,13 +575,23 @@ def _session_query(db, advertiser_id: str, start_date: date, end_date: date, onl
         DimLiveRoomSession.advertiser_id == advertiser_id
     )
     if only_living:
-        # 在播刷新不限开播日：跨零点仍在播的场次也要能刷到
+        # 只刷在播场次：不限开播日，跨零点仍在播的场次也要能刷到
         query = query.where(
             DimLiveRoomSession.room_status == "LIVING",
             DimLiveRoomSession.room_start_at >= to_utc(bj_day(start_date)) - timedelta(days=2),
         )
     else:
-        query = query.where(DimLiveRoomSession.stat_date.between(start_date, end_date))
+        # 区间内所有场次（今天包含已结束和在播），另外带上区间之前开播、现在仍在播的场次
+        query = query.where(
+            or_(
+                DimLiveRoomSession.stat_date.between(start_date, end_date),
+                and_(
+                    DimLiveRoomSession.room_status == "LIVING",
+                    DimLiveRoomSession.room_start_at
+                    >= to_utc(bj_day(start_date)) - timedelta(days=2),
+                ),
+            )
+        )
     return db.scalars(query.order_by(DimLiveRoomSession.room_start_at)).all()
 
 
@@ -592,7 +604,10 @@ def sync_metrics(
     only_living: bool = False,
     token: str = "",
 ) -> dict:
-    """B：逐场取指标并 upsert（幂等，按 账户+room_id+开播日 唯一）。"""
+    """B：逐场取指标并 upsert（幂等，按 账户+room_id+开播日 唯一）。
+
+    区间包含今天时，今天已结束和在播的场次都会取；另外带上区间前开播、现在仍在播的场次。
+    """
     token = token or resolve_access_token(db)
     if not token:
         return {"advertiserId": advertiser_id, "rooms": 0, "ok": 0, "errors": ["缺少千川 access_token"]}
@@ -1104,7 +1119,7 @@ def session_detail(
     stat_date: date | None = None,
     start_at: str | None = None,
 ) -> dict | None:
-    """场次详情：平台指标原值 + 素材整桶归因 + 滑翔/溢出/未归属 + 说明。
+    """场次详情：平台指标原值 + 素材小时桶整桶归因 + 四类分项/差额/溢出 + 说明。
 
     同一 room_id 可能跨天（甚至同日）多场，只按 room_id 取最新一场会点错行：
     - stat_date：北京日切日期（列表行的 statDate），过滤掉其它天的同名 room_id；
