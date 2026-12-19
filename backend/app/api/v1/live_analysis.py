@@ -67,7 +67,7 @@ def get_live_session(
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
-    """场次详情：平台场次指标原值 + 素材整桶归因明细 + 滑翔/溢出/未归属 + 说明。
+    """场次详情：平台场次指标原值 + 素材小时桶整桶归因 + 四类分项/差额/溢出 + 说明。
 
     statDate / startAt 都可选：都不传时保持原行为取最新一场；
     传了就按「日期 + 开播时间」精确定位，避免同一 roomId 跨天多场时总打开最新那场。
