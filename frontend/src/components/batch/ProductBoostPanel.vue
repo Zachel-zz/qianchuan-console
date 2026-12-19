@@ -153,8 +153,15 @@
         <el-button size="small" @click="resetPlanFilters">重置</el-button>
       </div>
 
-      <div v-if="planData.planListError" class="product-control__notice">
-        {{ planData.planListError }}，以下仅展示本地已落库计划。
+      <div
+        v-if="planListErrorMessage"
+        class="product-control__notice product-control__notice--error"
+        data-testid="qc-product-plan-error"
+        :data-state="planListPartial ? 'partial' : 'error'"
+      >
+        <strong>商品计划列表取数失败</strong>
+        <p>{{ planListErrorMessage }}</p>
+        <p>结果不完整，已阻断计划列表与在投统计展示，避免把部分数据当全量。</p>
       </div>
 
       <div class="product-control__plan-layout">
@@ -163,7 +170,10 @@
             <h2 class="panel__title">
               {{ planSlice === 'self' ? '商品自选计划' : '全店托管计划' }}
             </h2>
-            <span class="muted" style="font-size: 12px">
+            <span v-if="planListErrorMessage" class="muted" style="font-size: 12px">
+              已阻断，未展示计划列表
+            </span>
+            <span v-else class="muted" style="font-size: 12px">
               <template v-if="planSlice === 'self'">
                 共 {{ slicePlans.length }} 条 · 来源未知计划只读，接口层同样拒绝调控
               </template>
@@ -193,7 +203,7 @@
             size="small"
             border
             scrollbar-always-on
-            empty-text="所选周期内没有计划"
+            :empty-text="planEmptyText"
             @expand-change="onPlanExpand"
           >
             <el-table-column type="expand" width="36">
@@ -834,8 +844,38 @@ const {
 
 const summary = computed(() => data.value.summary || {})
 
-const planData = ref({ plans: [], planListError: '', asOf: null, dataStatus: '' })
+const planData = ref({
+  plans: [],
+  planListError: '',
+  planListPartial: false,
+  asOf: null,
+  dataStatus: '',
+})
 const planLoading = ref(false)
+
+// 商品计划 strict：ERROR / partial=True 都是「结果不完整」，不能当业务列表或在投统计使用
+const extractPlanListError = (result) => {
+  if (!result) return ''
+  const raw = result.data && typeof result.data === 'object' ? result.data : {}
+  const status = String(
+    result.status || result.planListStatus || raw.status || '',
+  ).toUpperCase()
+  const partial =
+    result.partial === true ||
+    result.partial === 'true' ||
+    raw.partial === true ||
+    raw.partial === 'true'
+  const message = result.message || result.planListError || raw.message || ''
+  if (status === 'ERROR' || partial) {
+    return message || '商品计划列表取数失败，结果不完整'
+  }
+  return result.planListError || ''
+}
+const planListErrorMessage = computed(() => planData.value.planListError || '')
+const planListPartial = computed(() => Boolean(planData.value.planListPartial))
+const planEmptyText = computed(() =>
+  planListErrorMessage.value ? '计划列表取数失败，未展示计划数据' : '所选周期内没有计划',
+)
 let planRequestSeq = 0
 // 计划视图筛选：关键词（计划名称/ID）、有无消耗、计划状态
 const planKeyword = ref('')
@@ -850,6 +890,9 @@ const planRange = computed(() => {
 })
 
 const planFreshness = computed(() => {
+  if (planListErrorMessage.value) {
+    return { text: '不可用（计划列表取数失败）', stale: true }
+  }
   const asOf = planData.value.asOf
   const status = planData.value.dataStatus || ''
   const label = FRESHNESS_LABELS[status] || ''
@@ -891,10 +934,39 @@ const loadPlans = async (refresh = false) => {
       ...(refresh ? { refresh: true } : {}),
     })
     if (seq !== planRequestSeq) return
+    const listError = extractPlanListError(result)
+    if (listError) {
+      // data.plans 是 strict 失败时带回的部分数据，只用于诊断，绝不渲染成业务列表
+      const rawPlans = result?.data?.plans
+      if (Array.isArray(rawPlans)) {
+        console.warn('[product-plans] 后端返回不完整 data.plans，仅用于诊断，不渲染', {
+          count: rawPlans.length,
+          message: listError,
+        })
+      }
+      planData.value = {
+        ...(result || {}),
+        plans: [],
+        total: 0,
+        planListError: listError,
+        planListPartial:
+          result?.partial === true || result?.partial === 'true' ||
+          result?.data?.partial === true || result?.data?.partial === 'true',
+      }
+      return
+    }
     planData.value = result || { plans: [] }
   } catch (error) {
     if (seq !== planRequestSeq) return
-    ElMessage.warning(`计划视图加载失败，已保留上次数据：${error?.message || '未知错误'}`)
+    // 网络/接口异常同样阻断列表与统计，不保留上次数据冒充本次结果
+    planData.value = {
+      ...planData.value,
+      plans: [],
+      total: 0,
+      planListError: `计划视图加载失败：${error?.message || '未知错误'}`,
+      planListPartial: false,
+    }
+    ElMessage.error(`计划视图加载失败：${error?.message || '未知错误'}`)
   } finally {
     if (seq === planRequestSeq) planLoading.value = false
   }
@@ -1578,6 +1650,22 @@ defineExpose({ reloadPlans: loadPlans })
   border: 1px solid var(--qc-line);
   border-radius: var(--qc-radius-sm);
   background: var(--qc-card);
+}
+
+.product-control__notice--error {
+  color: var(--qc-danger);
+  border-color: color-mix(in srgb, var(--qc-danger) 35%, var(--qc-line));
+  background: color-mix(in srgb, var(--qc-danger) 6%, var(--qc-card));
+}
+
+.product-control__notice--error strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.product-control__notice--error p {
+  margin: 2px 0 0;
+  line-height: 1.6;
 }
 
 .product-control__plan-layout {
