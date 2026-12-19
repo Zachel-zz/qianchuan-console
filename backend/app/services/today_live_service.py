@@ -1,4 +1,9 @@
-"""今日直播场次（today_live）读取与接入。
+"""今日/历史直播场次（today_live）读取与接入。
+
+官方核实（2026-12）：report/live_room/analysis/get 是巨量引擎（labels/7）接口，
+权限点「数据报表-电商直播数据」、接入能力「巨量PC」；本应用是千川应用/千川PC 版，
+千川权限点表里没有它，因此 40002 是跨平台权限，不是路径/版本/账户问题。
+**场次发现已切到 today_live/room/get**，v3 live_room/analysis 不再调用。
 
 依据（官方文档，2026-12 核对；云端没有真实 token，返回结构以用户实测为准）：
 - GET /open_api/v1.0/qianchuan/today_live/room/get/
@@ -6,16 +11,19 @@
     room_status=ALL|LIVING|FINISH、ad_status=ALL|DELIVERY_OK|NO_DELIVERY、
     fields[]、page、page_size<=100；
   · 返回 data.room_list[]，其中 start_time 是「直播间创建时间」，不是实际开播时间；
-  · 用户实测：今天 stat_cost / GMV / ROI 全为 0 或字段缺失，不能当可用值，也不能用 0 冒充。
+  · date_time 能否回溯历史未实测：能返回就用于历史列表，不能就保留本地
+    dim_live_room_session / live_plan_status_events 已抓到的场次，标「本地观测，无法回补」；
+  · stat_cost 属标准推广口径，全域账户可能为 0，不作为本场消耗结论。
 - GET /open_api/v1.0/qianchuan/today_live/room/detail/get/
   · 参数 advertiser_id + room_id；data.start_time 是「实际开播时间」；
   · 用户实测：5 个账户 4 个 LIVING、1 个 FINISH，实际开播与本地最后一条 DELIVERY_OK
     相差 0.1~0.2 分钟。
+- 场次指标改用 uni_promotion/dimension_data/room/get（见 live_analysis_service）：
+  room_id 来自 today_live，start_time=开播时间、end_time=now，单位元。
 - GET /open_api/v1.0/qianchuan/report/today_live/room/config/get/
   GET /open_api/v1.0/qianchuan/report/today_live/room/data/get/（data_topic 必填）
-  · 用于今日本场消耗 / GMV / ROI；参数组合与金额单位官方没有给出可核对样例，
-    本模块只做「尝试读取」：拿到 >0 的值才 available=true 并标注 unit=unknown，
-    否则明确返回不可用，绝不用 0 冒充。
+  · 仅作为今日指标补充尝试；参数组合与金额单位官方没有给出可核对样例，
+    拿到 >0 的值才 available=true 并标注 unit=unknown，否则明确返回不可用。
 
 接入边界：
 - 今日场次写入 dim_live_room_session（source=today_live，start_basis=platform_detail），
@@ -284,17 +292,21 @@ def _apply_sessions(db, advertiser_id: str, items: list[dict], day: date) -> tup
     return created, updated
 
 
-def sync_today_sessions(
-    db, advertiser_id: str, day: date | None = None, *, token: str = ""
-) -> dict:
-    """today_live：拉今日 LIVING / FINISH 场次并用 detail 的实际开播时间落维表。
+LOCAL_ONLY_MESSAGE = (
+    "当前应用为千川应用：v3 report/live_room/analysis/get 属巨量引擎接口（权限点"
+    "「数据报表-电商直播数据」，接入能力「巨量PC」），千川应用无该权限，已停用。"
+    "today_live/room/get 的 date_time 回溯未返回历史场次，历史列表仅保留本地已观测到的"
+    "场次（本地观测，无法回补）。"
+)
+HISTORY_PROBES = (1, 7, 30, 180)
+HISTORY_MAX_DAYS = 31
+HISTORY_CACHE_SECONDS = 6 * 60 * 60
 
-    返回的 platformStarts 里带「平台实际开播 - 本地最后一条 DELIVERY_OK」的秒数，
-    由调度器写日志；直播盯盘请求时还会用同一份 dim 数据复算并返回该字段。
-    """
-    day = day or bj_today()
-    token = token or resolve_access_token(db)
-    base = {
+_HISTORY_CACHE: dict[str, dict] = {}
+
+
+def _base(advertiser_id: str, day: date) -> dict:
+    return {
         "advertiserId": advertiser_id,
         "day": day.isoformat(),
         "rooms": 0,
@@ -306,28 +318,33 @@ def sync_today_sessions(
         "platformCode": 0,
         "platformMessage": "",
     }
-    if not token:
-        return {
-            **base,
-            "status": SourceStatus.ERROR,
-            "errors": ["缺少千川 access_token"],
-        }
+
+
+def _aweme_ids(db, advertiser_id: str, token: str) -> tuple[list[str], dict | None]:
     source = QianchuanSource(db, access_token=token)
     awemes = source.fetch_aweme_authorized(advertiser_id)
     if awemes.get("status") != SourceStatus.OK:
-        payload = _error_payload(str(awemes.get("message") or "授权抖音号拉取失败"))
-        return {**base, **payload}
-    aweme_ids = [
+        return [], _error_payload(str(awemes.get("message") or "授权抖音号拉取失败"))
+    ids = [
         str(item.get("awemeId") or "")
         for item in ((awemes.get("data") or {}).get("awemes") or [])
         if item.get("awemeId")
     ]
-    if not aweme_ids:
-        return {
-            **base,
+    if not ids:
+        return [], {
+            "status": SourceStatus.EMPTY,
+            "platformCode": 0,
+            "platformMessage": "",
             "errors": ["账户下无授权抖音号，today_live 无法调用"],
         }
+    return ids, None
 
+
+def _sync_day(
+    db, advertiser_id: str, day: date, token: str, aweme_ids: list[str]
+) -> dict:
+    """单日 today_live 场次：列表拿 room_id，detail 拿实际开播，再幂等落维表。"""
+    base = _base(advertiser_id, day)
     # 多个抖音号可能返回同一 room_id：按 room_id 去重，并记住对应的 aweme_id
     rooms: dict[str, dict] = {}
     errors: list[str] = []
@@ -336,12 +353,10 @@ def sync_today_sessions(
         if fetched.get("status") == SourceStatus.PERMISSION_DENIED:
             return {
                 **base,
-                **{
-                    "status": SourceStatus.PERMISSION_DENIED,
-                    "platformCode": fetched.get("platformCode"),
-                    "platformMessage": fetched.get("platformMessage") or "",
-                    "errors": list(fetched.get("errors") or []),
-                },
+                "status": SourceStatus.PERMISSION_DENIED,
+                "platformCode": fetched.get("platformCode"),
+                "platformMessage": fetched.get("platformMessage") or "",
+                "errors": list(fetched.get("errors") or []),
             }
         errors.extend(fetched.get("errors") or [])
         for row in fetched.get("rows") or []:
@@ -352,7 +367,7 @@ def sync_today_sessions(
             row["_aweme_id"] = aweme_id
             rooms[room_id] = row
     if not rooms:
-        # 今日没有 LIVING / FINISH 场次是正常空结果，不写进 errors（避免被记成同步失败）
+        # 当天没有 LIVING / FINISH 场次是正常空结果，不写进 errors（避免被记成同步失败）
         return {**base, "errors": errors}
 
     last_event = _last_delivery_ok_event(db, advertiser_id)
@@ -389,7 +404,7 @@ def sync_today_sessions(
         )
         if diff_seconds is not None:
             logger.info(
-                "今日场次开播对齐 advertiser_id=%s room_id=%s 平台实际开播=%s "
+                "场次开播对齐 advertiser_id=%s room_id=%s 平台实际开播=%s "
                 "本地最后一条 DELIVERY_OK=%s 差=%s 秒",
                 advertiser_id,
                 room_id,
@@ -420,6 +435,149 @@ def sync_today_sessions(
         "platformStarts": platform_starts,
         "errors": errors,
         "status": SourceStatus.OK if items else SourceStatus.EMPTY,
+    }
+
+
+def sync_today_sessions(
+    db, advertiser_id: str, day: date | None = None, *, token: str = ""
+) -> dict:
+    """today_live：拉指定日期（默认今天）的 LIVING / FINISH 场次并落维表。
+
+    返回的 platformStarts 里带「平台实际开播 - 本地最后一条 DELIVERY_OK」的秒数。
+    """
+    day = day or bj_today()
+    token = token or resolve_access_token(db)
+    base = _base(advertiser_id, day)
+    if not token:
+        return {**base, "status": SourceStatus.ERROR, "errors": ["缺少千川 access_token"]}
+    aweme_ids, error = _aweme_ids(db, advertiser_id, token)
+    if error is not None:
+        return {**base, **error}
+    return _sync_day(db, advertiser_id, day, token, aweme_ids)
+
+
+def probe_history_capability(
+    advertiser_id: str, token: str, aweme_ids: list[str], probes: tuple[int, ...] = HISTORY_PROBES
+) -> dict:
+    """实测 today_live 的 date_time 能否回溯：T-1 / T-7 / T-30 / T-180。"""
+    today = bj_today()
+    results: list[dict] = []
+    supported = False
+    for offset in probes:
+        day = today - timedelta(days=offset)
+        count = 0
+        sample: dict = {}
+        errors: list[str] = []
+        for aweme_id in aweme_ids:
+            fetched = fetch_today_rooms(advertiser_id, aweme_id, day, token)
+            rows = fetched.get("rows") or []
+            count += len(rows)
+            if rows and not sample:
+                sample = rows[0]
+            errors.extend(fetched.get("errors") or [])
+            if fetched.get("status") == SourceStatus.PERMISSION_DENIED:
+                break
+        if count:
+            supported = True
+        results.append(
+            {
+                "offsetDays": offset,
+                "date": day.isoformat(),
+                "rows": count,
+                "sampleRoom": {
+                    "roomId": str(sample.get("room_id") or ""),
+                    "status": str(sample.get("room_status") or ""),
+                    "startTime": str(sample.get("start_time") or ""),
+                }
+                if sample
+                else {},
+                "errors": errors[:2],
+            }
+        )
+    return {"supported": supported, "probes": results, "probedAt": utcnow().isoformat(timespec="seconds")}
+
+
+def _history_supported(
+    advertiser_id: str, token: str, aweme_ids: list[str]
+) -> dict:
+    cached = _HISTORY_CACHE.get(advertiser_id)
+    now = time.time()
+    if cached and now - float(cached.get("at") or 0) < HISTORY_CACHE_SECONDS:
+        return cached["value"]
+    value = probe_history_capability(advertiser_id, token, aweme_ids)
+    _HISTORY_CACHE[advertiser_id] = {"at": now, "value": value}
+    logger.info(
+        "today_live 历史回溯能力 advertiser_id=%s supported=%s probes=%s",
+        advertiser_id,
+        value["supported"],
+        [(item["offsetDays"], item["rows"]) for item in value["probes"]],
+    )
+    return value
+
+
+def sync_history_sessions(
+    db,
+    advertiser_id: str,
+    start_date: date,
+    end_date: date,
+    *,
+    token: str = "",
+) -> dict:
+    """历史场次：today_live 能回溯就按天补；不能就明确 local_only，不报 40002。
+
+    先探测 T-1/T-7/T-30/T-180，任意一天有场次才认为支持历史；支持时只补
+    [start_date, end_date) 内最近 31 天，避免一次性打满上游接口。
+    """
+    today = bj_today()
+    end = min(end_date, today)
+    base = _base(advertiser_id, end)
+    base.update({"days": 0, "historySupported": None, "probes": [], "message": ""})
+    if start_date >= end:
+        return {**base, "status": SourceStatus.EMPTY, "message": "区间内无需回溯历史"}
+    token = token or resolve_access_token(db)
+    if not token:
+        return {**base, "status": SourceStatus.ERROR, "errors": ["缺少千川 access_token"]}
+    aweme_ids, error = _aweme_ids(db, advertiser_id, token)
+    if error is not None:
+        return {**base, **error}
+    support = _history_supported(advertiser_id, token, aweme_ids)
+    probes = support.get("probes") or []
+    if not support.get("supported"):
+        return {
+            **base,
+            "status": "local_only",
+            "historySupported": False,
+            "probes": probes,
+            "message": LOCAL_ONLY_MESSAGE,
+        }
+    start = max(start_date, end - timedelta(days=HISTORY_MAX_DAYS))
+    days: list[date] = []
+    cursor = start
+    while cursor < end:
+        days.append(cursor)
+        cursor += timedelta(days=1)
+    total_rooms = created_total = updated_total = 0
+    errors: list[str] = []
+    platform_starts: list[dict] = []
+    for day in days:
+        result = _sync_day(db, advertiser_id, day, token, aweme_ids)
+        total_rooms += int(result.get("rooms") or 0)
+        created_total += int(result.get("created") or 0)
+        updated_total += int(result.get("updated") or 0)
+        errors.extend(result.get("errors") or [])
+        platform_starts.extend(result.get("platformStarts") or [])
+    return {
+        **base,
+        "rooms": total_rooms,
+        "created": created_total,
+        "updated": updated_total,
+        "days": len(days),
+        "historySupported": True,
+        "probes": probes,
+        "platformStarts": platform_starts,
+        "errors": errors,
+        "status": SourceStatus.OK if total_rooms else SourceStatus.EMPTY,
+        "message": f"today_live 支持历史回溯，已补 {len(days)} 天",
     }
 
 
@@ -682,9 +840,12 @@ __all__ = [
     "fetch_today_rooms",
     "fetch_room_detail",
     "fetch_today_room_metrics",
+    "probe_history_capability",
     "sync_today_sessions",
+    "sync_history_sessions",
     "sync_today_metrics",
     "platform_session_row",
     "metric_status",
     "record_metric_result",
+    "LOCAL_ONLY_MESSAGE",
 ]
