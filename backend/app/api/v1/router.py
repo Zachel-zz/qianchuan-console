@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    actions,
     audience,
     audit,
     auth,
@@ -24,6 +25,7 @@ api_router.include_router(creatives.router)
 api_router.include_router(catalog_library.router)
 api_router.include_router(refresh.router)
 api_router.include_router(batch.router)
+api_router.include_router(actions.router)
 api_router.include_router(audience.router)
 api_router.include_router(audit.router)
 api_router.include_router(m0.router)

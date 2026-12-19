@@ -1058,6 +1058,10 @@ def _load_control_tasks_payload(
         "pausedTaskIds": paused_ids,
         "removedMaterialIds": removed_ids,
         "message": result.get("message") or "",
+        # 分页/单场景拉取失败时 items 不完整：前端必须按 partial=true 提示「结果可能不全」，
+        # 不能据此判断任务已消失（用于「已从任务移除」判定时也一样）
+        "partial": bool(data.get("partial")),
+        "messages": data.get("messages") or [],
     }
 
 
@@ -1107,6 +1111,8 @@ def control_tasks(
             "items": [],
             "pausedTaskIds": [],
             "removedMaterialIds": [],
+            "partial": False,
+            "messages": [],
             "cached": False,
             "stale": False,
         }

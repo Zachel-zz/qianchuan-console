@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -383,3 +383,46 @@ class AutoBoostSettingsUpdate(BaseModel):
 class SyncRequest(BaseModel):
     targetDate: date | None = None
     days: int = 1
+
+
+class ActionCreateRequest(BaseModel):
+    """动作台账新建：五要素（对象/动作/责任人/截止/停止条件）缺一不可。
+
+    字段留空由服务端统一报「缺少哪些要素」，避免前端各自拼错误文案。
+    """
+
+    advertiserId: str = ""
+    targetObject: str = ""
+    actionType: str = ""
+    ownerName: str = ""
+    dueAt: datetime | None = None
+    stopCondition: str = ""
+    level: str = "L3"
+    sourceConclusionId: str = ""
+
+
+class ActionRejectRequest(BaseModel):
+    reason: str = ""
+    note: str = ""
+
+
+class ActionCompleteRequest(BaseModel):
+    result: str = ""
+
+
+class ActionEffectRequest(BaseModel):
+    label: str = ""
+    note: str = ""
+
+
+class ReportPeriodSyncRequest(BaseModel):
+    """历史全域分区冷备同步（P1-4）。
+
+    C-2 未定，不提供默认区间：startDate / endDate 必须显式传入；
+    advertiserIds 留空表示当前用户可见的全部账户。
+    """
+
+    advertiserIds: list[str] = Field(default_factory=list)
+    startDate: date
+    endDate: date
+

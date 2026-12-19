@@ -8,7 +8,7 @@
 """
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Float, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, Float, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.clock import utcnow
@@ -78,6 +78,56 @@ class MetricPoint(Base):
     )
 
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class FactReportPeriodDaily(Base):
+    """全域报表分区日冷备（P1-4）：按 data_period 冻结历史分区数据。
+
+    只写不读：本表不参与任何业务合计（首页、看板、素材榜都仍走 MetricPoint /
+    实时接口的默认分区 OVER_ALL_DATA），仅用于「全域期间」历史数据的回溯与对账。
+
+    P1-4 背景：切乘方后同一账户的历史全域数据（UNI_DATA）不会出现在默认分区，
+    下线旧口径前必须先把历史按日冻结，否则事后无法回溯某一天的原始值。
+    """
+
+    __tablename__ = "fact_report_period_daily"
+    __table_args__ = (
+        UniqueConstraint(
+            "advertiser_id",
+            "stat_date",
+            "promotion_scope",
+            "data_period",
+            name="uq_report_period_daily",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    advertiser_id: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    stat_date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
+    # live=直播全域 / product=商品全域；合计由调用方相加，不单独落库
+    promotion_scope: Mapped[str] = mapped_column(String(16), nullable=False)
+    # 报表分区：UNI_DATA（全域期间）/ OVER_ALL_DATA（乘方期间）/ ALL_DATA（合并）
+    data_period: Mapped[str] = mapped_column(String(24), index=True, nullable=False)
+    data_topic: Mapped[str] = mapped_column(String(40), default="")
+    cost: Mapped[float] = mapped_column(Numeric(14, 2, asdecimal=False), default=0)
+    revenue: Mapped[float | None] = mapped_column(
+        Numeric(14, 2, asdecimal=False), nullable=True
+    )
+    order_count: Mapped[int] = mapped_column(Integer, default=0)
+    settle_amount: Mapped[float | None] = mapped_column(
+        Numeric(14, 2, asdecimal=False), nullable=True
+    )
+    settle_order_count: Mapped[int] = mapped_column(Integer, default=0)
+    refund_amount: Mapped[float | None] = mapped_column(
+        Numeric(14, 2, asdecimal=False), nullable=True
+    )
+    refund_order_count: Mapped[int] = mapped_column(Integer, default=0)
+    roi: Mapped[float | None] = mapped_column(Numeric(10, 4, asdecimal=False), nullable=True)
+    # 原始归一化指标快照（_scope_metrics 输出），字段口径变化时可回溯
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}")
+    # sync=定时同步任务写入；manual=人工补录
+    source: Mapped[str] = mapped_column(String(16), default="sync")
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
 class ApiCallQuota(Base):

@@ -1,0 +1,263 @@
+"""P1-6：调控任务 partial 与错误码兜底。
+
+派工原文：
+- C-8（平台超限错误码）未实测前只做「partial=true 或翻页不完整一律不放行」；
+- 平台超限错误码映射先建空表 + TODO，文案不写「同抖音号已满」；
+- 未知错误提示「平台拒绝，原因待确认」；
+- 验收：partial 场景阻断而非通过。
+
+本文件只覆盖后端可离线验证的部分；C-8 的真实错误码需拿真实账户实测后补映射表。
+"""
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+import app.models  # noqa: F401  注册全部 ORM 表
+from app.core.config import settings
+from app.datasource import qianchuan as qc
+from app.datasource.base import SourceStatus
+from app.db.base import Base
+from app.models.advertising import Advertiser
+from app.schemas import BoostPreviewRequest
+from app.services import boost_service
+from app.services.task_name import is_duplicate_name_error
+
+ADVERTISER_ID = "1750433182156815"
+PLAN_ID = "1765583559262259"
+VALID_ID = "7720435404037832747"
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def _add_account(db) -> None:
+    db.add(
+        Advertiser(
+            advertiser_id=ADVERTISER_ID,
+            name="测试店铺",
+            status="active",
+            auth_status="authorized",
+        )
+    )
+    db.commit()
+
+
+def _payload() -> BoostPreviewRequest:
+    return BoostPreviewRequest(
+        advertiserId=ADVERTISER_ID,
+        materialIds=[VALID_ID],
+        mode="scale",
+        budget=100,
+        duration=4,
+        controlType="live_boost",
+        targetType="video",
+        planId=PLAN_ID,
+        planName="测试直播计划",
+    )
+
+
+class _FakeSource:
+    """最小真实源替身：计划状态/余额正常，在投任务数按用例返回。"""
+
+    def __init__(self, count_result=(0, False, "")):
+        self.count_result = count_result
+        self.count_calls = 0
+
+    def fetch_delivery_status(self, advertiser_id):
+        return {"status": SourceStatus.OK, "data": {"status": "DELIVERY_OK", "budget": 100000}}
+
+    def count_active_control_tasks(self, advertiser_id, marketing_goal, max_wait=None):
+        self.count_calls += 1
+        return self.count_result
+
+    def fetch_balance(self, advertiser_id):
+        return {"status": SourceStatus.OK, "data": {"balance": 100000, "source": "test"}}
+
+
+def _use_real_source(monkeypatch, source) -> None:
+    monkeypatch.setattr(boost_service, "get_metrics_source", lambda db_: source)
+    monkeypatch.setattr(settings, "data_source", "qianchuan")
+    monkeypatch.setattr(settings, "boost_real_execute", True)
+
+
+def _preview(db):
+    return boost_service.build_preview(
+        db, _payload(), light=True, allowed_material_ids={VALID_ID}
+    )
+
+
+# ---------------- 三态：ok / degraded / unavailable ----------------
+
+
+def test_partial_count_degrades_and_blocks(db, monkeypatch):
+    """翻页不完整（degraded）：即便拿到部分计数也必须阻断，不能按 30 个放行。"""
+    _add_account(db)
+    source = _FakeSource(count_result=(30, True, "SMART_BOOST 在投任务拉取失败"))
+    _use_real_source(monkeypatch, source)
+
+    result = _preview(db)
+
+    assert result["activeTaskCountState"] == "degraded"
+    # 部分计数仍回显（只作「至少 N 个」参考），但状态为 degraded、照样阻断
+    assert result["activeTaskCount"] == 30
+    assert "ACTIVE_TASK_COUNT_PARTIAL" in result["blockerCodes"]
+    assert any("取数不完整" in item for item in result["blockers"])
+    # 阻断即不可提交：文案里不能出现未经实测的结论
+    assert all("同抖音号已满" not in item for item in result["blockers"])
+
+
+def test_unknown_count_blocks_with_unknown_code(db, monkeypatch):
+    """完全取不到（unavailable）：保持既有 ACTIVE_TASK_COUNT_UNKNOWN 阻断码。"""
+    _add_account(db)
+    source = _FakeSource(count_result=(None, True, "接口不可用"))
+    _use_real_source(monkeypatch, source)
+
+    result = _preview(db)
+
+    assert result["activeTaskCountState"] == "unavailable"
+    assert "ACTIVE_TASK_COUNT_UNKNOWN" in result["blockerCodes"]
+    assert result["activeTaskCountError"] == "接口不可用"
+
+
+def test_complete_count_passes(db, monkeypatch):
+    """完整计数 39 个：只警告不阻断，state=ok。"""
+    _add_account(db)
+    _use_real_source(monkeypatch, _FakeSource(count_result=(39, False, "")))
+
+    result = _preview(db)
+
+    assert result["activeTaskCountState"] == "ok"
+    assert result["activeTaskCount"] == 39
+    assert "ACTIVE_TASK_COUNT_UNKNOWN" not in result["blockerCodes"]
+    assert "ACTIVE_TASK_COUNT_PARTIAL" not in result["blockerCodes"]
+
+
+def test_state_never_returns_unknown_literal(db, monkeypatch):
+    """mock 数据源也要给出三态之一（不能出现历史遗留的 unknown 字面量）。"""
+    _add_account(db)
+    monkeypatch.setattr(settings, "data_source", "mock")
+
+    result = _preview(db)
+
+    assert result["activeTaskCountState"] in ("ok", "degraded", "unavailable")
+    # mock 不参与阻断：没有真实任务数，也不该拦人
+    assert "ACTIVE_TASK_COUNT_UNKNOWN" not in result["blockerCodes"]
+    assert "ACTIVE_TASK_COUNT_PARTIAL" not in result["blockerCodes"]
+
+
+# ---------------- fetch_control_tasks 的 partial 回传 ----------------
+
+
+class _SceneFailSource(qc.QianchuanSource):
+    """按 scene 制造失败：用于验证 partial 不会被 EMPTY 吞掉。"""
+
+    def __init__(self, fail_scenes: set[str], rows: dict[str, int] | None = None):
+        super().__init__(db=None, access_token="token")
+        self.fail_scenes = fail_scenes
+        self.rows = rows or {}
+
+    def _get_api(self, path, params, ttl=None, max_wait=None):  # noqa: D102 - 测试替身
+        scene = str(params.get("scene") or "")
+        if scene in self.fail_scenes:
+            return {"status": SourceStatus.ERROR, "code": 40100, "message": f"{scene} 超频"}
+        total = int(self.rows.get(scene, 0))
+        page = int(params.get("page") or 1)
+        size = qc.CONTROL_TASK_PAGE_SIZE
+        start = (page - 1) * size
+        items = [{"id": f"{scene}-{i}"} for i in range(start, min(total, start + size))]
+        return {
+            "status": SourceStatus.OK if items else SourceStatus.EMPTY,
+            "data": {"task_list": items},
+        }
+
+
+def test_fetch_control_tasks_empty_keeps_partial_flag():
+    """全部结果为空但有场景失败：EMPTY 也要回 partial=true，调用方不得当成「没有任务」。"""
+    source = _SceneFailSource({"SMART_BOOST"}, rows={"MATERIAL_ADD_BUDGET": 0})
+
+    result = source.fetch_control_tasks(ADVERTISER_ID, PLAN_ID, "LIVE_PROM_GOODS")
+
+    assert result["status"] == SourceStatus.EMPTY
+    assert result["data"]["partial"] is True
+    assert result["data"]["messages"]
+    assert "SMART_BOOST 超频" in " ".join(result["data"]["messages"])
+
+
+def test_fetch_control_tasks_ok_marks_partial_when_scene_failed():
+    source = _SceneFailSource({"SMART_BOOST"}, rows={"MATERIAL_ADD_BUDGET": 3})
+
+    result = source.fetch_control_tasks(ADVERTISER_ID, PLAN_ID, "LIVE_PROM_GOODS")
+
+    assert result["status"] == SourceStatus.OK
+    assert result["data"]["partial"] is True
+    assert len(result["data"]["items"]) == 3
+
+
+# ---------------- 错误码兜底与文案 ----------------
+
+
+def test_error_code_table_is_empty_and_documented():
+    """C-8 未实测：映射表必须是空表，避免臆造平台文案。"""
+    assert qc.CONTROL_TASK_ERROR_CODES == {}
+
+
+def test_unknown_platform_error_uses_pending_wording():
+    text, raw = qc.normalize_control_error(310001, "some platform message")
+
+    assert "平台拒绝，原因待确认" in text
+    assert "310001" in text
+    assert "some platform message" in text
+    assert "同抖音号已满" not in text
+    assert raw == "some platform message"
+
+
+def test_mapped_error_code_uses_mapping_text(monkeypatch):
+    monkeypatch.setitem(qc.CONTROL_TASK_ERROR_CODES, 310001, "已达平台调控任务上限")
+
+    text, _ = qc.normalize_control_error(310001, "raw")
+
+    assert text.startswith("已达平台调控任务上限")
+    assert "310001" in text
+
+
+def test_network_error_keeps_raw_message_for_outcome_unknown():
+    """没有 code = 平台没应答，不能判成「平台拒绝」，否则重试会建出重复任务。"""
+    text, raw = qc.normalize_control_error(None, "网络异常: timed out")
+
+    assert text == "网络异常: timed out"
+    assert raw == "网络异常: timed out"
+    assert "平台拒绝" not in text
+
+
+def test_create_control_task_keeps_platform_message(monkeypatch):
+    """业务拒绝：用户文案归一化，平台原文保留在 platformMessage 供幂等判定。"""
+    source = qc.QianchuanSource(db=None, access_token="token")
+    monkeypatch.setattr(
+        source,
+        "_post_api",
+        lambda path, payload: {
+            "status": SourceStatus.ERROR,
+            "code": 40000,
+            "message": "计划名称不能重复",
+        },
+    )
+
+    result = source.create_control_task({"advertiser_id": int(ADVERTISER_ID)})
+
+    assert result["status"] == SourceStatus.ERROR
+    assert "平台拒绝，原因待确认" in result["message"]
+    assert result["platformMessage"] == "计划名称不能重复"
+    # 同名判定必须仍能识别（依赖平台原文）
+    assert is_duplicate_name_error(result["code"], result["platformMessage"]) is True
+    assert "同抖音号已满" not in result["message"]

@@ -106,6 +106,13 @@ PRODUCT_PLAN_MAX_PAGES = 20
 CONTROL_TASK_PAGE_SIZE = 100
 CONTROL_TASK_MAX_PAGES = 10
 CONTROL_TASK_ACTIVE = "PROCESSING"
+# 调控任务超限/业务拒绝错误码 → 用户可读文案。
+# 目前故意留空：C-8（平台超限错误码实测）未完成前不臆造平台口径，
+# 未命中映射的错误码统一回「平台拒绝，原因待确认」，只附带 code 与平台原文。
+# TODO(C-8): 拿到真实账户后实测 control_task/create 的在投任务超限、可用余额不足、
+# 计划状态不符、素材已被调控等拒绝场景，逐项确认 code 后再补映射文案；
+# 未拿到实测依据前禁止写「同抖音号已满」这类结论性文案。
+CONTROL_TASK_ERROR_CODES: dict[int, str] = {}
 # control_task/list 的调控指标字段（官方 27 个 *_assist 指标中的常用子集）。
 # 不带 fields 时 metrics 恒为 null；带了才返回任务级调控消耗 / 成交 / 净成交 / ROI。
 CONTROL_TASK_HOURLY_FIELDS = ["stat_cost_for_roi2_assist"]
@@ -187,6 +194,9 @@ DIMENSION_PATHS: dict[str, str | None] = {
 }
 
 PERMISSION_DENIED_CODE = 40002
+# overall_video/create 的应用级权限缺失码：与 40002（账户无权限）区分，
+# 出现该码说明应用没申请「乘方商品计划创编」能力，重试无意义，需走开放平台申请。
+OVERALL_VIDEO_PERMISSION_DENIED_CODE = 200000064
 RATE_LIMIT_CODE = 40100
 MAX_RETRY = 3
 
@@ -494,14 +504,21 @@ class QianchuanSource(MetricsSource):
         return payload
 
     def _request_range_scope(
-        self, advertiser_id: str, start_date: date, end_date: date, promotion_scope: str, conf: dict
+        self,
+        advertiser_id: str,
+        start_date: date,
+        end_date: date,
+        promotion_scope: str,
+        conf: dict,
+        data_period: str | None = None,
     ) -> dict:
         limiter.set_label("report/range")
         cost_field = conf["cost_field"]
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
-            "data_period": settings.report_data_period,
+            # 默认跟随业务分区；显式传入时用于历史冷备（如 UNI_DATA），不污染默认口径
+            "data_period": data_period or settings.report_data_period,
             "dimensions": json.dumps([]),
             "metrics": json.dumps([cost_field] + COMMON_METRICS),
             "filters": json.dumps([]),
@@ -561,6 +578,34 @@ class QianchuanSource(MetricsSource):
         return {"status": SourceStatus.ERROR, "code": None, "message": last_error}
 
     # ---------- 报表契约自检（config/get） ----------
+    def fetch_scope_summary(
+        self,
+        advertiser_id: str,
+        start_date: date,
+        end_date: date,
+        data_period: str,
+        promotion_scope: str,
+    ) -> dict:
+        """按显式 data_period 取单个口径的区间汇总（P1-4 历史冷备同步专用）。
+
+        与 fetch_range_summary 的区别：
+        - 不读 settings.report_data_period，由调用方指定分区（冷备固定写 UNI_DATA）；
+        - 不写区间缓存，避免冷备请求挤占默认口径的缓存位；
+        - 只做一次范围校验外的原样回传，业务合计仍由调用方决定是否使用。
+        """
+        conf = SCOPES.get(promotion_scope)
+        if not conf:
+            return {
+                "status": SourceStatus.ERROR,
+                "code": None,
+                "message": f"不支持的口径：{promotion_scope}",
+            }
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少千川 access_token"}
+        return self._request_range_scope(
+            advertiser_id, start_date, end_date, promotion_scope, conf, data_period=data_period
+        )
+
     def fetch_report_config(self, advertiser_id: str, data_topic: str) -> dict:
         """按 data_topic 读取官方字段声明（metrics / dimensions / query_limit）。
 
@@ -998,6 +1043,9 @@ class QianchuanSource(MetricsSource):
                 "status": SourceStatus.EMPTY,
                 "code": 0,
                 "message": "；".join(messages) or default_message,
+                # EMPTY 也可能是「部分场景拉取失败、其余确实为空」，
+                # partial 必须一并回传，调用方不得把不完整结果当「没有任务」
+                "data": {"items": [], "activeCount": 0, "partial": bool(messages), "messages": messages},
             }
         items = sorted(
             tasks.values(),
@@ -1304,6 +1352,16 @@ class QianchuanSource(MetricsSource):
             {"advertiser_id": int(advertiser_id), **payload},
         )
         if result["status"] != SourceStatus.OK:
+            if result.get("code") == OVERALL_VIDEO_PERMISSION_DENIED_CODE:
+                return {
+                    **result,
+                    "message": (
+                        "应用未开通 overall_video/create 接口权限（"
+                        f"{OVERALL_VIDEO_PERMISSION_DENIED_CODE}）：请在千川开放平台为应用申请"
+                        "「乘方商品计划创编」权限后重试，本次未创建任何计划"
+                    ),
+                    "platformMessage": str(result.get("message") or ""),
+                }
             return result
         data = result.get("data") or {}
         ad_id = data.get("ad_id") or data.get("id")
@@ -1335,7 +1393,11 @@ class QianchuanSource(MetricsSource):
         """创建调控任务。payload 为官方 create 接口的原始 JSON 字段。"""
         result = self._post_api(CONTROL_TASK_CREATE_PATH, payload)
         if result["status"] != SourceStatus.OK:
-            return result
+            if result["status"] == SourceStatus.ERROR:
+                # 业务拒绝：统一文案，平台原文另存 platformMessage 供幂等判定/排查
+                message, raw = normalize_control_error(result.get("code"), result.get("message"))
+                return {**result, "message": message, "platformMessage": raw}
+            return {**result, "platformMessage": str(result.get("message") or "")}
         data = result.get("data") or {}
         # 实测 create 应答的数据体是 {"id": 任务ID}；旧文档写作 task_id/control_task_id，三者都兼容
         task_id = data.get("id") or data.get("task_id") or data.get("control_task_id")
@@ -2077,6 +2139,33 @@ class QianchuanSource(MetricsSource):
                 )
             )
         return rows
+
+
+def normalize_control_error(code, message: str) -> tuple[str, str]:
+    """把调控写接口失败应答归一化成（给用户看的文案, 平台原文）。
+
+    C-8（平台超限错误码）未实测前，不把任何未经证实的原因写进文案：
+    - 命中 CONTROL_TASK_ERROR_CODES 的按映射文案输出；
+    - 有业务错误码但未命中映射：统一「平台拒绝，原因待确认」，并保留 code 与平台原文；
+    - 没有 code（网络超时/断连）：保留原文，交给上层按「结果未知」回查，不能判成平台拒绝。
+    """
+    raw = str(message or "").strip()
+    try:
+        code_int = int(code) if code is not None else None
+    except (TypeError, ValueError):
+        code_int = None
+    if code_int is None:
+        return (raw or "写接口调用失败，原因待确认"), raw
+    mapped = CONTROL_TASK_ERROR_CODES.get(code_int)
+    if mapped:
+        text = f"{mapped}（code={code_int}"
+        if raw:
+            text += f"，原文：{raw}"
+        return f"{text}）", raw
+    text = f"平台拒绝，原因待确认（code={code_int}"
+    if raw:
+        text += f"，原文：{raw}"
+    return f"{text}）", raw
 
 
 def _plan_update_result(result: dict, label: str) -> dict:
