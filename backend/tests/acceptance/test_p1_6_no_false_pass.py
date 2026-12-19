@@ -10,7 +10,7 @@ from datetime import date, timedelta
 import pytest
 
 from app.services import product_catalog_service as pcs
-from tests.acceptance.conftest import ADV_NORMAL, p1_contract
+from tests.acceptance.conftest import ADV_NORMAL, assert_testid_contract, p1_contract
 
 
 def test_p1_6_01_partial_accounts_never_aggregate_to_ok():
@@ -302,4 +302,43 @@ def test_p1_6_05_pagination_truncation_must_be_signalled(monkeypatch):
     # 期望：返回值里能拿到「还有 3 页未取」的信号
     assert getattr(rows, "truncated", None) is True or "截断" in (error or ""), (
         "P1-6-05：翻页达到上限后没有任何截断信号，调用方会把不完整榜单当成完整数据"
+    )
+
+
+def test_p1_6_08_product_plan_error_blocks_rendering(frontend_sources):
+    """P1-6-08 商品面板计划列表 partial/error：错误块透出 message、列表与 total 清空、data.plans 不渲染。
+
+    验证层级说明：本用例是**静态源码断言**，能验到「节点存在 + 取值域 + 错误态清空/total 归零 +
+    data.plans 只诊断」的实现约束；真实 partial 响应下的渲染效果（错误块是否真的盖住表格）
+    无法在纯 pytest 里验证，留手工证据（见 manual-evidence.md P1-6 表格），不硬造通过。
+    """
+    text = assert_testid_contract(frontend_sources, "product_plan_error", "P1-6-08")
+
+    # ① partial / error 两种失败态都要能表达
+    for value in p1_contract.PRODUCT_PLAN_ERROR_STATE_VALUES:
+        assert value in text, (
+            f"P1-6-08：qc-product-plan-error 没有实现 data-state={value!r}"
+        )
+
+    # ② 错误块必须把后端 message 透出给人看，不能只有一句「失败」
+    assert "planListErrorMessage" in text and "{{ planListErrorMessage }}" in text, (
+        "P1-6-08：错误块必须渲染后端 message（planListErrorMessage），否则用户无法排查"
+    )
+
+    # ③ 列表必须被阻断：错误态下不展示计划表
+    assert "已阻断，未展示计划列表" in text, (
+        "P1-6-08：错误态必须明确写出计划列表已阻断，不能悄悄留空表格"
+    )
+    assert "未展示计划数据" in text, (
+        "P1-6-08：空态文案必须区分「取数失败」与「所选周期没有计划」"
+    )
+
+    # ④ 错误分支必须清空 plans / total，不能留着上次数据冒充本次结果
+    assert "plans: []" in text and "total: 0" in text, (
+        "P1-6-08：错误分支必须把 plans 清空、total 归零"
+    )
+
+    # ⑤ data.plans 只用于诊断，绝不渲染
+    assert "仅用于诊断，不渲染" in text, (
+        "P1-6-08：必须显式声明 data.plans 仅用于诊断不渲染（strict 失败时会带回部分数据）"
     )

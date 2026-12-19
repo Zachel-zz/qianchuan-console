@@ -116,9 +116,10 @@ def test_p1_5_06_four_state_switches_testid_and_domains(frontend_sources):
         "state_boost_real_execute": "BOOST_REAL_EXECUTE",
         "state_auto_boost_real_execute": "AUTO_BOOST_REAL_EXECUTE",
     }
+    render_file = p1_contract.SWITCH_RENDER_FILE
 
     for key, field in expected_fields.items():
-        text = assert_testid_contract(frontend_sources, key, "P1-5-06")
+        text = assert_testid_contract(frontend_sources, key, "P1-5-06", render_file=render_file)
         assert field in text, (
             f"P1-5-06：{p1_contract.DATA_TESTID[key]} 必须带 data-field=\"{field}\"，"
             "否则无法定位是哪个开关取不到值"
@@ -126,7 +127,10 @@ def test_p1_5_06_four_state_switches_testid_and_domains(frontend_sources):
 
     # 关键：auto_boost_real_execute 取不到时必须能表达「未知」，不能被压缩成 disabled
     auto_text = assert_testid_contract(
-        frontend_sources, "state_auto_boost_real_execute", "P1-5-06"
+        frontend_sources,
+        "state_auto_boost_real_execute",
+        "P1-5-06",
+        render_file=render_file,
     )
     domain = p1_contract.DATA_TESTID_ATTRIBUTES["state_auto_boost_real_execute"][
         p1_contract.DATA_STATE_ATTRIBUTE

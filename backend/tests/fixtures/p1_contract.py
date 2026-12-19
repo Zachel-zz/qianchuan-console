@@ -397,6 +397,8 @@ DATA_TESTID = {
     "state_auto_boost_real_execute": "qc-state-auto-boost-real-execute",
     # ---- 行内待核 ----
     "caliber_pending": "qc-caliber-pending",
+    # ---- 批量页商品面板：计划列表 strict 失败 ----
+    "product_plan_error": "qc-product-plan-error",
 }
 
 # testid -> 必须携带的属性与取值域；None 表示只要求属性存在，不限定取值。
@@ -446,7 +448,15 @@ DATA_TESTID_ATTRIBUTES = {
         "data-scope": ("material", "product"),
         DATA_STATE_ATTRIBUTE: ("pending",),
     },
+    "product_plan_error": {DATA_STATE_ATTRIBUTE: ("partial", "error")},
 }
+
+# 商品面板计划列表失败态口径（前端 2026-12-19 确认，`ProductBoostPanel.vue`）：
+# ERROR/partial 时展示错误块并透出 message，计划列表与 total 清空，data.plans 只做诊断不渲染。
+PRODUCT_PLAN_ERROR_FILE = "components/batch/ProductBoostPanel.vue"
+PRODUCT_PLAN_ERROR_STATE_VALUES = ("partial", "error")
+# 四态开关的 data-* 由 v-for 渲染在顶栏模板上，属性断言需同时看渲染文件
+SWITCH_RENDER_FILE = "layouts/DefaultLayout.vue"
 
 # 口径就绪横幅的降级链：m0-status → binding-report-fallback → 显示「口径状态不可用」。
 # 后端没有 /system/readiness；就绪判定只看 /m0/status 的 readiness，空库也必须完整结构。
@@ -535,6 +545,7 @@ CASE_IDS = {
         "P1-6-05 素材报表翻页截断没有 truncated 标记（遗留风险，xfail）",
         "P1-6-06 control-tasks 分页截断：上游 partial=true 必须原样透传，不得吞成 false",
         "P1-6-07 直播大屏调控任务取数失败：必须标 partial=true 且带原因（不得当成没有任务）",
+        "P1-6-08 商品面板计划列表 partial/error：错误块透出 message、列表与 total 清空、data.plans 不渲染",
     ],
     "P1-8": [
         "P1-8-01 五要素口径与 action_service 一致（对象/动作/责任人/截止/停止条件）",

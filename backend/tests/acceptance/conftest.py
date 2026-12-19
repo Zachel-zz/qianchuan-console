@@ -279,16 +279,39 @@ def _testid_hits(sources: dict[Path, str], testid: str) -> list[Path]:
     return [path for path, text in sources.items() if testid in text]
 
 
-def assert_testid_contract(sources: dict[Path, str], key: str, case_id: str) -> str:
-    """断言 testid 已落地，且约定属性都出现；返回命中文件内容（供取值域检查）。"""
+def _find_source(sources: dict[Path, str], relative: str) -> str:
+    """按仓库相对路径取源码（sources 的键是绝对路径）。"""
+    for path, text in sources.items():
+        if path.as_posix().endswith(relative):
+            return text
+    return ""
+
+
+def assert_testid_contract(
+    sources: dict[Path, str], key: str, case_id: str, render_file: str | None = None
+) -> str:
+    """断言 testid 已落地，且约定属性都出现；返回命中文件内容（供取值域检查）。
+
+    render_file：testid 由 v-for 列表渲染时（`:data-testid="item.testId"`），
+    data-* 属性写在渲染模板上而不是 testid 字面量所在文件里，需把模板一起纳入检查。
+    """
     testid = p1_contract.DATA_TESTID[key]
     hits = _testid_hits(sources, testid)
     assert hits, f"{case_id}：前端缺少契约节点 data-testid=\"{testid}\"（{key}）"
 
     text = "\n".join(sources[path] for path in hits)
+    scope = text
+    if render_file:
+        rendered = _find_source(sources, render_file)
+        assert rendered, (
+            f"{case_id}：找不到渲染模板 {render_file}，无法确认 {testid} 的 data-* 绑定"
+        )
+        scope = f"{text}\n{rendered}"
     for attribute in (p1_contract.DATA_TESTID_ATTRIBUTES.get(key) or {}):
-        assert attribute in text, (
-            f"{case_id}：{testid} 缺少约定属性 {attribute}，前端无法被断言"
+        assert attribute in scope, (
+            f"{case_id}：{testid} 缺少约定属性 {attribute}"
+            f"（已检查 {[p.name for p in hits]}"
+            f"{' 与 ' + render_file if render_file else ''}），前端无法被断言"
         )
     return text
 

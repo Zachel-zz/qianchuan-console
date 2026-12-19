@@ -5,17 +5,18 @@
 - 自动化用例：`backend/tests/acceptance/`
 - 真实环境脚本：`backend/tests/acceptance/real_env/`（默认全部跳过，需 `QC_REAL_ENV=1`）
 - 分支：`feat/p1-test`；本目录只新增用例，不改 `backend/tests/test_p0_*`、不改业务代码、不改 `conftest.py`
+- 前端：已合入 `feat/p1-frontend` @ `7d037be`（仅为能执行前端 data-testid 断言，非本分支自有改动）
 
 ## 1. 本次自动化执行结果（实际运行，非推测）
 
-验证基线：后端 `feat/p1-backend` 的 `7c985f8`（`fix(p1): 空库 readiness 补齐 thresholds`），
-把本分支的 `tests/acceptance/` 与 `tests/fixtures/` 拷到该基线快照后执行：
+验证基线：后端 `feat/p1-backend` @ `7c985f8` + 前端 `feat/p1-frontend` @ `7d037be`，
+把本分支的 `tests/acceptance/` 与 `tests/fixtures/` 拷到该组合快照后执行：
 
 ```bash
 cd backend && pytest tests -q
-# 162 passed, 14 skipped, 1 xfailed（共 177 条）
-# 其中验收用例 61 条：46 passed, 14 skipped, 1 xfailed
-# 无失败：P1-1-BUG-02 已修复转绿
+# 169 passed, 1 failed, 7 skipped, 1 xfailed（共 178 条）
+# 其中验收用例 62 条：53 passed, 1 failed, 7 skipped, 1 xfailed
+# 唯一失败：test_p1_1_banner_matrix.py::test_p1_1_06_readiness_banner_degradation_chain
 ```
 
 说明：`backend/requirements.txt` 锁定的 uvicorn/fastapi 版本在本沙箱镜像中不可得，
@@ -23,25 +24,19 @@ cd backend && pytest tests -q
 **运行机发布前请用 `pip install -r requirements.txt -r requirements-dev.txt` 重跑一遍**。
 
 本轮变更：
-- `P1-1-02` 转绿：空库 `readiness` 已带 `thresholds {alert:0.95, stop:0.80}`，断言未放宽。
-- `P1-8-03` / `P1-8-05` 由 skip 改为**真实断言**（出口改为 `/api/v1/batch/actions`）。
-- 新增 `P1-8-06`（五要素缺项 ×5 + 齐全 ×1）。
+- 前端 7 条由 skip 转为真实断言：**6 通过，1 失败**（`P1-1-06`，见下方缺陷）。
+- 新增 testid `qc-product-plan-error` 与用例 `P1-6-08`（商品面板计划列表 partial/error 阻断渲染）。
+- 调整 `assert_testid_contract`：四态开关的 `data-*` 由 `v-for` 渲染在 `DefaultLayout.vue`，
+  属性断言改为「testid 字面量文件 + 渲染模板」一起检查（不是放宽，而是按真实渲染方式校验）。
 
-在 `feat/p1-test`（后端 P1 未合入）直接跑会有 17 条失败，全部属于「后端改动未合入」，
-不是用例缺陷（涉及 readiness/contract/control-tasks partial/meta-system/动作台账）。
+在 `feat/p1-test` 合并后（后端 P1 未合入）直接跑：87 passed / 16 failed / 7 skipped / 1 xfailed，
+16 条失败全部属于「后端改动未合入」，不是用例缺陷。
 
-跳过项（全部是「分支未合入 / 无真实账户」，不是通过）：
+跳过项（只剩真实环境，不是通过）：
 
 | 用例 | 跳过原因 |
 |---|---|
-| P1-1-05 / P1-1-06 | 前端分支未合入（`feat/p1-frontend` 未并入本分支，`frontend/src` 无 `data-testid`） |
-| P1-2-07 / P1-2-08 | 同上 |
-| P1-5-05 / P1-5-06 | 同上 |
-| P1-REAL-04 | 同上 |
 | P1-REAL-01/02/03（真实环境） | 无千川凭证与运行机网络（7 条） |
-
-前端相关共 7 条 skip，统一原因「前端分支未合入」；前端 P1 已在 `feat/p1-frontend` 完成
-（`npm run build` 通过），合入后这 7 条会自动转为真实断言，无需改测试。
 
 仍需真实账户才能验的口径：**C-8 平台「同一抖音号 40 个在投任务」**。当前代码把 40 当
 「本地保守阈值」并显式标注「平台是否按同一抖音号限制 40 个尚未实测」，本地只能验阻断
@@ -49,9 +44,16 @@ cd backend && pytest tests -q
 
 已知缺陷：
 
+- **P1-1-BUG-03（本轮新增，前端）** `CaliberStatusBanner.vue` 的 `data-source` 只实现了
+  `m0-status` / `error` 两级，缺契约里确认过的中间级 `binding-report-fallback`
+  （源码注释写明「readiness 只认 /m0/status；不再从 binding-report 反推」）。
+  断言位置 `test_p1_1_banner_matrix.py:185-196`。
+  需要口径裁决：①前端补 fallback；或 ②确认后端 `/m0/status` 空库已 500 修复、中间级作废，
+  由前端/产品正式把 `data-source` 取值域改为两级后，再改 `p1_contract.py`。
+  在裁决前不放宽断言。
 - **P1-5-BUG-01（已修复）** `meta/system` 已补 `autoBoostRealExecute` 与 `autoBoostNotice`。
 - **P1-1-BUG-02（已修复，`7c985f8`）** 空库 `readiness` 补齐 `thresholds`，
-  `test_p1_1_02`（断言位置 `test_p1_1_banner_matrix.py:78-81`）转绿。
+  `test_p1_1_02` 转绿。
 
 ## 2. 手工证据（需在运行机 / 真实环境执行）
 
@@ -99,6 +101,7 @@ cd backend && pytest tests -q
 | partial | 刷新时让其中一个账户失败 | 页面显示「部分成功」，不显示「通过」 | 未执行 |
 | 翻页截断 | 构造 `total_page > MAX_SESSION_PAGES` 的账户 | 显示「数据可能被截断」，不判通过 | 未执行（**当前无截断标记，见遗留风险 R1**） |
 | 接口异常 | 断开千川或注入 40100 | 显示接口异常原因，不判通过 | 未执行 |
+| 商品计划 partial/error | 让 `/product-plans` 返回 `ERROR` 或 `partial=true` | 出现 `qc-product-plan-error`（`data-state=partial\|error`）+ message，计划表格与在投统计为空，`total` 为 0，`data.plans` 不出现在页面上 | 未执行（静态断言已覆盖节点/清空逻辑，渲染效果需人工确认） |
 
 接口级证据（已自动化）：`/api/v1/refresh` 对 120 天跨度返回 400（90 天上限）；
 `/api/v1/catalog-library/products` 对 181 天返回 400（180 天上限）；刷新汇总 status 优先级 ok < partial < error；
@@ -160,6 +163,8 @@ pytest tests/acceptance/real_env -q -s
    当前用例只校验 24h 分支，不对 72h 做断言（避免把待定口径写成契约）。
 8. **R8 关闭权限模型未定**：`_can_close` 现为「创建人本人或管理员」，代码内有 TODO；
    用例只验证「无 batch:execute 的角色 403」，不假定「责任人本人可关闭」等未定规则。
+9. **R9 就绪横幅降级链口径待裁决（P1-1-BUG-03）**：契约三档 vs 前端两档。裁决后只改
+   `p1_contract.py` 的 `BANNER_READINESS_SOURCE_ORDER` / `DATA_TESTID_ATTRIBUTES`，或用例随前端补齐。
 
 ## 4. 就绪判定与 system/contract 已确认口径（后端 2026-12-19）
 
@@ -210,10 +215,13 @@ pytest tests/acceptance/real_env -q -s
 | 四态 | `qc-state-boost-real-execute` | `data-state=enabled\|disabled\|unknown`、`data-field=BOOST_REAL_EXECUTE` | P1-5-06 |
 | 四态 | `qc-state-auto-boost-real-execute` | `data-state=enabled\|disabled\|unknown`、`data-field=AUTO_BOOST_REAL_EXECUTE` | P1-5-06 |
 | 行内 | `qc-caliber-pending` | `data-scope=material\|product`、`data-state=pending` | P1-2-08 |
+| 商品面板 | `qc-product-plan-error` | `data-state=partial\|error`，块内透出 message；计划列表与 `total` 清空；`data.plans` 仅诊断不渲染 | P1-6-08 |
+| 额外 | `qc-banner-health` | `data-source=health`、`data-state`（前端自加的 `/health` 展示，非 P1 契约项） | 未纳入断言 |
 
-降级链（`/m0/status` 取不到的场景）：`m0-status` → `binding-report-fallback` → 显示
-「口径状态不可用」（`data-source=error`）。readiness 字段级口径已按 `/m0/status` 确认，
-用例（P1-1-02）已对后端字段做真实断言；前端 7 条仍因分支未合入而 skip。
+降级链（`/m0/status` 取不到的场景）：契约要求 `m0-status` → `binding-report-fallback` → `error`；
+实际前端只实现 `m0-status` / `error` 两级（缺陷 P1-1-BUG-03，待口径裁决）。
+readiness 字段级口径已按 `/m0/status` 确认，P1-1-02 已对后端字段做真实断言；
+前端 7 条已随 `feat/p1-frontend` 合入转为真实断言（6 通过 / 1 失败）。
 
 ## 6. PR 描述用验收用例 ID
 
