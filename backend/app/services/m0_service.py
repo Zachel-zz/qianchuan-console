@@ -1176,6 +1176,15 @@ def compute_binding_report(db: Session) -> dict[str, Any]:
     registry = registry_report(db)
     window = _binding_window(db)
     if window is None:
+        # 空库（未落任何素材级快照）也要返回完整结构：
+        # /m0/status 直接读 binding / mixedScope / tableStats 等键，缺一个就 500。
+        empty_mixed = {"count": 0, "rate": 0.0, "top": []}
+        element_names = {
+            "materialId": "素材ID",
+            "planId": "计划ID",
+            "sessionId": "场次ID",
+            "skuVersion": "SKU版本",
+        }
         return {
             "generatedAt": generated_at.isoformat(timespec="seconds"),
             "window": None,
@@ -1185,8 +1194,45 @@ def compute_binding_report(db: Session) -> dict[str, Any]:
                 "bindingRate": 0.0,
                 "message": "库内没有素材级快照，无法校验四要素绑定率",
             },
+            "binding": {
+                "denominator": 0,
+                "allFour": 0,
+                "rate": 0.0,
+                "threeOfFour": {
+                    "bound": 0,
+                    "rate": 0.0,
+                    "note": "仅素材ID+计划ID+场次ID，不含 SKU 版本；用于区分「SKU缺口」与「场次对齐缺口」",
+                },
+                "elements": {
+                    key: {"name": name, "bound": 0, "rate": 0.0}
+                    for key, name in element_names.items()
+                },
+                "sessionConfidence": {
+                    "bound": 0,
+                    "highConfidence": 0,
+                    "inferred": 0,
+                    "highConfidenceRate": 0.0,
+                    "note": "高置信=桥表 max(confidence) ≥0.8；推断对齐的场次绑定不能单独支撑强归因",
+                },
+                "byAdvertiser": [],
+                "samples": [],
+            },
+            "mixedScope": empty_mixed,
+            "materialIdPlaceholders": _placeholder_material_stats(db),
+            "bindingRules": BINDING_RULES,
+            "gaps": [
+                {
+                    "code": "snapshot",
+                    "item": "素材级快照",
+                    "impact": "库内没有素材级快照，四要素绑定率无法计算",
+                    "detail": "先完成一轮 live_cost_snapshots（scope=material）采集后再看绑定率",
+                }
+            ],
+            "freshness": _freshness(db),
             "registry": registry,
             "fieldInventory": field_inventory(),
+            "tableStats": _table_stats(db),
+            "acceptance": _acceptance(registry, 0.0, empty_mixed, 0, 0),
         }
     start, end = window
     materials = _in_play_materials(db, start, end)

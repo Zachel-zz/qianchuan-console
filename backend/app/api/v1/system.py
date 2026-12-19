@@ -225,6 +225,15 @@ def system_meta():
             if settings.boost_real_execute
             else "真实执行未开启：只做预校验与模拟记录，不会下单"
         ),
+        # 自动追投真实执行开关（AUTO_BOOST_REAL_EXECUTE），默认 false：
+        # 必须与 boostRealExecute 同时为 true 才会真正建单（见 auto_boost_service._real_execute）
+        # 前端四态标签直接读该字段；缺字段会回落 false，把「未知」显示成「关闭」
+        "autoBoostRealExecute": bool(settings.auto_boost_real_execute),
+        "autoBoostNotice": (
+            "自动追投真实执行已开启：自动追投命中后会调用千川建单"
+            if settings.auto_boost_real_execute and settings.boost_real_execute
+            else "自动追投真实执行未开启：只做判断与记录，不会建单"
+        ),
         "maxBatchSize": settings.max_batch_size,
         "hourlyCallLimit": settings.account_hourly_call_limit,
         "cooldownSeconds": settings.plan_cooldown_seconds,

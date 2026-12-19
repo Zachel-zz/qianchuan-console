@@ -92,6 +92,11 @@ def test_system_meta_exposes_three_scopes_and_current_period():
     assert [item["value"] for item in payload["promotionScopes"]] == ["live", "product", "total"]
     assert payload["reportDataPeriod"] == settings.report_data_period
     assert payload["reportDataPeriod"] in ALLOWED_DATA_PERIODS
+    # 四态开关：数据源 / 批量执行器 / 调控真实执行 / 自动追投真实执行必须同名同义常驻，
+    # 缺字段会让前端回落 false，把「未知」显示成「关闭」（P1-5-BUG-01）
+    for key in ("dataSource", "executor", "boostRealExecute", "autoBoostRealExecute"):
+        assert key in payload, f"/meta/system 缺少 {key}"
+    assert isinstance(payload["autoBoostRealExecute"], bool)
 
 
 # ---------------- 2. overall_video 请求体字段与权限码 ----------------
@@ -187,9 +192,14 @@ class _FakeTaskSource:
     def fetch_delivery_status(self, advertiser_id):
         from app.datasource.base import SourceStatus
 
-        return {"status": SourceStatus.OK, "data": {"status": "DELIVERY_OK", "budget": 100000}}
+        return {
+            "status": SourceStatus.OK,
+            "data": {"status": "DELIVERY_OK", "budget": 100000, "plan_id": PLAN_ID},
+        }
 
-    def count_active_control_tasks(self, advertiser_id, marketing_goal, max_wait=None):
+    def count_active_control_tasks(
+        self, advertiser_id, marketing_goal, plan_ids=None, max_wait=None
+    ):
         return sum(self.counts.values()), False, ""
 
     def fetch_balance(self, advertiser_id):

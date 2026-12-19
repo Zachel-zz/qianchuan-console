@@ -75,9 +75,14 @@ class _FakeSource:
         self.count_calls = 0
 
     def fetch_delivery_status(self, advertiser_id):
-        return {"status": SourceStatus.OK, "data": {"status": "DELIVERY_OK", "budget": 100000}}
+        return {
+            "status": SourceStatus.OK,
+            "data": {"status": "DELIVERY_OK", "budget": 100000, "plan_id": PLAN_ID},
+        }
 
-    def count_active_control_tasks(self, advertiser_id, marketing_goal, max_wait=None):
+    def count_active_control_tasks(
+        self, advertiser_id, marketing_goal, plan_ids=None, max_wait=None
+    ):
         self.count_calls += 1
         return self.count_result
 
@@ -202,6 +207,97 @@ def test_fetch_control_tasks_ok_marks_partial_when_scene_failed():
     assert result["status"] == SourceStatus.OK
     assert result["data"]["partial"] is True
     assert len(result["data"]["items"]) == 3
+
+
+def test_fetch_control_tasks_requires_ad_id():
+    """P0-5 前提已否证：平台没有账户维度任务列表，plan_id 为空必须报错而不是静默查全账户。"""
+    source = _SceneFailSource(set(), rows={"MATERIAL_ADD_BUDGET": 3})
+
+    result = source.fetch_control_tasks(ADVERTISER_ID, "", "LIVE_PROM_GOODS")
+
+    assert result["status"] == SourceStatus.ERROR
+    assert "ad_id 必填" in result["message"]
+
+
+class _PerPlanSource(qc.QianchuanSource):
+    """按 ad_id 返回在投任务数的假源：用于验证客户端逐计划求和。"""
+
+    def __init__(self, per_plan: dict[str, dict[str, int]], fail_plan: str = ""):
+        super().__init__(db=None, access_token="token")
+        self.per_plan = per_plan
+        self.fail_plan = fail_plan
+        self.requests: list[dict] = []
+
+    def _get_api(self, path, params, ttl=None, max_wait=None):  # noqa: D102 - 测试替身
+        self.requests.append(dict(params))
+        ad_id = str(params.get("ad_id") or "")
+        if not ad_id:
+            return {"status": SourceStatus.ERROR, "code": 40000, "message": "ad_id 缺失"}
+        if ad_id == self.fail_plan:
+            return {"status": SourceStatus.ERROR, "code": 40100, "message": f"{ad_id} 超频"}
+        scene = str(params.get("scene") or "")
+        total = int(self.per_plan.get(ad_id, {}).get(scene, 0))
+        page = int(params.get("page") or 1)
+        size = qc.CONTROL_TASK_PAGE_SIZE
+        start = (page - 1) * size
+        rows = [
+            {"id": f"{ad_id}-{scene}-{index}"}
+            for index in range(start, min(total, start + size))
+        ]
+        return {
+            "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
+            "data": {"task_list": rows},
+        }
+
+
+def test_count_active_tasks_sums_per_plan_with_ad_id():
+    """逐计划求和：请求必须带 ad_id，总数 = 各计划各 scene 之和。"""
+    source = _PerPlanSource(
+        {"P1": {"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 5}, "P2": {"SMART_BOOST": 10}}
+    )
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS", plan_ids=["P1", "P2"]
+    )
+
+    assert (count, partial, message) == (45, False, "")
+    assert all(item.get("ad_id") in ("P1", "P2") for item in source.requests)
+    assert len(source.requests) == 4  # 2 计划 × 2 scene
+
+
+def test_count_active_tasks_partial_when_one_plan_fails():
+    """某计划取数失败：回部分计数但 partial=True，调用方必须按「不可信」处理。"""
+    source = _PerPlanSource(
+        {"P1": {"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 5}, "P2": {"SMART_BOOST": 10}},
+        fail_plan="P2",
+    )
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS", plan_ids=["P1", "P2"]
+    )
+
+    assert count == 35
+    assert partial is True
+    assert "P2" in message
+
+
+def test_count_active_tasks_resolves_plan_ids_when_absent(monkeypatch):
+    """不传 plan_ids 时由适配层解析计划集合（直播取主计划，商品取全部计划）。"""
+    source = _PerPlanSource({"P1": {"MATERIAL_ADD_BUDGET": 7}})
+    monkeypatch.setattr(
+        source,
+        "fetch_delivery_status",
+        lambda advertiser_id: {
+            "status": SourceStatus.OK,
+            "data": {"status": "DELIVERY_OK", "plan_id": "P1"},
+        },
+    )
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+
+    assert (count, partial, message) == (7, False, "")
 
 
 # ---------------- 错误码兜底与文案 ----------------

@@ -958,8 +958,12 @@ class QianchuanSource(MetricsSource):
         """拉取某条全域计划下的调控任务。
 
         scene 官方仅支持 MATERIAL_ADD_BUDGET（素材追投）/ SMART_BOOST（一键起量）；
-        不传则两者都查。plan_id 传 None/空串时不带 ad_id，按账户（=同一抖音号）
-        维度统计，用于「同一抖音号 40 个在投任务」的上限判定。
+        不传则两者都查。
+
+        ad_id 必填（P0-5 前提已被数据口径否证）：平台 control_task/list 没有
+        「账户/抖音号维度」的任务列表，不传 ad_id 的请求不是合法口径。因此 plan_id
+        为空时直接返回 ERROR，由调用方按计划集合逐条查询后自行汇总（见
+        count_active_control_tasks / list_control_task_plan_ids）。
 
         默认口径：只返回当前调控中（task_status=PROCESSING）的任务，不限创建时间。
         控成本追投的 duration 是 87672 这类长期占位值，创建时间可能很早，按创建时间
@@ -973,6 +977,12 @@ class QianchuanSource(MetricsSource):
             return {
                 "status": SourceStatus.ERROR,
                 "message": "marketing_goal 需为 LIVE_PROM_GOODS 或 VIDEO_PROM_GOODS",
+            }
+        if not str(plan_id or "").strip():
+            # 不做「不传 ad_id 按账户查」：平台无此口径，静默降级会返回空列表被当成「没有任务」
+            return {
+                "status": SourceStatus.ERROR,
+                "message": "control_task/list 的 ad_id 必填：请传入计划 ID 后再查询调控任务",
             }
         scenes = [scene] if scene in CONTROL_SCENES else list(CONTROL_SCENES)
         today = date.today()
@@ -1064,51 +1074,111 @@ class QianchuanSource(MetricsSource):
             },
         }
 
-    def count_active_control_tasks(
-        self, advertiser_id: str, marketing_goal: str, max_wait: float | None = None
-    ) -> tuple[int | None, bool, str]:
-        """统计账户（=同一抖音号）下在投（PROCESSING）的调控任务数。
+    def list_control_task_plan_ids(
+        self, advertiser_id: str, marketing_goal: str
+    ) -> tuple[list[str], str]:
+        """取本账户（=同一抖音号）下需要汇总调控任务的计划 ID 集合。
 
-        一个千川投放账户只对应一个抖音号，因此「同一抖音号 40 个在投任务」上限
-        必须按账户聚合，不能只数单条计划。
+        control_task/list 的 ad_id 必填，平台没有账户维度任务列表，
+        所以「账户在投任务数」只能在客户端逐计划查询后求和。
+
+        返回 (plan_ids, error)：
+        - 直播：今日直播全域主计划（uni_promotion/list + OVERALL_PROJECT）；
+        - 商品：账户下全部商品全域计划；
+        - 今日无对应计划：([], "")，即确实没有可挂任务的计划，不是取数失败；
+        - 计划列表取数失败：([], 原因)，调用方必须按「不可信」处理，不能当 0 个放行。
+        """
+        if marketing_goal == "LIVE_PROM_GOODS":
+            result = self.fetch_delivery_status(advertiser_id)
+            if result["status"] == SourceStatus.EMPTY:
+                return [], ""
+            if result["status"] != SourceStatus.OK:
+                return [], result.get("message") or "直播计划列表取数失败"
+            plan_id = str((result.get("data") or {}).get("plan_id") or "")
+            return ([plan_id] if plan_id else []), ""
+        result = self.fetch_product_plans(advertiser_id, refresh=True)
+        if result["status"] == SourceStatus.EMPTY:
+            return [], ""
+        if result["status"] != SourceStatus.OK:
+            return [], result.get("message") or "商品计划列表取数失败"
+        plans = (result.get("data") or {}).get("plans") or []
+        return [
+            str(item.get("planId"))
+            for item in plans
+            if isinstance(item, dict) and item.get("planId")
+        ], ""
+
+    def count_active_control_tasks(
+        self,
+        advertiser_id: str,
+        marketing_goal: str,
+        plan_ids: list[str] | None = None,
+        max_wait: float | None = None,
+    ) -> tuple[int | None, bool, str]:
+        """统计本账户（同一抖音号）下在投（PROCESSING）调控任务数：逐计划查询后求和。
+
+        P0-5 前提已被否证：control_task/list 的 ad_id 必填，平台没有账户/抖音号维度的
+        任务列表，所以「账户在投任务数」只能由客户端遍历同抖音号下的计划集合求和。
+        plan_ids 由调用方传入（它通常已查过计划列表）；不传则内部解析。
 
         返回 (count, partial, message)：
-        - 成功：(任务数, False, "")；
-        - 失败或结果不完整：(None, True, 原因)，调用方不得当作 0 放行。
+        - 完整成功：(任务数, False, "")；
+        - 部分计划失败但已拿到部分计数：(已计数, True, 原因)，状态应为「不可信」；
+        - 全部失败：(None, True, 原因)。
+        partial=True 时调用方不得当作完整计数放行（也不得当作 0）。
         """
         if not self.access_token:
             return None, True, "缺少千川 access_token"
         if marketing_goal not in ("LIVE_PROM_GOODS", "VIDEO_PROM_GOODS"):
             return None, True, "marketing_goal 需为 LIVE_PROM_GOODS 或 VIDEO_PROM_GOODS"
+        if plan_ids is None:
+            plan_ids, plan_error = self.list_control_task_plan_ids(advertiser_id, marketing_goal)
+            if plan_error:
+                return None, True, plan_error
+        plan_ids = [str(item) for item in (plan_ids or []) if str(item or "").strip()]
+        if not plan_ids:
+            # 今日没有可挂任务的计划：0 条是可信结果，不算 partial
+            return 0, False, ""
+
         today = date.today()
         deadline = time.monotonic() + max_wait if max_wait is not None else None
         task_keys: set[str] = set()
         messages: list[str] = []
-        for item_scene in CONTROL_SCENES:
-            page_wait = None
-            if deadline is not None:
-                page_wait = max(0.0, deadline - time.monotonic())
-            # strict=True：翻页超过上限视为结果不完整，宁可报错也不能少算
-            result = self._fetch_task_pages(
-                {
-                    "advertiser_id": advertiser_id,
-                    "marketing_goal": marketing_goal,
-                    "scene": item_scene,
-                    "start_time": f"{today.isoformat()} 00:00:00",
-                    "end_time": f"{today.isoformat()} 23:59:59",
-                },
-                {"task_status": CONTROL_TASK_ACTIVE},
-                strict=True,
-                max_wait=page_wait,
-            )
-            if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
-                messages.append(result.get("message") or f"{item_scene} 在投任务拉取失败")
-                continue
-            for index, task in enumerate(result.get("rows") or []):
-                task_key = str(task.get("id") or task.get("task_id") or "")
-                task_keys.add(task_key or f"{item_scene}:{index}")
+        ok_queries = 0
+        for plan_id in plan_ids:
+            for item_scene in CONTROL_SCENES:
+                page_wait = None
+                if deadline is not None:
+                    page_wait = max(0.0, deadline - time.monotonic())
+                # strict=True：翻页超过上限视为结果不完整，宁可报错也不能少算
+                result = self._fetch_task_pages(
+                    {
+                        "advertiser_id": advertiser_id,
+                        "marketing_goal": marketing_goal,
+                        "scene": item_scene,
+                        # ad_id 必填：按计划逐条查，客户端汇总
+                        "ad_id": plan_id,
+                        "start_time": f"{today.isoformat()} 00:00:00",
+                        "end_time": f"{today.isoformat()} 23:59:59",
+                    },
+                    {"task_status": CONTROL_TASK_ACTIVE},
+                    strict=True,
+                    max_wait=page_wait,
+                )
+                if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
+                    messages.append(
+                        f"计划 {plan_id} {item_scene}："
+                        f"{result.get('message') or '在投任务拉取失败'}"
+                    )
+                    continue
+                ok_queries += 1
+                for index, task in enumerate(result.get("rows") or []):
+                    task_key = str(task.get("id") or task.get("task_id") or "")
+                    task_keys.add(task_key or f"{plan_id}:{item_scene}:{index}")
         if messages:
-            return None, True, "；".join(messages)
+            # 一条都没查成功 → 完全没有可信计数；查到一部分 → 回部分计数但标记不可信
+            count = len(task_keys) if ok_queries else None
+            return count, True, "；".join(messages)
         return len(task_keys), False, ""
 
     def fetch_control_tasks_with_metrics(

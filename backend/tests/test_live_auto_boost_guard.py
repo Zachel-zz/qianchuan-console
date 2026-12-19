@@ -738,7 +738,11 @@ class _ControlTaskSource(qc.QianchuanSource):
         }
 
     def fetch_delivery_status(self, advertiser_id):
-        return {"status": SourceStatus.OK, "data": {"status": "DELIVERY_OK", "budget": 100000}}
+        # control_task/list 的 ad_id 必填：需要给出计划 ID 才能逐计划汇总在投任务数
+        return {
+            "status": SourceStatus.OK,
+            "data": {"status": "DELIVERY_OK", "budget": 100000, "plan_id": PLAN_ID},
+        }
 
     def fetch_balance(self, advertiser_id):
         return {"status": SourceStatus.OK, "data": {"balance": 100000, "source": "test"}}
@@ -762,10 +766,10 @@ def test_active_task_limit_counts_all_plans_of_same_douyin_account(db, monkeypat
 
     assert result["activeTaskCount"] == 55
     assert "ACTIVE_TASK_LIMIT" in result["blockerCodes"]
-    assert any("同抖音号" in item for item in result["blockers"])
-    # 统计请求必须是账户维度：不带 ad_id
+    assert any("在投调控任务" in item for item in result["blockers"])
+    # 汇总请求必须按计划维度：control_task/list 的 ad_id 必填（P0-5 前提已否证）
     assert source.requests
-    assert all("ad_id" not in item for item in source.requests)
+    assert all(item.get("ad_id") == PLAN_ID for item in source.requests)
 
 
 def test_active_task_limit_warns_when_near_limit(db, monkeypatch):
@@ -780,7 +784,7 @@ def test_active_task_limit_warns_when_near_limit(db, monkeypatch):
 
     assert result["activeTaskCount"] == 39
     assert "ACTIVE_TASK_LIMIT" not in result["blockerCodes"]
-    assert any("同抖音号" in item and "接近" in item for item in result["warnings"])
+    assert any("在投调控任务" in item and "接近" in item for item in result["warnings"])
 
 
 def test_active_task_count_adapter_error_blocks_instead_of_passing(db, monkeypatch):
@@ -804,7 +808,7 @@ def test_active_task_count_adapter_exception_also_blocks(db, monkeypatch):
     _add_account(db)
     source = _ControlTaskSource()
 
-    def _boom(advertiser_id, marketing_goal, max_wait=None):
+    def _boom(advertiser_id, marketing_goal, plan_ids=None, max_wait=None):
         raise RuntimeError("network down")
 
     monkeypatch.setattr(source, "count_active_control_tasks", _boom)
@@ -818,14 +822,19 @@ def test_active_task_count_adapter_exception_also_blocks(db, monkeypatch):
     assert any("无法确认同抖音号在投任务数" in item for item in result["blockers"])
 
 
-def test_count_active_control_tasks_sums_scenes_without_ad_id():
-    """适配层：两个 scene 求和，且请求不带 ad_id；失败时返回 partial=True 而不是 0。"""
+def test_count_active_control_tasks_sums_scenes_per_plan():
+    """适配层：按计划（ad_id 必填）逐条查、两个 scene 求和；失败时返回 partial=True 而不是 0。
+
+    P0-5 前提已被数据口径否证：平台没有账户/抖音号维度的任务列表，
+    「同一抖音号」只能由客户端遍历该抖音号下的计划集合并求和。
+    """
     source = _ControlTaskSource({"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 25})
     count, partial, message = source.count_active_control_tasks(
         ADVERTISER_ID, "LIVE_PROM_GOODS"
     )
     assert (count, partial, message) == (55, False, "")
-    assert all("ad_id" not in item for item in source.requests)
+    assert source.requests
+    assert all(item.get("ad_id") == PLAN_ID for item in source.requests)
 
     broken = _ControlTaskSource(error="接口不可用")
     count, partial, message = broken.count_active_control_tasks(
