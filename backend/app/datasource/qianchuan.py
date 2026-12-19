@@ -870,12 +870,16 @@ class QianchuanSource(MetricsSource):
         返回 data.plans：计划名/预算/ROI目标/投放状态/在投情况/商品数，按页拉全，
         避免只取第一页导致「一账户多条计划」列不全。
         refresh=True 时跳过 60s 读缓存，供写操作前的强刷校验使用。
+        任一页失败或翻满上限仍未短页 → ERROR + partial=True（带回已取部分），
+        视为结果不完整；不得静默截断成「只有前几页」的计划集合。
         """
         if not self.access_token:
             return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
 
         day = stat_date or date.today()
         plans: list[dict] = []
+        partial = False
+        message = ""
         for page in range(1, PRODUCT_PLAN_MAX_PAGES + 1):
             result = self._get_api(
                 UNI_PROMOTION_LIST_PATH,
@@ -891,13 +895,32 @@ class QianchuanSource(MetricsSource):
                 ttl=0 if refresh else 60,
             )
             if result["status"] != SourceStatus.OK:
-                if plans:
-                    break
-                return result
+                partial = True
+                message = (
+                    f"商品计划第 {page} 页取数失败："
+                    f"{result.get('message') or '接口不可用'}"
+                )
+                break
             ads = result["data"].get("ad_list") or []
             plans.extend(_normalize_product_plan(item) for item in ads if isinstance(item, dict))
             if len(ads) < PRODUCT_PLAN_PAGE_SIZE:
                 break
+        else:
+            partial = True
+            message = (
+                f"商品计划翻页超过 {PRODUCT_PLAN_MAX_PAGES} 页，结果可能不完整"
+            )
+
+        if partial:
+            return {
+                "status": SourceStatus.ERROR,
+                "partial": True,
+                "message": (
+                    f"{message}（已取 {len(plans)} 条计划，结果不完整，"
+                    "不能据此判断在投任务数）"
+                ),
+                "data": {"plans": plans},
+            }
 
         if not plans:
             return {

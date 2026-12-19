@@ -420,11 +420,12 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
         else:
             result = source.fetch_product_plans(advertiser_id, refresh=True)
             plans = (result.get("data") or {}).get("plans") or []
-            # 计划列表取数失败时不能传空数组（会被当成「没有计划」而放行）：
+            list_ok = result.get("status") in (SourceStatus.OK, SourceStatus.EMPTY)
+            # 计划列表取数失败/翻页不完整时不能传空数组（会被当成「没有计划」而放行）：
             # 传 None 让适配层自行解析，解析失败按 unavailable 阻断。
             control_plan_ids = (
                 [str(item.get("planId")) for item in plans if item.get("planId")]
-                if result.get("status") in (SourceStatus.OK, SourceStatus.EMPTY)
+                if list_ok
                 else None
             )
             plan = next(
@@ -433,7 +434,8 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
             if plan:
                 ctx["planStatus"] = plan.get("status") or ""
                 ctx["planBudget"] = plan.get("budget")
-            else:
+            elif list_ok:
+                # 只有列表取全才可以说「没找到」；取数不完整时不能下这个结论
                 ctx["error"] = "今日商品计划列表中未找到该计划，可能已删除或未在投"
         goal = "LIVE_PROM_GOODS" if control_type == "live_boost" else "VIDEO_PROM_GOODS"
         # 上限按抖音号聚合，但 control_task/list 的 ad_id 必填（P0-5 前提已否证），

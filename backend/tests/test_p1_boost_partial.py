@@ -441,6 +441,94 @@ def test_live_plan_page_failure_blocks_instead_of_truncating(db, monkeypatch):
     assert "第 2 页" in result["activeTaskCountError"]
 
 
+class _PagedProductPlanSource(qc.QianchuanSource):
+    """商品计划分页替身：按 PRODUCT_PLAN_PAGE_SIZE 分页返回 ad_list，可指定某页失败。"""
+
+    def __init__(self, total_plans: int, fail_page: int = 0):
+        super().__init__(db=None, access_token="token")
+        self.total_plans = total_plans
+        self.fail_page = fail_page
+        self.requests: list[dict] = []
+
+    def _get_api(self, path, params, ttl=None, max_wait=None):  # noqa: D102 - 测试替身
+        self.requests.append(dict(params))
+        if path != qc.UNI_PROMOTION_LIST_PATH:
+            # 调控任务查询：本用例只关心计划集合，任务数恒 0
+            return {"status": SourceStatus.OK, "data": {"task_list": []}}
+        page = int(params.get("page") or 1)
+        if self.fail_page and page == self.fail_page:
+            return {"status": SourceStatus.ERROR, "code": 40100, "message": "平台限流"}
+        size = qc.PRODUCT_PLAN_PAGE_SIZE
+        start = (page - 1) * size
+        count = max(0, min(self.total_plans, start + size) - start)
+        return {
+            "status": SourceStatus.OK,
+            "data": {
+                "ad_list": [
+                    {"ad_info": {"id": f"GOODS{start + index + 1}", "status": "DELIVERY_OK"}}
+                    for index in range(count)
+                ]
+            },
+        }
+
+
+def test_product_plans_paginate_beyond_first_page():
+    """超过 50 条商品计划必须分页取全，并在在投任务统计里全部参与求和。"""
+    source = _PagedProductPlanSource(70)
+
+    result = source.fetch_product_plans(ADVERTISER_ID, refresh=True)
+
+    assert result["status"] == SourceStatus.OK
+    plans = result["data"]["plans"]
+    assert len(plans) == 70
+    assert plans[0]["planId"] == "GOODS1"
+    assert plans[-1]["planId"] == "GOODS70"
+    assert [item.get("page") for item in source.requests] == [1, 2]
+
+    plan_ids, error = source.list_control_task_plan_ids(
+        ADVERTISER_ID, "VIDEO_PROM_GOODS"
+    )
+
+    assert error == ""
+    assert plan_ids == [f"GOODS{index}" for index in range(1, 71)]
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "VIDEO_PROM_GOODS"
+    )
+
+    assert (count, partial, message) == (0, False, "")
+    # 70 个计划 × 2 个 scene 全部要逐条查
+    assert len([item for item in source.requests if item.get("ad_id")]) == 140
+
+
+def test_product_plan_page_failure_blocks_instead_of_truncating():
+    """商品计划第 2 页失败：partial=True 且阻断，不能只用手里的前 50 条。"""
+    source = _PagedProductPlanSource(70, fail_page=2)
+
+    result = source.fetch_product_plans(ADVERTISER_ID, refresh=True)
+
+    assert result["status"] == SourceStatus.ERROR
+    assert result["partial"] is True
+    assert "第 2 页" in result["message"]
+    # 已取部分仅作诊断参考，不能当完整集合
+    assert len(result["data"]["plans"]) == 50
+
+    plan_ids, error = source.list_control_task_plan_ids(
+        ADVERTISER_ID, "VIDEO_PROM_GOODS"
+    )
+
+    assert plan_ids == []
+    assert "第 2 页" in error
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "VIDEO_PROM_GOODS"
+    )
+
+    assert count is None
+    assert partial is True
+    assert "第 2 页" in message
+
+
 # ---------------- 错误码兜底与文案 ----------------
 
 
