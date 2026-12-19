@@ -1,10 +1,30 @@
 <template>
-  <section class="caliber" :class="`caliber--${tone}`">
+  <section
+    class="caliber"
+    :class="`caliber--${tone}`"
+    data-testid="qc-caliber-banner"
+    :data-state="tone"
+  >
     <div class="caliber__row">
       <span class="caliber__dot" aria-hidden="true" />
-      <strong class="caliber__state">{{ stateText }}</strong>
+      <strong
+        class="caliber__state"
+        data-testid="qc-banner-readiness"
+        :data-state="readinessState"
+        :data-label="stateText"
+        :data-source="statusSource"
+      >
+        {{ stateText }}
+      </strong>
       <el-tooltip :content="bindingTip" placement="top" :show-after="120">
-        <span class="caliber__meta">四要素绑定率 {{ bindingText }}</span>
+        <span
+          class="caliber__meta"
+          data-testid="qc-banner-binding"
+          :data-state="bindingState"
+          :data-rate="binding?.rate ?? ''"
+        >
+          四要素绑定率 {{ bindingText }}
+        </span>
       </el-tooltip>
       <span class="caliber__sep">·</span>
       <el-tooltip
@@ -12,28 +32,48 @@
         placement="top"
         :show-after="120"
       >
-        <span class="caliber__meta caliber__meta--partition">
+        <span
+          class="caliber__meta caliber__meta--partition"
+          data-testid="qc-banner-partition"
+          :data-period="contract?.dataPeriod || 'unknown'"
+        >
           当前分区：{{ partitionText }}
         </span>
       </el-tooltip>
       <span class="caliber__sep">·</span>
       <el-tooltip content="含品牌/含佣金，待核" placement="top" :show-after="120">
-        <span class="caliber__pill">消耗口径待核</span>
+        <span class="caliber__pill" data-testid="qc-banner-cost-scope" data-state="pending">
+          消耗口径待核
+        </span>
       </el-tooltip>
       <span class="caliber__sep">·</span>
-      <span class="caliber__meta" :class="{ 'caliber__meta--error': Boolean(contractError) }">
+      <span
+        class="caliber__meta"
+        :class="{ 'caliber__meta--error': Boolean(contractError) }"
+        data-testid="qc-banner-contract"
+        :data-state="contractState"
+        :data-ok-count="contractOkCount"
+        :data-topic-count="topicRows.length"
+      >
         报表契约 {{ contractText }}
       </span>
-      <el-button link type="primary" size="small" class="caliber__more" @click="detailsVisible = true">
+      <el-button
+        link
+        type="primary"
+        size="small"
+        class="caliber__more"
+        data-testid="qc-banner-details-trigger"
+        @click="detailsVisible = true"
+      >
         查看缺口
       </el-button>
     </div>
-    <p v-if="statusError" class="caliber__hint">
+    <p v-if="statusError" class="caliber__hint" data-testid="qc-banner-status-error">
       口径状态接口暂不可用：{{ statusError }}。页面数据不受影响，仍可正常查看与操作。
     </p>
 
     <el-drawer v-model="detailsVisible" title="口径状态与缺口明细" size="540px">
-      <div class="caliber-detail">
+      <div class="caliber-detail" data-testid="qc-banner-details">
         <p class="caliber-detail__lead">
           {{ readiness?.message || statusError || '口径状态接口暂不可用，无法读取绑定率与缺口。' }}
         </p>
@@ -65,7 +105,12 @@
 
         <h4 class="caliber-detail__title">首要缺口</h4>
         <ul v-if="gaps.length" class="caliber-detail__gaps">
-          <li v-for="gap in gaps" :key="gap.code">
+          <li
+            v-for="gap in gaps"
+            :key="gap.code"
+            data-testid="qc-banner-gap"
+            :data-code="gap.code"
+          >
             <b>{{ gap.item }}</b>
             <span>{{ gap.impact }}</span>
             <p>{{ gap.detail }}</p>
@@ -78,7 +123,13 @@
           {{ contractError || `4 个乘方 topic 中 ${contractOkCount} 个字段声明可用。` }}
         </p>
         <ul v-if="topicRows.length" class="caliber-detail__topics">
-          <li v-for="item in topicRows" :key="item.key">
+          <li
+            v-for="item in topicRows"
+            :key="item.key"
+            data-testid="qc-banner-contract-topic"
+            :data-topic="item.key"
+            :data-state="item.ok ? 'ok' : 'error'"
+          >
             <span class="caliber-detail__topic-name">{{ item.key }}</span>
             <span :class="item.ok ? 'is-ok' : 'is-error'">
               {{ item.ok ? '可用' : item.reason || '不可用' }}

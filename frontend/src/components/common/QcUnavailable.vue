@@ -1,10 +1,21 @@
 <template>
-  <span v-if="!unavailable" class="qc-value">
-    <slot>{{ displayValue }}</slot>
+  <span
+    class="qc-unavailable-host"
+    data-testid="qc-unavailable"
+    :data-state="unavailable ? 'unavailable' : 'available'"
+    :data-kind="unavailable ? kind : ''"
+    :data-format="format"
+    :data-reason="unavailable ? reason : ''"
+  >
+    <span v-if="!unavailable" class="qc-value">
+      <slot>{{ displayValue }}</slot>
+    </span>
+    <el-tooltip v-else :content="tip" placement="top" :show-after="120">
+      <span class="qc-unavailable" data-testid="qc-unavailable-text" tabindex="0">
+        {{ QC_UNAVAILABLE_TEXT }}
+      </span>
+    </el-tooltip>
   </span>
-  <el-tooltip v-else :content="tip" placement="top" :show-after="120">
-    <span class="qc-unavailable" tabindex="0">{{ QC_UNAVAILABLE_TEXT }}</span>
-  </el-tooltip>
 </template>
 
 <script>
@@ -94,6 +105,10 @@ const tip = computed(() => qcUnavailableTip(props.kind, props.reason))
 </script>
 
 <style scoped>
+.qc-unavailable-host {
+  display: inline;
+}
+
 .qc-value {
   font-variant-numeric: tabular-nums;
 }
