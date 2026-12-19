@@ -58,14 +58,29 @@ def list_live_sessions(
 def get_live_session(
     room_id: str,
     advertiserId: str = Query(..., description="账户 ID（必填，行级权限校验）"),
+    statDate: date | None = Query(
+        None, description="北京日切日期 YYYY-MM-DD；同一 roomId 跨天多场时用来定位"
+    ),
+    startAt: str | None = Query(
+        None, description="北京开播时间 YYYY-MM-DD HH:MM:SS（列表行的 startAt）；同日多场时用来定位"
+    ),
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
-    """场次详情：平台场次指标原值 + 素材整桶归因明细 + 滑翔/溢出/未归属 + 说明。"""
+    """场次详情：平台场次指标原值 + 素材整桶归因明细 + 滑翔/溢出/未归属 + 说明。
+
+    statDate / startAt 都可选：都不传时保持原行为取最新一场；
+    传了就按「日期 + 开播时间」精确定位，避免同一 roomId 跨天多场时总打开最新那场。
+    """
     allowed = scoped_ids(db, user, advertiserId)
     if advertiserId not in allowed:
         raise HTTPException(status_code=403, detail="无权访问该账户")
-    payload = live_analysis_service.session_detail(db, advertiserId, str(room_id))
+    try:
+        payload = live_analysis_service.session_detail(
+            db, advertiserId, str(room_id), stat_date=statDate, start_at=startAt
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload is None:
         raise HTTPException(status_code=404, detail="场次不存在或尚未同步")
     return payload

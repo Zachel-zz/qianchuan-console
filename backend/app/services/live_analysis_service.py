@@ -1045,15 +1045,34 @@ def _notes(
     return notes
 
 
-def session_detail(db, advertiser_id: str, room_id: str) -> dict | None:
-    """场次详情：平台指标原值 + 素材整桶归因 + 滑翔/溢出/未归属 + 说明。"""
+def session_detail(
+    db,
+    advertiser_id: str,
+    room_id: str,
+    stat_date: date | None = None,
+    start_at: str | None = None,
+) -> dict | None:
+    """场次详情：平台指标原值 + 素材整桶归因 + 滑翔/溢出/未归属 + 说明。
+
+    同一 room_id 可能跨天（甚至同日）多场，只按 room_id 取最新一场会点错行：
+    - stat_date：北京日切日期（列表行的 statDate），过滤掉其它天的同名 room_id；
+    - start_at：北京开播时间文本（列表行的 startAt），同日多场时精确定位；
+    - 两者都不传时保持原行为：取该 room_id 最新一场。
+    start_at 格式非法时抛 ValueError，由接口层转 400，不静默退回最新一场。
+    """
+    query = select(DimLiveRoomSession).where(
+        DimLiveRoomSession.advertiser_id == advertiser_id,
+        DimLiveRoomSession.room_id == room_id,
+    )
+    if stat_date is not None:
+        query = query.where(DimLiveRoomSession.stat_date == stat_date)
+    if start_at:
+        parsed = _parse_bj_time(start_at)
+        if parsed is None:
+            raise ValueError("startAt 格式应为 'YYYY-MM-DD HH:MM:SS'（北京时间）")
+        query = query.where(DimLiveRoomSession.room_start_at == to_utc(parsed))
     session = db.scalars(
-        select(DimLiveRoomSession)
-        .where(
-            DimLiveRoomSession.advertiser_id == advertiser_id,
-            DimLiveRoomSession.room_id == room_id,
-        )
-        .order_by(DimLiveRoomSession.room_start_at.desc())
+        query.order_by(DimLiveRoomSession.room_start_at.desc(), DimLiveRoomSession.id.desc())
     ).first()
     if session is None:
         return None
@@ -1127,8 +1146,13 @@ def session_detail(db, advertiser_id: str, room_id: str) -> dict | None:
     unassigned = round(max(session_cost - core_attributed, 0.0), 2)
     overflow = round(max(attributed - session_cost, 0.0), 2)
     next_window = window["nextSession"]
+    # 详情页头部需要账户名：列表有、详情缺，前端只能拿 advertiserId 顶替
+    advertiser_name = (
+        db.scalar(select(Advertiser.name).where(Advertiser.advertiser_id == advertiser_id)) or ""
+    )
     return {
         "advertiserId": advertiser_id,
+        "advertiserName": advertiser_name,
         "roomId": session.room_id,
         "roomTitle": session.room_title,
         "anchorNick": session.anchor_nick,
