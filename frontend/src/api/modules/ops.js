@@ -82,6 +82,21 @@ export const fetchAdvertiserBalances = () =>
 export const fetchPlans = (params) => request.get('/plans', { params })
 export const fetchPlanDetail = (planPk) => request.get(`/plans/${planPk}`)
 export const fetchSystemMeta = (config = {}) => request.get('/meta/system', config)
+// P1-1 接口路径只在封装处维护；统一走 /api/v1，页面不出现硬编码路径
+const API_V1 = '/api/v1'
+const M0_STATUS_PATH = `${API_V1}/m0/status`
+const SYSTEM_CONTRACT_PATH = `${API_V1}/system/contract`
+const SYSTEM_HEALTH_PATH = `${API_V1}/health`
+
+// M0 口径状态：readiness{state,label,bindingRate,thresholds,message} + 绑定率/缺口明细
+export const fetchM0Status = (config = {}) =>
+  request.get(M0_STATUS_PATH, { baseURL: '', silent: true, ...config })
+// 乘方报表契约自检：status(ok|error) + dataPeriod + topics；失败按「自检不可用」降级
+export const fetchSystemContract = (config = {}) =>
+  request.get(SYSTEM_CONTRACT_PATH, { baseURL: '', silent: true, ...config })
+// 服务健康检查：只用于口径横幅旁的健康状态，不参与 readiness 推断
+export const fetchSystemHealth = (config = {}) =>
+  request.get(SYSTEM_HEALTH_PATH, { baseURL: '', silent: true, ...config })
 // 商品库 / 素材库：按 DateRangePicker 的 period + 自定义区间聚合
 export const fetchMaterialLibrary = (params, config = {}) =>
   request.get('/catalog-library/materials', { params, ...config })
@@ -114,7 +129,7 @@ export const fetchDiagnosisReport = (params, config = {}) =>
     silent: true,
     ...config,
   })
-// 新建商品全域推广计划（productIds 一次 1~30，预留批量）
+// 新建乘方商品推广计划（productIds 一次 1~30，预留批量）
 export const createProductPlan = (payload, config = {}) =>
   request.post('/catalog-library/product-plan', payload, config)
 // 后台导出基准差额提醒（仅商品库页面内提醒，不推送飞书）

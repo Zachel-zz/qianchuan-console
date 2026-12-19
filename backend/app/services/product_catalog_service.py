@@ -1069,6 +1069,7 @@ def _report_product_plan_ids(adv: str, token: str, day: date, errors: list[str])
             {
                 "advertiser_id": adv,
                 "data_topic": "OVERALL_ROI_PRODUCT_PROJECT",
+                "data_period": settings.report_data_period,
                 "dimensions": json.dumps(["ad_id"]),
                 "metrics": json.dumps(["stat_cost_for_overall_roi2"]),
                 "filters": json.dumps([]),
@@ -1818,6 +1819,7 @@ def _fetch_topic_rows(
             {
                 "advertiser_id": adv,
                 "data_topic": topic,
+                "data_period": settings.report_data_period,
                 "dimensions": json.dumps(
                     ["stat_time_day", "material_id", "roi2_material_video_name"] + MATERIAL_EXTRA_DIMS
                 ),

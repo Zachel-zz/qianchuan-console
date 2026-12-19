@@ -384,6 +384,8 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
         "balanceError": "",
         "balanceSource": "",
         "activeTaskCount": None,
+        "activeTaskCountState": "unknown",  # ok | unavailable | unknown
+        "activeTaskCountError": "",
         "error": "",
     }
     if not _real_source() or not plan_id:
@@ -408,9 +410,24 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
             else:
                 ctx["error"] = "今日商品计划列表中未找到该计划，可能已删除或未在投"
         goal = "LIVE_PROM_GOODS" if control_type == "live_boost" else "VIDEO_PROM_GOODS"
-        tasks = source.fetch_control_tasks(advertiser_id, plan_id, goal)
-        if tasks["status"] in (SourceStatus.OK, SourceStatus.EMPTY):
-            ctx["activeTaskCount"] = (tasks.get("data") or {}).get("activeCount") or 0
+        # 上限按抖音号聚合：一个千川账户只对应一个抖音号，40 个在投任务的口径
+        # 是「该账户下所有计划的 PROCESSING 任务总数」，不是本条计划的任务数。
+        if not hasattr(source, "count_active_control_tasks"):
+            ctx["activeTaskCountState"] = "unavailable"
+            ctx["activeTaskCountError"] = "当前数据源不支持按抖音号统计在投任务数"
+        else:
+            try:
+                count, partial, count_message = source.count_active_control_tasks(
+                    advertiser_id, goal
+                )
+            except Exception as exc:  # noqa: BLE001 - 取数异常同样不能当成 0 个放行
+                count, partial, count_message = None, True, f"取数异常：{exc}"
+            if partial or count is None:
+                ctx["activeTaskCountState"] = "unavailable"
+                ctx["activeTaskCountError"] = count_message or "同抖音号在投任务数取数失败"
+            else:
+                ctx["activeTaskCount"] = int(count)
+                ctx["activeTaskCountState"] = "ok"
         balance = source.fetch_balance(advertiser_id)
         if balance["status"] == SourceStatus.OK:
             ctx["balance"] = (balance.get("data") or {}).get("balance")
@@ -565,12 +582,23 @@ def build_preview(
                 f"调控预算 {normalized['budget']:g} 元需低于计划日预算 {float(ctx['planBudget']):g} 元",
                 "BUDGET_EXCEEDS_PLAN",
             )
-        if ctx["activeTaskCount"] is not None:
+        if ctx["activeTaskCountState"] == "unavailable":
+            # 取数失败/不完整不能当成「0 个」放行：宁可拦一次让用户重试
+            _block(
+                f"无法确认同抖音号在投任务数，请稍后重试（{ctx['activeTaskCountError']}）",
+                "ACTIVE_TASK_COUNT_UNKNOWN",
+            )
+        elif ctx["activeTaskCount"] is not None:
             if ctx["activeTaskCount"] >= ACTIVE_TASK_LIMIT:
-                _block(f"该计划在投调控任务已达 {ACTIVE_TASK_LIMIT} 个上限", "ACTIVE_TASK_LIMIT")
+                _block(
+                    f"同抖音号在投调控任务已达 {ACTIVE_TASK_LIMIT} 个上限"
+                    f"（当前 {ctx['activeTaskCount']} 个，含其它计划）",
+                    "ACTIVE_TASK_LIMIT",
+                )
             elif ctx["activeTaskCount"] >= ACTIVE_TASK_LIMIT - 4:
                 warnings.append(
-                    f"该计划在投调控任务已有 {ctx['activeTaskCount']} 个，接近 {ACTIVE_TASK_LIMIT} 个上限"
+                    f"同抖音号在投调控任务已有 {ctx['activeTaskCount']} 个，"
+                    f"接近 {ACTIVE_TASK_LIMIT} 个上限"
                 )
         if ctx["balance"] is not None:
             if ctx["balance"] < normalized["budget"]:
@@ -606,6 +634,7 @@ def build_preview(
         "balanceError": ctx["balanceError"],
         "balanceSource": ctx["balanceSource"],
         "activeTaskCount": ctx["activeTaskCount"],
+        "activeTaskCountState": ctx["activeTaskCountState"],
         "activeTaskLimit": ACTIVE_TASK_LIMIT,
     }
 

@@ -15,7 +15,7 @@
         {{ card.value }}
         <span v-if="card.suffix" class="summary__suffix">{{ card.suffix }}</span>
       </div>
-      <div class="summary__foot">{{ card.hint }}</div>
+      <div class="summary__foot" :title="card.hint">{{ card.hint }}</div>
     </article>
   </div>
 </template>
@@ -23,8 +23,7 @@
 <script setup>
 import { computed } from 'vue'
 
-import { PROMOTION_SCOPE_LABEL } from '@/constants'
-import { NET_SETTLE_ROI_LABEL, OVERALL_COST_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, OVERALL_COST_LABEL, PAY_ROI_LABEL, PROMOTION_SCOPE_NAME } from '@/constants/metricMeta'
 import { formatMoney, formatMoneyOrDash, formatPercentValue, formatRoiOrDash } from '@/utils/format'
 
 const props = defineProps({
@@ -35,7 +34,7 @@ const props = defineProps({
 const cards = computed(() => {
   const summary = props.summary || {}
   const isTotal = props.view === 'total'
-  const scopeLabel = PROMOTION_SCOPE_LABEL[props.view] || '直播全域'
+  const scopeLabel = PROMOTION_SCOPE_NAME[props.view] || '乘方直播间'
   const brandReady = summary.costBrand !== null && summary.costBrand !== undefined
   const list = [
     {
@@ -77,7 +76,7 @@ const cards = computed(() => {
       // 分母为综合成本（含达人佣金），与后台「净成交综合ROI」同口径
       hint: isTotal
         ? `${scopeLabel}口径 · 净成交综合ROI（分母含达人佣金）· 品牌投放不含成交数据`
-        : `${scopeLabel}口径 · 净成交综合ROI（分母含达人佣金）· 支付ROI ${formatRoiOrDash(summary.payRoi)}`,
+        : `${scopeLabel}口径 · 净成交综合ROI（分母含达人佣金）· ${PAY_ROI_LABEL} ${formatRoiOrDash(summary.payRoi)}（非乘方出价目标）`,
       icon: 'TrendCharts',
       tone: 'violet',
     },
@@ -109,7 +108,7 @@ const cards = computed(() => {
         label: '乘方计划 · 推直播间',
         prefix: '¥',
         value: formatMoney(summary.costLive),
-        hint: '全域推广直播口径，独立于商品',
+        hint: '乘方直播间口径，独立于商品',
         icon: 'VideoCamera',
         tone: 'violet',
       },
@@ -118,7 +117,7 @@ const cards = computed(() => {
         label: '乘方计划 · 推商品',
         prefix: '¥',
         value: formatMoney(summary.costProduct),
-        hint: '全域推广商品口径，独立于直播',
+        hint: '乘方商品口径，独立于直播',
         icon: 'Goods',
         tone: 'success',
       },

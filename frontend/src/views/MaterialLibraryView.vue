@@ -26,6 +26,8 @@
       />
     </div>
 
+    <CaliberStatusBanner />
+
     <div class="catalog-bar">
       <div class="catalog-bar__group">
         <span class="catalog-bar__label">统计周期</span>
@@ -215,6 +217,7 @@
 import { computed, ref } from 'vue'
 
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import CaliberStatusBanner from '@/components/common/CaliberStatusBanner.vue'
 import MaterialLibraryTable from '@/components/catalog/MaterialLibraryTable.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import RefreshControl from '@/components/common/RefreshControl.vue'
@@ -289,7 +292,7 @@ const baselineDescription = computed(() => {
   const info = materialBaseline.value
   if (!info.applied && !info.freshDateCount) return ''
   const sources = Object.entries(info.sourceCounts || {})
-    .map(([key, days]) => `${key === 'quanyu' ? '全域' : '乘方'} ${days} 天`)
+    .map(([key, days]) => `${key === 'quanyu' ? '全域（历史）' : '乘方'} ${days} 天`)
     .join('、')
   const range = info.dateCount
     ? `${info.startDate} ~ ${info.endDate}，共 ${info.dateCount} 天导出基准`

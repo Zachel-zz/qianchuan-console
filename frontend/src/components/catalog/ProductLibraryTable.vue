@@ -58,7 +58,9 @@
                 <th class="num">
                   <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
                 </th>
-                <th class="num">支付 ROI</th>
+                <th class="num">
+                  <FieldHint :content="PAY_ROI_HINT" :label="PAY_ROI_LABEL" />
+                </th>
                 <th class="num">订单数</th>
                 <th class="num">净成交单</th>
                 <th class="num">
@@ -74,7 +76,7 @@
                 <td class="num">¥{{ formatMoney(row.videoMetrics.settleAmount) }}</td>
                 <td class="num">{{ formatPercent(row.videoMetrics.refundRate) }}</td>
                 <td class="num">{{ formatRoi(row.videoMetrics.roi) }}</td>
-                <td class="num">{{ formatRoi(row.videoMetrics.payRoi) }}</td>
+                <td class="num muted">{{ formatRoi(row.videoMetrics.payRoi) }}</td>
                 <td class="num">{{ formatNumber(row.videoMetrics.orderCount) }}</td>
                 <td class="num">{{ formatNumber(row.videoMetrics.settleOrderCount) }}</td>
                 <td class="num">¥{{ formatMoney(row.videoMetrics.refundAmount) }}</td>
@@ -86,22 +88,92 @@
                 <td class="num">¥{{ formatMoney(row.nonVideoMetrics.settleAmount) }}</td>
                 <td class="num">{{ formatPercent(row.nonVideoMetrics.refundRate) }}</td>
                 <td class="num">{{ formatRoi(row.nonVideoMetrics.roi) }}</td>
-                <td class="num">{{ formatRoi(row.nonVideoMetrics.payRoi) }}</td>
+                <td class="num muted">{{ formatRoi(row.nonVideoMetrics.payRoi) }}</td>
                 <td class="num">{{ formatNumber(row.nonVideoMetrics.orderCount) }}</td>
                 <td class="num">{{ formatNumber(row.nonVideoMetrics.settleOrderCount) }}</td>
                 <td class="num">¥{{ formatMoney(row.nonVideoMetrics.refundAmount) }}</td>
               </tr>
               <tr class="ptable__total">
                 <td>计划商品整体（全部素材）</td>
-                <td class="num">{{ showMoney(row, row.metrics.cost) }}</td>
-                <td class="num">{{ showMoney(row, row.metrics.gmv) }}</td>
-                <td class="num">{{ showMoney(row, row.metrics.settleAmount) }}</td>
-                <td class="num">{{ showRate(row, row.metrics.refundRate) }}</td>
-                <td class="num">{{ showRoi(row, row.metrics.roi) }}</td>
-                <td class="num">{{ showRoi(row, row.metrics.payRoi) }}</td>
-                <td class="num">{{ showNumber(row, row.metrics.orderCount) }}</td>
-                <td class="num">{{ showNumber(row, row.metrics.settleOrderCount) }}</td>
-                <td class="num">{{ showMoney(row, row.metrics.refundAmount) }}</td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.cost"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.gmv"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.settleAmount"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.refundRate"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="percentValue"
+                    zero-as-missing
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.roi"
+                    :reason="isMissingOverall(row) ? MISSING_OVERALL_REASON : '没有净成交，ROI 无法计算'"
+                    :kind="isMissingOverall(row) ? 'pending' : 'zero'"
+                    format="roi"
+                    zero-as-missing
+                  />
+                </td>
+                <td class="num muted">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.payRoi"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="roi"
+                    zero-as-missing
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.orderCount"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="number"
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.settleOrderCount"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="number"
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="isMissingOverall(row) ? null : row.metrics.refundAmount"
+                    :reason="MISSING_OVERALL_REASON"
+                    kind="pending"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
               </tr>
             </tbody>
           </table>
@@ -219,7 +291,26 @@
             :radius="3"
           />
           <div class="pcell__text">
-            <div class="pcell__name" :title="row.name">{{ row.name || '未落库商品' }}</div>
+            <div class="pcell__title">
+              <div class="pcell__name" :title="row.name">{{ row.name || '未落库商品' }}</div>
+              <el-tooltip
+                v-if="isMissingOverall(row)"
+                content="所选周期没有「计划商品整体」快照，整体指标待核；视频素材数据不能冒充整体口径"
+                placement="top"
+              >
+                <el-tag
+                  class="pcell__pending"
+                  type="warning"
+                  effect="plain"
+                  size="small"
+                  data-testid="qc-caliber-pending"
+                  data-scope="product"
+                  data-state="pending"
+                >
+                  待核
+                </el-tag>
+              </el-tooltip>
+            </div>
             <div class="pcell__sub mono">ID {{ row.productId }}</div>
           </div>
         </div>
@@ -255,43 +346,105 @@
       <template #header>
         <FieldHint :content="METRIC_HINTS.cost" label="综合成本" />
       </template>
-      <template #default="{ row }">{{ showMoney(row, row.metrics.cost) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.cost"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="money"
+          prefix="¥"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="整体成交金额" width="150" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.gmvGross" label="整体成交金额" />
       </template>
-      <template #default="{ row }">{{ showMoney(row, row.metrics.gmv) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.gmv"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="money"
+          prefix="¥"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="1h 净成交" width="120" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.settle1h" label="1h 净成交" />
       </template>
-      <template #default="{ row }">{{ showMoney(row, row.metrics.settleAmount) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.settleAmount"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="money"
+          prefix="¥"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="1h 退款率" width="105" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.refundRate" label="1h 退款率" />
       </template>
-      <template #default="{ row }">{{ showRate(row, row.metrics.refundRate) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.refundRate"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="percentValue"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
-    <el-table-column :label="NET_SETTLE_ROI_LABEL" width="132" align="center">
+    <el-table-column :label="NET_SETTLE_ROI_LABEL" width="150" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
       </template>
-      <template #default="{ row }">{{ showRoi(row, row.metrics.roi) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.roi"
+          :reason="isMissingOverall(row) ? MISSING_OVERALL_REASON : '没有净成交，ROI 无法计算'"
+          :kind="isMissingOverall(row) ? 'pending' : 'zero'"
+          format="roi"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
     <el-table-column label="订单数" width="85" align="center">
-      <template #default="{ row }">{{ showNumber(row, row.metrics.orderCount) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.orderCount"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="number"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="净成交单" width="90" align="center">
-      <template #default="{ row }">{{ showNumber(row, row.metrics.settleOrderCount) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.settleOrderCount"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="number"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="退款金额" width="110" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.refund1h" label="退款金额" />
       </template>
-      <template #default="{ row }">{{ showMoney(row, row.metrics.refundAmount) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="isMissingOverall(row) ? null : row.metrics.refundAmount"
+          :reason="MISSING_OVERALL_REASON"
+          kind="pending"
+          format="money"
+          prefix="¥"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="抖店周数据" width="190">
       <template #header>
@@ -328,10 +481,11 @@
 import HScrollBox from '@/components/common/HScrollBox.vue'
 import MaterialCover from '@/components/common/MaterialCover.vue'
 import ProductCover from '@/components/common/ProductCover.vue'
+import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
-import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, PAY_ROI_HINT, PAY_ROI_LABEL } from '@/constants/metricMeta'
 import {
   formatMoney,
   formatNumber,
@@ -356,11 +510,8 @@ const emit = defineEmits(['selection-change'])
 const onSelectionChange = (rows) => emit('selection-change', rows)
 
 const isMissingOverall = (row) => row.basis === 'missing_overall'
-const showMoney = (row, value) => (isMissingOverall(row) ? '—' : `¥${formatMoney(value)}`)
-const showNumber = (row, value) => (isMissingOverall(row) ? '—' : formatNumber(value))
-const showRoi = (row, value) => (isMissingOverall(row) ? '—' : formatRoi(value))
-const showRate = (row, value) =>
-  isMissingOverall(row) ? '—' : formatPercent(value)
+const MISSING_OVERALL_REASON =
+  '所选周期没有「计划商品整体」快照，整体指标待核；不拿视频素材口径冒充整体口径'
 
 const sourceLabel = (source) => {
   if (!source) return '—'
@@ -394,6 +545,22 @@ const isPromoTag = (tag) => PROMO_TAGS.some((kw) => (tag || '').includes(kw))
 
 .pcell__text {
   min-width: 0;
+}
+
+.pcell__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pcell__title .pcell__name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pcell__pending {
+  flex: none;
 }
 
 .pcell__name {

@@ -52,9 +52,9 @@ import { computed, ref } from 'vue'
 
 import { fetchPlanDetail } from '@/api/modules/ops'
 import ChartBox from '@/components/common/ChartBox.vue'
-import { AUDIT_STATUS, PLAN_STATUS, PROMOTION_SCOPE_LABEL } from '@/constants'
+import { AUDIT_STATUS, PLAN_STATUS } from '@/constants'
 import { METRIC_HINTS } from '@/constants/catalogHints'
-import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, PROMOTION_SCOPE_NAME } from '@/constants/metricMeta'
 import { formatMoney, formatMoneyOrDash, formatRoiOrDash, hourLabel } from '@/utils/format'
 
 const props = defineProps({
@@ -79,7 +79,7 @@ const metrics = computed(() => {
     },
     {
       label: '投放口径',
-      value: PROMOTION_SCOPE_LABEL[detail.value.promotionScope] || '直播全域',
+      value: PROMOTION_SCOPE_NAME[detail.value.promotionScope] || '乘方直播间',
     },
     { label: '今日成交', value: formatMoneyOrDash(detail.value.revenue) },
     { label: NET_SETTLE_ROI_LABEL, value: formatRoiOrDash(detail.value.roi) },
