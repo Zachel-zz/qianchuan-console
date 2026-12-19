@@ -12,7 +12,7 @@
     </span>
     <el-tooltip v-else :content="tip" placement="top" :show-after="120">
       <span class="qc-unavailable" data-testid="qc-unavailable-text" tabindex="0">
-        {{ QC_UNAVAILABLE_TEXT }}
+        {{ unavailableLabel }}
       </span>
     </el-tooltip>
   </span>
@@ -76,7 +76,11 @@ const props = defineProps({
   suffix: { type: String, default: '' },
   // ROI / 比率等「0 不代表有值」的指标：0 按不可用处理
   zeroAsMissing: { type: Boolean, default: false },
+  // 局部覆盖不可用文案：默认沿用全站统一文案，素材库等页面可传「-」
+  unavailableText: { type: String, default: '' },
 })
+
+const unavailableLabel = computed(() => props.unavailableText || QC_UNAVAILABLE_TEXT)
 
 const unavailable = computed(() => {
   const raw = props.value
