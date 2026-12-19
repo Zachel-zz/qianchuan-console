@@ -16,6 +16,8 @@ from tests.acceptance.conftest import (
     ADV_PENDING,
     ADV_ZERO_COST,
     assert_missing_has_reason,
+    assert_testid_contract,
+    p1_contract,
 )
 
 
@@ -193,3 +195,34 @@ def test_p1_2_06_board_timeout_falls_back_to_snapshot_not_zero(monkeypatch, tmp_
         live_board_service._BOARD_CACHE.clear()
         with live_board_service._BOARD_INFLIGHT_LOCK:
             live_board_service._BOARD_INFLIGHT.clear()
+
+
+def test_p1_2_07_unavailable_component_testid(frontend_sources):
+    """P1-2-07 缺数组件：qc-unavailable 必须带 state/kind/format/reason 四属性。"""
+    text = assert_testid_contract(frontend_sources, "unavailable", "P1-2-07")
+    assert_testid_contract(frontend_sources, "unavailable_text", "P1-2-07")
+
+    # 缺数必须能给出原因（悬浮/点击可见），不能只有一个「—」
+    assert "data-reason" in text, (
+        "P1-2-07：qc-unavailable 缺少 data-reason，悬浮时没有原因可展示"
+    )
+    assert "unavailable" in text and "available" in text, (
+        "P1-2-07：缺数组件的 data-state 应区分 available / unavailable 两种取值"
+    )
+
+
+def test_p1_2_08_inline_pending_testid(frontend_sources):
+    """P1-2-08 行内待核：qc-caliber-pending 的 scope/state 取值域固定。"""
+    text = assert_testid_contract(frontend_sources, "caliber_pending", "P1-2-08")
+
+    scope_values = p1_contract.DATA_TESTID_ATTRIBUTES["caliber_pending"]["data-scope"]
+    assert set(scope_values) == {"material", "product"}, (
+        f"P1-2-08：行内待核只允许 material / product 两个作用域，实际 {scope_values}"
+    )
+    for value in scope_values:
+        assert value in text, (
+            f"P1-2-08：qc-caliber-pending 没有出现作用域取值 {value!r}，行内待核标记不完整"
+        )
+    assert p1_contract.DATA_TESTID_ATTRIBUTES["caliber_pending"][
+        p1_contract.DATA_STATE_ATTRIBUTE
+    ] == ("pending",), "P1-2-08：行内待核状态只有 pending 一种，不能混入 available"

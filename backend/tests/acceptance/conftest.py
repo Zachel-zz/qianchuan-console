@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -234,8 +235,52 @@ def p1_client(p1_app, p1_session_factory, p1_users):
 
 
 # --------------------------------------------------------------------------- #
-# 通用断言工具
+# 前端静态契约扫描（data-testid）
 # --------------------------------------------------------------------------- #
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+FRONTEND_SRC = REPO_ROOT / "frontend" / "src"
+
+
+@pytest.fixture(scope="session")
+def frontend_sources() -> dict[Path, str]:
+    """读取前端源码用于 testid 静态契约扫描。
+
+    前端改动在 feat/p1-frontend，未合并到本分支时无法断言，统一 skip 并写明原因，
+    不伪造通过。
+    """
+    sources: dict[Path, str] = {}
+    if FRONTEND_SRC.exists():
+        for pattern in ("*.vue", "*.js"):
+            for path in FRONTEND_SRC.rglob(pattern):
+                try:
+                    sources[path] = path.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+    if not any("data-testid" in text for text in sources.values()):
+        pytest.skip(
+            "前端分支未合入：feat/p1-frontend 尚未合并到 feat/p1-test，"
+            "当前 frontend/src 没有任何 data-testid，本轮不判定前端契约（不计通过）"
+        )
+    return sources
+
+
+def _testid_hits(sources: dict[Path, str], testid: str) -> list[Path]:
+    return [path for path, text in sources.items() if testid in text]
+
+
+def assert_testid_contract(sources: dict[Path, str], key: str, case_id: str) -> str:
+    """断言 testid 已落地，且约定属性都出现；返回命中文件内容（供取值域检查）。"""
+    testid = p1_contract.DATA_TESTID[key]
+    hits = _testid_hits(sources, testid)
+    assert hits, f"{case_id}：前端缺少契约节点 data-testid=\"{testid}\"（{key}）"
+
+    text = "\n".join(sources[path] for path in hits)
+    for attribute in (p1_contract.DATA_TESTID_ATTRIBUTES.get(key) or {}):
+        assert attribute in text, (
+            f"{case_id}：{testid} 缺少约定属性 {attribute}，前端无法被断言"
+        )
+    return text
 
 
 def assert_missing_has_reason(missing: dict, case_id: str) -> None:

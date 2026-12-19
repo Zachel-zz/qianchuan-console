@@ -358,25 +358,95 @@ ALL_REASON_CODES.update(
 
 
 # --------------------------------------------------------------------------- #
-# 6. data-testid 约定（与前端约定，写进 PR 描述）
+# 6. data-testid 约定（前端 2026-12-19 确认，feat/p1-frontend）
 # --------------------------------------------------------------------------- #
 
+DATA_STATE_ATTRIBUTE = "data-state"
+
+# testid 名称：前端已按此清单落地，测试只认这里
 DATA_TESTID = {
-    # 横幅：四页共用一套 testid，靠 data-state 区分状态
-    "banner": "p1-banner",
-    "banner_state": "p1-banner-state",
-    "banner_degrade": "p1-banner-degrade",
-    "banner_reason": "p1-banner-reason",
-    # 缺数组件：悬浮/点击必须能看到原因
-    "missing": "p1-missing",
-    "missing_reason": "p1-missing-reason",
-    # 四态标签：真实执行开关
-    "four_state": "p1-toggle-real-execute",
-    "four_state_label": "p1-toggle-real-execute-state",
+    # ---- 口径横幅 ----
+    "caliber_banner": "qc-caliber-banner",
+    "banner_readiness": "qc-banner-readiness",
+    "banner_binding": "qc-banner-binding",
+    "banner_partition": "qc-banner-partition",
+    "banner_cost_scope": "qc-banner-cost-scope",
+    "banner_contract": "qc-banner-contract",
+    "banner_details_trigger": "qc-banner-details-trigger",
+    "banner_details": "qc-banner-details",
+    "banner_gap": "qc-banner-gap",
+    "banner_contract_topic": "qc-banner-contract-topic",
+    "banner_status_error": "qc-banner-status-error",
+    # ---- 缺数组件 ----
+    "unavailable": "qc-unavailable",
+    "unavailable_text": "qc-unavailable-text",
+    # ---- 四态开关区 ----
+    "switch_states": "qc-switch-states",
+    "state_data_source": "qc-state-data-source",
+    "state_executor": "qc-state-executor",
+    "state_boost_real_execute": "qc-state-boost-real-execute",
+    "state_auto_boost_real_execute": "qc-state-auto-boost-real-execute",
+    # ---- 行内待核 ----
+    "caliber_pending": "qc-caliber-pending",
 }
 
-# 前端横幅状态用 data-state 承载，取值与 BANNER_STATES 键一致
-BANNER_STATE_ATTRIBUTE = "data-state"
+# testid -> 必须携带的属性与取值域；None 表示只要求属性存在，不限定取值。
+DATA_TESTID_ATTRIBUTES = {
+    "caliber_banner": {DATA_STATE_ATTRIBUTE: ("ok", "warn", "danger", "unknown")},
+    "banner_readiness": {
+        DATA_STATE_ATTRIBUTE: ("loading", "ready", "partial", "not-ready", "error"),
+        "data-label": None,
+        "data-source": ("m0-status", "binding-report-fallback", "error"),
+    },
+    "banner_binding": {
+        DATA_STATE_ATTRIBUTE: ("available", "unavailable"),
+        "data-rate": None,
+    },
+    "banner_partition": {"data-period": None},
+    "banner_cost_scope": {DATA_STATE_ATTRIBUTE: ("pending",)},
+    "banner_contract": {
+        DATA_STATE_ATTRIBUTE: ("loading", "ok", "partial", "unavailable"),
+        "data-ok-count": None,
+        "data-topic-count": None,
+    },
+    "banner_contract_topic": {"data-topic": None, DATA_STATE_ATTRIBUTE: ("ok", "error")},
+    "banner_gap": {"data-code": None},
+    "unavailable": {
+        DATA_STATE_ATTRIBUTE: ("available", "unavailable"),
+        "data-kind": None,
+        "data-format": None,
+        "data-reason": None,
+    },
+    "state_data_source": {
+        DATA_STATE_ATTRIBUTE: ("mock", "real", "unknown"),
+        "data-field": ("DATA_SOURCE",),
+    },
+    "state_executor": {
+        DATA_STATE_ATTRIBUTE: ("mock", "real", "unknown"),
+        "data-field": ("EXECUTOR",),
+    },
+    "state_boost_real_execute": {
+        DATA_STATE_ATTRIBUTE: ("enabled", "disabled", "unknown"),
+        "data-field": ("BOOST_REAL_EXECUTE",),
+    },
+    "state_auto_boost_real_execute": {
+        DATA_STATE_ATTRIBUTE: ("enabled", "disabled", "unknown"),
+        "data-field": ("AUTO_BOOST_REAL_EXECUTE",),
+    },
+    "caliber_pending": {
+        "data-scope": ("material", "product"),
+        DATA_STATE_ATTRIBUTE: ("pending",),
+    },
+}
+
+# 口径就绪横幅的降级链：m0-status → binding-report-fallback → 显示「口径状态不可用」。
+# /m0/status 在空库下 500，前端必须先回退 binding-report，再回退 error（不可用），
+# 不允许把「取不到」显示成 ready。
+BANNER_READINESS_SOURCE_ORDER = ("m0-status", "binding-report-fallback", "error")
+BANNER_READINESS_UNAVAILABLE_STATE = "error"
+# 未确认字段级 payload（health 等）前，只断言 testid 与 data-state/data-source 取值域
+BANNER_READINESS_PAYLOAD_CONFIRMED = False
+
 
 # --------------------------------------------------------------------------- #
 # 7. 验收用例 ID（写进 PR 描述，与测试函数一一对应）
@@ -388,7 +458,8 @@ CASE_IDS = {
         "P1-1-02 横幅判定端点返回状态 + 原因码（待后端实现）",
         "P1-1-03 无接口权限返回可读原因而非空白页",
         "P1-1-04 行级数据范围越权被拒且原因可读",
-        "P1-1-05 前端 data-testid 契约落地（横幅四件套）",
+        "P1-1-05 前端 data-testid 契约落地（口径横幅全套 11 个）",
+        "P1-1-06 口径就绪横幅降级链 m0-status → binding-report-fallback → 不可用",
     ],
     "P1-2": [
         "P1-2-01 无快照：asOf 为空、状态 empty、不给 staleSeconds",
@@ -397,6 +468,8 @@ CASE_IDS = {
         "P1-2-04 零消耗：不冒充有数，出 zero_cost 告警并带原因",
         "P1-2-05 大屏缺数：missing 每个键都有原因，且对应指标为 None 而非 0",
         "P1-2-06 超时回退：用上一次成功快照，不返回全 0 房间",
+        "P1-2-07 缺数组件 qc-unavailable / qc-unavailable-text 与取值域",
+        "P1-2-08 行内待核 qc-caliber-pending 的 scope/state 取值域",
     ],
     "P1-5": [
         "P1-5-01 四态取值与文案固定（开启/关闭/未知/无权限）",
@@ -404,6 +477,7 @@ CASE_IDS = {
         "P1-5-03 两个真实执行开关同时为真才算开启",
         "P1-5-04 无权限账号读配置被拒且原因可读",
         "P1-5-05 前端四态标签 data-testid 契约落地",
+        "P1-5-06 四态开关区 qc-state-* 四个 testid 与取值域（含未知）",
     ],
     "P1-6": [
         "P1-6-01 partial=true 不得判通过",
@@ -423,6 +497,7 @@ CASE_IDS = {
         "P1-REAL-01 A30+B25 追投拦截（真实环境，需凭证）",
         "P1-REAL-02 乘方新建商品计划字段必填 / 权限缺失 / 放量投放被拒",
         "P1-REAL-03 system/contract 四 topic 字段清单与 180 天上限",
+        "P1-REAL-04 契约横幅 qc-banner-contract* 的 testid 与取值域（端点仍 skip）",
     ],
 }
 

@@ -5,9 +5,7 @@
 """
 from pathlib import Path
 
-import pytest
-
-from tests.acceptance.conftest import ADV_NORMAL, p1_contract
+from tests.acceptance.conftest import ADV_NORMAL, assert_testid_contract, p1_contract
 
 CASES = p1_contract.CASE_IDS["P1-1"]
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -105,24 +103,53 @@ def test_p1_1_04_row_level_scope_rejected_with_reason(p1_client, p1_headers):
     )
 
 
-def test_p1_1_05_frontend_banner_testid_contract():
-    """P1-1-05 前端契约：横幅四个 data-testid 必须在页面里落地。"""
-    pages = {page: REPO_ROOT / relative for page, relative in p1_contract.P1_PAGES.items()}
-    sources = {page: path.read_text(encoding="utf-8") for page, path in pages.items()}
+def test_p1_1_05_frontend_banner_testid_contract(frontend_sources):
+    """P1-1-05 前端契约：口径横幅 11 个 data-testid 全部落地且带约定属性。"""
+    keys = (
+        "caliber_banner",
+        "banner_readiness",
+        "banner_binding",
+        "banner_partition",
+        "banner_cost_scope",
+        "banner_contract",
+        "banner_details_trigger",
+        "banner_details",
+        "banner_gap",
+        "banner_contract_topic",
+        "banner_status_error",
+    )
+    for key in keys:
+        assert_testid_contract(frontend_sources, key, "P1-1-05")
 
-    if not any("data-testid" in text for text in sources.values()):
-        pytest.skip(
-            "P1-1-05：前端尚未开始落地 data-testid 契约（四页均无 data-testid 属性），"
-            "待前端合入后本用例自动生效；约定见 tests/fixtures/p1_contract.py:DATA_TESTID"
-        )
+    # 就绪横幅的 data-state / data-source 取值域必须落在契约内
+    readiness = p1_contract.DATA_TESTID_ATTRIBUTES["banner_readiness"]
+    assert "loading" in readiness[p1_contract.DATA_STATE_ATTRIBUTE]
+    assert set(readiness["data-source"]) == set(
+        p1_contract.BANNER_READINESS_SOURCE_ORDER
+    ), "P1-1-05：data-source 取值域必须与降级链一致（m0-status / binding-report-fallback / error）"
 
-    for page, text in sources.items():
-        for key in ("banner", "banner_state", "banner_degrade", "banner_reason"):
-            testid = p1_contract.DATA_TESTID[key]
-            assert f'{testid}' in text, (
-                f"P1-1-05：{page} 缺少横幅契约节点 data-testid=\"{testid}\"（{key}）"
-            )
-        assert p1_contract.BANNER_STATE_ATTRIBUTE in text, (
-            f"P1-1-05：{page} 横幅缺少 {p1_contract.BANNER_STATE_ATTRIBUTE} 属性，"
-            "无法断言四态切换"
+
+def test_p1_1_06_readiness_banner_degradation_chain(frontend_sources):
+    """P1-1-06 降级链：m0-status → binding-report-fallback → 不可用，顺序不能反。"""
+    text = assert_testid_contract(frontend_sources, "banner_readiness", "P1-1-06")
+
+    positions = {}
+    for source in p1_contract.BANNER_READINESS_SOURCE_ORDER:
+        assert source in text, (
+            f"P1-1-06：就绪横幅没有实现降级来源 {source}，/m0/status 空库 500 时无法回退"
         )
+        positions[source] = text.index(source)
+
+    assert (
+        positions["m0-status"]
+        < positions["binding-report-fallback"]
+        < positions["error"]
+    ), (
+        "P1-1-06：降级顺序必须是 m0-status → binding-report-fallback → error（不可用），"
+        f"实际顺序={sorted(positions, key=positions.get)}"
+    )
+    # 最后一级是「不可用」，不能把取不到显示成 ready
+    assert p1_contract.BANNER_READINESS_UNAVAILABLE_STATE == "error", (
+        "P1-1-06：最终降级态必须是 error（口径状态不可用），而不是 ready"
+    )
+

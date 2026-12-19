@@ -11,7 +11,7 @@ import pytest
 
 from app.services import material_pool_service as mps
 from app.services import product_catalog_service as pcs
-from tests.acceptance.conftest import p1_contract
+from tests.acceptance.conftest import assert_testid_contract, p1_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_APP = REPO_ROOT / "backend" / "app"
@@ -168,3 +168,29 @@ def test_p1_9_05_reason_codes_cover_backend_literals():
         f"P1-REAL-03：后端原因码 {unregistered} 未登记到 p1_contract.ALL_REASON_CODES，"
         "前端会显示成空文案"
     )
+
+
+def test_p1_real_04_contract_banner_testid(frontend_sources):
+    """P1-REAL-04 契约横幅：qc-banner-contract / -topic 的取值域固定（端点仍 skip）。"""
+    contract_text = assert_testid_contract(frontend_sources, "banner_contract", "P1-REAL-04")
+    topic_text = assert_testid_contract(
+        frontend_sources, "banner_contract_topic", "P1-REAL-04"
+    )
+    assert_testid_contract(frontend_sources, "banner_gap", "P1-REAL-04")
+    assert_testid_contract(frontend_sources, "banner_status_error", "P1-REAL-04")
+    assert_testid_contract(frontend_sources, "banner_details_trigger", "P1-REAL-04")
+
+    # 契约横幅必须能表达「部分成功/不可用」，不能只有 loading/ok
+    for value in ("partial", "unavailable"):
+        assert value in contract_text, (
+            f"P1-REAL-04：qc-banner-contract 没有实现 data-state={value}，"
+            "契约异常时会显示成正常"
+        )
+    for count_attr in ("data-ok-count", "data-topic-count"):
+        assert count_attr in contract_text, (
+            f"P1-REAL-04：qc-banner-contract 缺少 {count_attr}，无法展示「几个 topic 成功」"
+        )
+    for value in ("ok", "error"):
+        assert value in topic_text, (
+            f"P1-REAL-04：qc-banner-contract-topic 没有实现 data-state={value}"
+        )

@@ -3,15 +3,15 @@
 重点：`auto_boost_real_execute`（自动追投真实执行）取不到时必须显示「未知」，
 绝不能回落成「关闭」——否则投手会以为「没开真实执行」，实际是页面没拿到配置。
 """
-from pathlib import Path
-
 import pytest
 
 from app.core.config import settings
 from app.services import auto_boost_service
-from tests.acceptance.conftest import ADV_NORMAL, p1_contract
-
-REPO_ROOT = Path(__file__).resolve().parents[3]
+from tests.acceptance.conftest import (
+    ADV_NORMAL,
+    assert_testid_contract,
+    p1_contract,
+)
 
 
 def test_p1_5_01_four_state_vocabulary_fixed():
@@ -91,22 +91,40 @@ def test_p1_5_04_read_settings_without_permission_rejected(p1_client, p1_headers
     )
 
 
-def test_p1_5_05_frontend_four_state_testid_contract():
-    """P1-5-05 前端四态标签 data-testid 落地（约定了才能写 UI 断言）。"""
-    page = REPO_ROOT / p1_contract.P1_PAGES["live-room"]
-    text = page.read_text(encoding="utf-8")
+def test_p1_5_05_four_state_container_testid(frontend_sources):
+    """P1-5-05 四态开关区容器 qc-switch-states 落地（容器在才谈得上四态）。"""
+    assert_testid_contract(frontend_sources, "switch_states", "P1-5-05")
 
-    if "data-testid" not in text:
-        pytest.skip(
-            "P1-5-05：直播大屏尚未落地 data-testid 契约，"
-            "待前端合入后自动生效（约定见 tests/fixtures/p1_contract.py:DATA_TESTID）"
+
+def test_p1_5_06_four_state_switches_testid_and_domains(frontend_sources):
+    """P1-5-06 四态开关：四个 qc-state-* 节点 + data-field 固定 + 必须允许「未知」。"""
+    expected_fields = {
+        "state_data_source": "DATA_SOURCE",
+        "state_executor": "EXECUTOR",
+        "state_boost_real_execute": "BOOST_REAL_EXECUTE",
+        "state_auto_boost_real_execute": "AUTO_BOOST_REAL_EXECUTE",
+    }
+
+    for key, field in expected_fields.items():
+        text = assert_testid_contract(frontend_sources, key, "P1-5-06")
+        assert field in text, (
+            f"P1-5-06：{p1_contract.DATA_TESTID[key]} 必须带 data-field=\"{field}\"，"
+            "否则无法定位是哪个开关取不到值"
         )
 
-    assert p1_contract.DATA_TESTID["four_state"] in text, (
-        f"P1-5-05：缺少真实执行四态开关 data-testid="
-        f"\"{p1_contract.DATA_TESTID['four_state']}\""
+    # 关键：auto_boost_real_execute 取不到时必须能表达「未知」，不能被压缩成 disabled
+    auto_text = assert_testid_contract(
+        frontend_sources, "state_auto_boost_real_execute", "P1-5-06"
     )
-    assert p1_contract.DATA_TESTID["four_state_label"] in text, (
-        f"P1-5-05：缺少四态文案节点 data-testid="
-        f"\"{p1_contract.DATA_TESTID['four_state_label']}\""
+    domain = p1_contract.DATA_TESTID_ATTRIBUTES["state_auto_boost_real_execute"][
+        p1_contract.DATA_STATE_ATTRIBUTE
+    ]
+    assert "unknown" in domain and "disabled" in domain, (
+        "P1-5-06：四态取值域必须同时包含 unknown 与 disabled（两个不同状态）"
     )
+    for value in ("enabled", "disabled", "unknown"):
+        assert value in auto_text, (
+            f"P1-5-06：自动追投真实执行开关没有实现取值 {value!r}，"
+            "缺数时会被误显示成「关闭」"
+        )
+

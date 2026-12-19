@@ -11,7 +11,7 @@
 
 ```bash
 cd backend && pytest tests -q
-# 59 passed, 1 failed, 14 skipped, 1 xfailed
+# 59 passed, 1 failed, 19 skipped, 1 xfailed（共 80 条）
 # 失败：tests/acceptance/test_p1_5_four_state.py::test_p1_5_02_meta_system_exposes_auto_boost_real_execute
 #   断言：meta/system 缺少 autoBoostRealExecute（缺陷 P1-5-BUG-01，需后端补字段）
 ```
@@ -20,17 +20,22 @@ cd backend && pytest tests -q
 本次用兼容版本（fastapi 0.141.1 / SQLAlchemy 2.0.51 / pydantic 2.13.4）执行；
 **运行机发布前请用 `pip install -r requirements.txt -r requirements-dev.txt` 重跑一遍**。
 
-跳过项（均为「功能尚未实现」，不是通过）：
+跳过项（均为「未实现 / 分支未合入」，不是通过）：
 
 | 用例 | 跳过原因 |
 |---|---|
-| P1-1-02 | `/api/v1/system/readiness` 未实现 |
-| P1-1-05 / P1-5-05 | 前端四页尚无任何 `data-testid` |
-| P1-6-03 | `/api/v1/system/readiness` 未实现 |
+| P1-1-02 / P1-6-03 | `/api/v1/system/readiness` 未实现（口径仍在核对） |
 | P1-8-03 | `/api/v1/batch/boost/reject` 未实现 |
 | P1-8-05 | `/api/v1/batch/boost/effect-label` 未实现 |
 | P1-REAL-03（本地） | `/api/v1/system/contract` 未实现（口径已确认，等端点合入） |
+| P1-1-05 / P1-1-06 | 前端分支未合入（`feat/p1-frontend` 未并入本分支，`frontend/src` 无 `data-testid`） |
+| P1-2-07 / P1-2-08 | 同上 |
+| P1-5-05 / P1-5-06 | 同上 |
+| P1-REAL-04 | 同上 |
 | P1-REAL-01/02/03（真实环境） | 无千川凭证与运行机网络（7 条） |
+
+前端相关共 7 条 skip，统一原因「前端分支未合入」；前端 P1 已在 `feat/p1-frontend` 完成
+（`npm run build` 通过），合入后这 7 条会自动转为真实断言，无需改测试。
 
 已知缺陷（自动化已暴露，1 条）：
 
@@ -47,10 +52,10 @@ cd backend && pytest tests -q
 
 | 步骤 | 预期 | 记录点 | 状态 |
 |---|---|---|---|
-| 1. 断开千川授权（或把账户置 pending）后打开账户汇总页 | 顶部横幅显示「无数据权限」+ 降级文案 + 原因（含 40002） | 截图 + `data-testid="p1-banner"` 的 `data-state` | 未执行 |
-| 2. 清空当天快照后打开直播大屏 | 横幅显示「数据未就绪」，reason 指向 `NO_SNAPSHOT` | 截图 | 未执行 |
+| 1. 断开千川授权（或把账户置 pending）后打开账户汇总页 | 顶部横幅显示「无数据权限」+ 降级文案 + 原因（含 40002） | 截图 + `qc-caliber-banner[data-state]` | 未执行 |
+| 2. 清空当天快照后打开直播大屏 | `qc-banner-readiness` 为 `not-ready`/`error`，`data-source` 落在三档内 | 截图 | 未执行 |
 | 3. 用无 `dashboard:view` 的账号登录并直接访问概览 | 横幅「无数据权限」，不是「暂无数据」 | 截图 + 接口 403 detail | 未执行 |
-| 4. 构造契约失败返回（临时改字段名） | 横幅「接口契约异常」+ 「本页不可用」，不展示 0 值 | 截图 | 未执行 |
+| 4. 构造契约失败返回（临时改字段名） | `qc-caliber-banner` 为 `danger`，`qc-banner-contract` 为 `partial/unavailable`，不展示 0 值 | 截图 | 未执行 |
 
 ### P1-2 缺数一致性（四场景）
 
@@ -72,7 +77,11 @@ cd backend && pytest tests -q
 | 2. 只开 `AUTO_BOOST_REAL_EXECUTE=1` | 仍显示「关闭」（需两个同时开） | 未执行 |
 | 3. 两个开关都开 | 显示「开启」+ 会产生实际消耗的提示 | 未执行 |
 | 4. 用一个无 `batch:preview` 的账号打开该页 | 显示「无权限」而不是「关闭」 | 未执行 |
-| 5. 模拟后端未下发 `autoBoostRealExecute` | 必须显示「未知」（当前会显示「关闭」，即缺陷 P1-5-BUG-01） | 未执行 |
+| 5. 模拟后端未下发 `autoBoostRealExecute` | `qc-state-auto-boost-real-execute[data-state]` 必须是 `unknown`（当前会显示 `disabled`，即缺陷 P1-5-BUG-01） | 未执行 |
+
+记录点：`qc-switch-states` 容器内四个节点
+`qc-state-data-source` / `qc-state-executor` / `qc-state-boost-real-execute` /
+`qc-state-auto-boost-real-execute`，看 `data-state` 与 `data-field`。
 
 ### P1-6 不得假通过
 
@@ -118,8 +127,9 @@ pytest tests/acceptance/real_env -q -s
 1. **R1 翻页截断无上报**：素材报表达到 `MAX_SESSION_PAGES` 后直接丢弃后续页，
    响应里没有 `truncated` 标记（`test_p1_6_05` 以 xfail 记录）。建议后端在 rank/board 返回
    `truncated: true` + 少取页数，前端横幅降级。
-2. **R2 契约未全部书面确认**：`system/contract` 口径已由后端确认（见第 4 节）；
-   仍待确认：`system/readiness` 端点命名与返回字段、五要素取值、24h 效果标签实体。
+2. **R2 契约未全部书面确认**：`system/contract` 口径已由后端确认（见第 4 节）；前端 `data-testid`
+   清单已由前端确认（见第 5 节），但 `feat/p1-frontend` 尚未合入本分支；仍待确认：
+   `system/readiness` 端点命名与字段级 payload、五要素取值、24h 效果标签实体。
    确认后只改 `p1_contract.py` 即可。
 3. **R3 五要素/24h 标签无实体**：当前只做契约守卫与接口探针，无法验证真实回填逻辑。
 4. **R4 A30/B25 语义待确认**：派工单未给出这两个标识到账户 ID 的映射，脚本用环境变量注入，
@@ -142,7 +152,32 @@ pytest tests/acceptance/real_env -q -s
 `test_p1_9_06_active_task_blocking_semantics_fixed`（已生效）、
 `real_env/test_real_contract_topics.py`（联调时执行）。
 
-## 5. PR 描述用验收用例 ID
+## 5. 前端 data-testid 清单（前端 2026-12-19 确认，`feat/p1-frontend`）
 
-P1-1-01 ~ P1-1-05；P1-2-01 ~ P1-2-06；P1-5-01 ~ P1-5-05；P1-6-01 ~ P1-6-05；
-P1-8-01 ~ P1-8-05；P1-REAL-01 ~ P1-REAL-03（完整描述见 `p1_contract.py:CASE_IDS`）。
+| 分组 | testid | 关键属性 / 取值域 | 用例 |
+|---|---|---|---|
+| 横幅 | `qc-caliber-banner` | `data-state=ok\|warn\|danger\|unknown` | P1-1-05 |
+| 横幅 | `qc-banner-readiness` | `data-state=loading\|ready\|partial\|not-ready\|error`、`data-label`、`data-source=m0-status\|binding-report-fallback\|error` | P1-1-05 / P1-1-06 |
+| 横幅 | `qc-banner-binding` | `data-state=available\|unavailable`、`data-rate` | P1-1-05 |
+| 横幅 | `qc-banner-partition` | `data-period` | P1-1-05 |
+| 横幅 | `qc-banner-cost-scope` | `data-state=pending` | P1-1-05 |
+| 横幅 | `qc-banner-contract` | `data-state=loading\|ok\|partial\|unavailable`、`data-ok-count`、`data-topic-count` | P1-REAL-04 |
+| 横幅 | `qc-banner-details-trigger` / `qc-banner-details` | — | P1-1-05 |
+| 横幅 | `qc-banner-gap` / `qc-banner-contract-topic` | `data-code`；`data-topic`、`data-state=ok\|error` | P1-REAL-04 |
+| 横幅 | `qc-banner-status-error` | — | P1-1-05 |
+| 缺数 | `qc-unavailable` / `qc-unavailable-text` | `data-state=available\|unavailable`、`data-kind`、`data-format`、`data-reason` | P1-2-07 |
+| 四态 | `qc-switch-states` | 容器 | P1-5-05 |
+| 四态 | `qc-state-data-source` | `data-state=mock\|real\|unknown`、`data-field=DATA_SOURCE` | P1-5-06 |
+| 四态 | `qc-state-executor` | `data-state=mock\|real\|unknown`、`data-field=EXECUTOR` | P1-5-06 |
+| 四态 | `qc-state-boost-real-execute` | `data-state=enabled\|disabled\|unknown`、`data-field=BOOST_REAL_EXECUTE` | P1-5-06 |
+| 四态 | `qc-state-auto-boost-real-execute` | `data-state=enabled\|disabled\|unknown`、`data-field=AUTO_BOOST_REAL_EXECUTE` | P1-5-06 |
+| 行内 | `qc-caliber-pending` | `data-scope=material\|product`、`data-state=pending` | P1-2-08 |
+
+降级链（`/m0/status` 空库 500 场景）：`m0-status` → `binding-report-fallback` → 显示
+「口径状态不可用」（`data-source=error`）。未确认 readiness 字段级 payload 前，
+用例只断言 testid 存在与 `data-state` / `data-source` 取值域，不假设 `health` 等字段。
+
+## 6. PR 描述用验收用例 ID
+
+P1-1-01 ~ P1-1-06；P1-2-01 ~ P1-2-08；P1-5-01 ~ P1-5-06；P1-6-01 ~ P1-6-05；
+P1-8-01 ~ P1-8-05；P1-REAL-01 ~ P1-REAL-04（完整描述见 `p1_contract.py:CASE_IDS`）。
