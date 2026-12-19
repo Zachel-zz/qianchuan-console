@@ -282,14 +282,14 @@ def test_count_active_tasks_partial_when_one_plan_fails():
 
 
 def test_count_active_tasks_resolves_plan_ids_when_absent(monkeypatch):
-    """不传 plan_ids 时由适配层解析计划集合（直播取主计划，商品取全部计划）。"""
+    """不传 plan_ids 时由适配层解析计划集合（直播取全部计划，商品取全部计划）。"""
     source = _PerPlanSource({"P1": {"MATERIAL_ADD_BUDGET": 7}})
     monkeypatch.setattr(
         source,
-        "fetch_delivery_status",
+        "_fetch_live_plan_list",
         lambda advertiser_id: {
             "status": SourceStatus.OK,
-            "data": {"status": "DELIVERY_OK", "plan_id": "P1"},
+            "plans": [{"ad_info": {"id": "P1", "status": "DELIVERY_OK"}}],
         },
     )
 
@@ -298,6 +298,65 @@ def test_count_active_tasks_resolves_plan_ids_when_absent(monkeypatch):
     )
 
     assert (count, partial, message) == (7, False, "")
+
+
+def test_live_plan_ids_include_every_plan(monkeypatch):
+    """D37：直播不再只取 1 条主计划，同抖音号下今日全部直播计划都参与汇总。
+
+    平台 uni_promotion/list 没有「一个抖音号只能有一条直播计划」的字段/状态约束，
+    ad_list 可能返回多条，客户端不能假设唯一；重复与空 ID 需要去重/忽略。
+    """
+    source = _PerPlanSource(
+        {"P1": {"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 5}, "P2": {"SMART_BOOST": 10}}
+    )
+    monkeypatch.setattr(
+        source,
+        "_fetch_live_plan_list",
+        lambda advertiser_id: {
+            "status": SourceStatus.OK,
+            "plans": [
+                {"ad_info": {"id": "P1", "status": "DELIVERY_OK"}},
+                {"ad_info": {"id": "P2", "status": "DELIVERY_OK"}},
+                {"ad_info": {"id": ""}},
+                {"ad_info": {"id": "P1"}},
+            ],
+        },
+    )
+
+    plan_ids, error = source.list_control_task_plan_ids(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+
+    assert (plan_ids, error) == (["P1", "P2"], "")
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+
+    assert (count, partial, message) == (45, False, "")
+    assert len(source.requests) == 4  # 2 计划 × 2 scene
+
+
+def test_delivery_status_still_picks_one_representative_plan(monkeypatch):
+    """展示口径不变：多条直播计划时仍挑一条代表计划（优先投放中）。"""
+    source = _PerPlanSource({})
+    monkeypatch.setattr(
+        source,
+        "_fetch_live_plan_list",
+        lambda advertiser_id: {
+            "status": SourceStatus.OK,
+            "plans": [
+                {"ad_info": {"id": "P1", "status": "DISABLE", "modify_time": "2026-12-19 10:00:00"}},
+                {"ad_info": {"id": "P2", "status": "DELIVERY_OK", "modify_time": "2026-12-18 10:00:00"}},
+            ],
+        },
+    )
+
+    result = source.fetch_delivery_status(ADVERTISER_ID)
+
+    assert result["status"] == SourceStatus.OK
+    assert result["data"]["plan_id"] == "P2"
+    assert "plans" not in result
 
 
 # ---------------- 错误码兜底与文案 ----------------

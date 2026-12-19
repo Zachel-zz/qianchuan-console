@@ -724,6 +724,19 @@ class QianchuanSource(MetricsSource):
 
         口径：uni_promotion/list + adlab_scene=OVERALL_PROJECT + 今日时间窗。
         只返回 status 原文，不推断开播情况（LIVE_ROOM_OFF 除外，它本身表达未开播）。
+        账户下有多条直播计划时，这里只挑一条代表计划用于展示；
+        需要「全部计划」的场景（在投任务汇总）请用 _fetch_live_plan_list。
+        """
+        result = self._fetch_live_plan_list(advertiser_id)
+        if result["status"] != SourceStatus.OK:
+            return {key: value for key, value in result.items() if key != "plans"}
+        return {"status": SourceStatus.OK, "data": _pick_delivery_plan(result["plans"])}
+
+    def _fetch_live_plan_list(self, advertiser_id: str) -> dict:
+        """uni_promotion/list 原始计划列表（不做单计划挑选，供汇总口径使用）。
+
+        返回 {"status", "plans"[], "message"?, "code"?}；ad_list 里的计划 ID 在
+        ad_info.id，平台没有「账户维度只有一条直播计划」的断言，调用方不能假设唯一。
         """
         limiter.set_label("uni_promotion/list")
         if not self.access_token:
@@ -760,8 +773,9 @@ class QianchuanSource(MetricsSource):
                         return {
                             "status": SourceStatus.EMPTY,
                             "message": "今日无直播全域计划（adlab_scene=OVERALL_PROJECT）",
+                            "plans": [],
                         }
-                    return {"status": SourceStatus.OK, "data": _pick_delivery_plan(plans)}
+                    return {"status": SourceStatus.OK, "plans": plans}
                 if code == RATE_LIMIT_CODE:
                     limiter.note_rate_limited()
                     last_error = "40100 系统请求频率超限（已全局降速）"
@@ -1005,9 +1019,8 @@ class QianchuanSource(MetricsSource):
                 "start_time": f"{today.isoformat()} 00:00:00",
                 "end_time": f"{today.isoformat()} 23:59:59",
             }
-            # plan_id 为空 = 账户（同一抖音号）维度：官方 ad_id 为可选筛选，不传即全账户
-            if plan_id:
-                base["ad_id"] = plan_id
+            # ad_id 必填：fetch_control_tasks 入口已拒绝空计划 ID（平台无账户维度列表）
+            base["ad_id"] = plan_id
             rows: list[dict] = []
             if include_inactive:
                 if not only_disabled:
@@ -1083,19 +1096,27 @@ class QianchuanSource(MetricsSource):
         所以「账户在投任务数」只能在客户端逐计划查询后求和。
 
         返回 (plan_ids, error)：
-        - 直播：今日直播全域主计划（uni_promotion/list + OVERALL_PROJECT）；
+        - 直播：今日该抖音号下的**全部**直播全域计划（uni_promotion/list + OVERALL_PROJECT）；
+          平台接口没有「一个抖音号只能有一条直播计划」的字段/状态约束可依，客户端不假设唯一，
+          有多条就逐条汇总（若平台实际只允许一条，结果与只取主计划一致）；
         - 商品：账户下全部商品全域计划；
         - 今日无对应计划：([], "")，即确实没有可挂任务的计划，不是取数失败；
         - 计划列表取数失败：([], 原因)，调用方必须按「不可信」处理，不能当 0 个放行。
         """
         if marketing_goal == "LIVE_PROM_GOODS":
-            result = self.fetch_delivery_status(advertiser_id)
+            result = self._fetch_live_plan_list(advertiser_id)
             if result["status"] == SourceStatus.EMPTY:
                 return [], ""
             if result["status"] != SourceStatus.OK:
                 return [], result.get("message") or "直播计划列表取数失败"
-            plan_id = str((result.get("data") or {}).get("plan_id") or "")
-            return ([plan_id] if plan_id else []), ""
+            plan_ids: list[str] = []
+            for item in result.get("plans") or []:
+                if not isinstance(item, dict):
+                    continue
+                plan_id = str((item.get("ad_info") or {}).get("id") or "")
+                if plan_id and plan_id not in plan_ids:
+                    plan_ids.append(plan_id)
+            return plan_ids, ""
         result = self.fetch_product_plans(advertiser_id, refresh=True)
         if result["status"] == SourceStatus.EMPTY:
             return [], ""

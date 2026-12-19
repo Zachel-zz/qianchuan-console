@@ -744,6 +744,13 @@ class _ControlTaskSource(qc.QianchuanSource):
             "data": {"status": "DELIVERY_OK", "budget": 100000, "plan_id": PLAN_ID},
         }
 
+    def _fetch_live_plan_list(self, advertiser_id):
+        # D37：直播按抖音号下全部计划汇总，替身固定一条计划，避免联网取 uni_promotion/list
+        return {
+            "status": SourceStatus.OK,
+            "plans": [{"ad_info": {"id": PLAN_ID, "status": "DELIVERY_OK"}}],
+        }
+
     def fetch_balance(self, advertiser_id):
         return {"status": SourceStatus.OK, "data": {"balance": 100000, "source": "test"}}
 
