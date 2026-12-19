@@ -21,7 +21,7 @@
           class="caliber__meta"
           data-testid="qc-banner-binding"
           :data-state="bindingState"
-          :data-rate="binding?.rate ?? ''"
+          :data-rate="bindingRate ?? ''"
         >
           四要素绑定率 {{ bindingText }}
         </span>
@@ -57,6 +57,18 @@
       >
         报表契约 {{ contractText }}
       </span>
+      <span class="caliber__sep">·</span>
+      <el-tooltip :content="healthError || 'GET /api/v1/health'" placement="top" :show-after="120">
+        <span
+          class="caliber__meta"
+          :class="{ 'caliber__meta--error': Boolean(healthError) }"
+          data-testid="qc-banner-health"
+          data-source="health"
+          :data-state="healthState"
+        >
+          服务 {{ healthText }}
+        </span>
+      </el-tooltip>
       <el-button
         link
         type="primary"
@@ -76,6 +88,15 @@
       <div class="caliber-detail" data-testid="qc-banner-details">
         <p class="caliber-detail__lead">
           {{ readiness?.message || statusError || '口径状态接口暂不可用，无法读取绑定率与缺口。' }}
+        </p>
+        <p class="caliber-detail__text">
+          服务健康：{{ healthText }}
+          <template v-if="healthError">（{{ healthError }}）</template>
+        </p>
+        <p class="caliber-detail__text">
+          readiness.bindingRate：{{ bindingRate === null ? '— 不可用' : pct(bindingRate) }}；
+          阈值 alert {{ pct(readiness?.thresholds?.alert) }} / stop
+          {{ pct(readiness?.thresholds?.stop) }}
         </p>
 
         <h4 class="caliber-detail__title">四要素绑定率</h4>
@@ -238,7 +259,7 @@ const healthState = computed(() => {
   return health.value?.status === 'ok' ? 'ok' : 'loading'
 })
 const healthText = computed(() => {
-  if (healthError.value) return '健康检查不可用'
+  if (healthError.value) return '不可用'
   return health.value?.status === 'ok' ? '正常' : '检查中'
 })
 const pct = (value) => {
@@ -270,6 +291,7 @@ const bindingText = computed(() => {
 })
 const bindingTip = computed(() => {
   if (!bindingAvailable.value) {
+    if (statusError.value) return '自检不可用：无法读取 readiness.bindingRate'
     return readiness.value?.message || '库内没有可校验的素材快照'
   }
   const thresholds = readiness.value?.thresholds || {}
