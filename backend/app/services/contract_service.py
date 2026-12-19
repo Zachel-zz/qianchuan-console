@@ -62,32 +62,67 @@ def _int_or_none(value) -> int | None:
         return None
 
 
-def _normalize_topic(result: dict) -> dict:
+def _topic_block(raw: dict, topic: str) -> dict | None:
+    """从 config/get 返回里取出该 topic 的配置块。
+
+    官方返回是 data.custom_config_datas[]（每条 data_topic + metrics/dimensions/query_limit）；
+    历史上也兼容直接平铺 metrics 的形态（老测试桩），两者都不认识时返回 None。
+    """
+    blocks = raw.get("custom_config_datas")
+    if isinstance(blocks, list):
+        items = [item for item in blocks if isinstance(item, dict)]
+        if topic:
+            return next(
+                (item for item in items if str(item.get("data_topic") or "") == topic), None
+            )
+        return items[0] if items else None
+    if "metrics" in raw or "dimensions" in raw or "query_limit" in raw:
+        return raw
+    return None
+
+
+def _error_topic(code, reason: str, raw: dict | None = None) -> dict:
+    """失败项只带「请求失败原因」，干净地清空字段声明，避免被读成「未绑定」。"""
+    return {
+        "status": SourceStatus.ERROR,
+        "reason": reason,
+        "code": code,
+        "metrics": [],
+        "dimensions": [],
+        "max_day": None,
+        "max_day_by_hour": None,
+        "raw": raw or {},
+    }
+
+
+def _normalize_topic(result: dict, topic: str = "") -> dict:
     """把适配器返回的 SourceStatus 结果归一化成「声明 + 错误原因」。"""
     if result.get("status") != SourceStatus.OK:
-        return {
-            "status": result.get("status") or SourceStatus.ERROR,
-            "reason": result.get("message") or "config/get 调用失败",
-            "code": result.get("code"),
-            "metrics": [],
-            "dimensions": [],
-            "max_day": None,
-            "max_day_by_hour": None,
-            "raw": {},
-        }
+        return _error_topic(
+            result.get("code"),
+            result.get("message") or "config/get 调用失败",
+        )
     raw = result.get("data") or {}
-    limit = raw.get("query_limit")
+    block = _topic_block(raw, topic)
+    if block is None:
+        # 平台返回 code=0 但没有该 topic 的配置块：属于响应不完整，同样按失败处理
+        return _error_topic(
+            0,
+            f"响应缺少 data_topic={topic or '未知'} 的配置" if topic else "响应缺少字段声明",
+            raw,
+        )
+    limit = block.get("query_limit")
     if not isinstance(limit, dict):
         limit = {}
     return {
         "status": SourceStatus.OK,
         "reason": "",
         "code": 0,
-        "metrics": _field_names(raw.get("metrics")),
-        "dimensions": _field_names(raw.get("dimensions")),
+        "metrics": _field_names(block.get("metrics")),
+        "dimensions": _field_names(block.get("dimensions")),
         "max_day": _int_or_none(limit.get("max_day")),
         "max_day_by_hour": _int_or_none(limit.get("max_day_by_hour")),
-        "raw": raw,
+        "raw": block,
     }
 
 
@@ -132,6 +167,9 @@ def _build(db) -> dict:
         "advertiserId": advertiser_id,
         "cached": False,
         "fetchedAt": datetime.now().isoformat(timespec="seconds"),
+        "topicCount": len(CONTRACT_TOPICS),
+        "okCount": 0,
+        "failedCount": 0,
         "topics": {},
     }
     token = resolve_access_token(db) if db is not None else (settings.qc_access_token or "")
@@ -143,29 +181,37 @@ def _build(db) -> dict:
         payload["reason"] = "没有可用的 advertiser_id：账户表为空且未配置已知账户"
     if payload["status"] != SourceStatus.OK:
         for topic in CONTRACT_TOPICS:
-            payload["topics"][topic] = _normalize_topic(
-                {"status": SourceStatus.ERROR, "message": payload["reason"]}
-            )
+            payload["topics"][topic] = _error_topic(None, payload["reason"])
+        payload["failedCount"] = len(CONTRACT_TOPICS)
         return payload
 
     source = QianchuanSource(db, access_token=token)
     errors: list[str] = []
     for topic in CONTRACT_TOPICS:
-        detail = _normalize_topic(source.fetch_report_config(advertiser_id, topic))
+        detail = _normalize_topic(source.fetch_report_config(advertiser_id, topic), topic)
         payload["topics"][topic] = detail
         if detail["status"] != SourceStatus.OK:
-            errors.append(f"{topic}: {detail['reason']}")
-    if errors:
-        payload["status"] = SourceStatus.ERROR
-        payload["reason"] = "；".join(errors)
+            # 带上平台 code：参数错误（40000）不能被读成「账号没有这项能力」
+            code_text = f"code={detail['code']} " if detail.get("code") is not None else ""
+            errors.append(f"{topic}: {code_text}{detail['reason']}")
+    ok_count = sum(
+        1 for topic in CONTRACT_TOPICS if payload["topics"][topic]["status"] == SourceStatus.OK
+    )
+    payload["okCount"] = ok_count
+    payload["failedCount"] = len(CONTRACT_TOPICS) - ok_count
+    if ok_count == len(CONTRACT_TOPICS):
+        _cache_set(payload)
         return payload
 
-    _cache_set(payload)
+    # 部分成功按实际成功数统计（okCount/topicCount），不把整块自检判成 0；
+    # 失败项保留 code + message 供定位，且不缓存，下一次打开会重新尝试。
+    payload["status"] = "partial" if ok_count else SourceStatus.ERROR
+    payload["reason"] = "；".join(errors)
     return payload
 
 
 def fetch_contract(db, force: bool = False) -> dict:
-    """4 个 topic 的契约自检结果。任何失败都以 status=error + reason 返回，不抛异常。"""
+    """4 个 topic 的契约自检结果。任何失败都以 status=error/partial + reason 返回，不抛异常。"""
     if not force:
         cached = _cache_get()
         if cached is not None:
@@ -181,8 +227,10 @@ def fetch_contract(db, force: bool = False) -> dict:
             "advertiserId": "",
             "cached": False,
             "fetchedAt": datetime.now().isoformat(timespec="seconds"),
+            "topicCount": len(CONTRACT_TOPICS),
+            "okCount": 0,
+            "failedCount": len(CONTRACT_TOPICS),
             "topics": {
-                topic: _normalize_topic({"status": SourceStatus.ERROR, "message": str(exc)})
-                for topic in CONTRACT_TOPICS
+                topic: _error_topic(None, str(exc)) for topic in CONTRACT_TOPICS
             },
         }
