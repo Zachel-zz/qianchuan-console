@@ -3,24 +3,28 @@
 目的：判定「今天」能否从开放接口直接拿到「正在直播的场次 + 开播时间 + 本场消耗/GMV/ROI」。
 若能，直播盯盘就不用再估算。本脚本只做调用与打印，不写任何业务表、不调 sync_* 函数。
 
-对每个账户依次：
-1. 取授权抖音号（QianchuanSource.fetch_aweme_authorized，只读）；
-2. 调 A report/live_room/analysis/get（今天，北京日切，filtering.aweme_ids），
-   打印 code/message、场次数、每场 room_id/room_status/room_create_time/
-   room_finish_time/std_ad_cost_amount_td 原值；
-3. 对 A 返回的每个 room_id 调 B uni_promotion/dimension_data/room/get，
-   打印 code/message 与 stat_cost_for_roi2/total_pay_order_gmv_for_roi2/
-   total_prepay_and_pay_order_roi2 原值，报错原样打印；
-4. 打印本地 dim_live_room_session 今天该账户的场次、live_plan_status_events 最后一条
-   DELIVERY_OK 变更时间，便于对比平台值 vs 本地估算；
-5. 最后输出汇总表：账户 / A 场次数 / 是否有 LIVING / B 是否有值 / 平台开播时间 /
-   本地估算开播时间 / 差值分钟。
+探测内容（逐账户）：
+1. 授权抖音号（QianchuanSource.fetch_aweme_authorized，只读）；
+2. today_live/room/get：逐抖音号跑 3 次（room_status=LIVING / ad_status=DELIVERY_OK / 不过滤），
+   打印请求参数、code/message、行数、每行原始字段（stat_cost 同时给 原值 / ÷100 / ÷100000）；
+3. today_live/room/detail/get：对上面出现的每个 room_id 打实际开播/结束/状态，
+   并与列表 start_time 并排算秒差；
+4. report/live/get：今日直播日聚合（官方标注金额单位为「千分之一分」），打印原值与换算；
+5. 对照 A report/live_room/analysis/get（今天），确认今天是否返回场次；
+6. 本地 live_cost_snapshots 今天账户累计消耗、dim_live_room_session 今天场次、
+   live_plan_status_events 最后一条 DELIVERY_OK，用于和平台值并排比较；
+7. 汇总表：账户 / LIVING / DELIVERY_OK / stat_cost / 原值 / ÷100000 / 平台实际开播 /
+   本地估算开播 / 差值分钟。
+
+可选：--with-b 额外对 A 返回的 room_id 调 B（uni_promotion/dimension_data/room/get）。
 
 用法（在仓库根目录）：
     探测直播场次.bat
     探测直播场次.bat --advertiser-id 1772821825448963
+    探测直播场次.bat --advertiser-id 1772821825448963 --with-b
 
 缺 token 时会提示去 backend/.env 配置 QC_ACCESS_TOKEN（或完成千川授权写入 credentials）。
+today_live 的金额单位官方未写明，脚本只打印候选换算，不下结论。
 """
 
 from __future__ import annotations
@@ -41,13 +45,47 @@ from app.core.config import settings  # noqa: E402
 from app.datasource.auth import resolve_access_token  # noqa: E402
 from app.datasource.qianchuan import QianchuanSource  # noqa: E402
 from app.models.advertising import Advertiser  # noqa: E402
-from app.models.live import LivePlanStatusEvent  # noqa: E402
+from app.models.live import LiveCostSnapshot, LivePlanStatusEvent  # noqa: E402
 from app.models.live_analysis import DimLiveRoomSession  # noqa: E402
 from app.services import live_analysis_service as svc  # noqa: E402
 from app.services import material_board_service  # noqa: E402
 
 RAW_LIMIT = 2000  # 原始 JSON 只打印前 2000 字符，方便直接复制
 DELIVERY_OK = "DELIVERY_OK"
+
+# 官方文档：/open_api/v1.0/qianchuan/today_live/room/get/
+TODAY_LIVE_LIST_PATH = "/open_api/v1.0/qianchuan/today_live/room/get/"
+# 官方文档：/open_api/v1.0/qianchuan/today_live/room/detail/get/
+TODAY_LIVE_DETAIL_PATH = "/open_api/v1.0/qianchuan/today_live/room/detail/get/"
+# 官方文档：/open_api/v1.0/qianchuan/report/live/get/（金额单位：千分之一分）
+REPORT_LIVE_PATH = "/open_api/v1.0/qianchuan/report/live/get/"
+
+TODAY_LIVE_FIELDS = [
+    "room_id",
+    "room_status",
+    "start_time",
+    "end_time",
+    "room_delivery",
+    "stat_cost",
+    "luban_live_pay_order_gmv",
+    "ad_live_prepay_and_pay_order_gmv_roi",
+    "luban_live_pay_order_count",
+    "live_order_settle_amount_14d",
+    "ad_live_order_settle_roi_14d",
+]
+TODAY_LIVE_RUNS = [
+    ("room_status=LIVING", {"room_status": "LIVING"}),
+    ("ad_status=DELIVERY_OK", {"ad_status": DELIVERY_OK}),
+    ("不过滤", {}),
+]
+REPORT_LIVE_FIELDS = [
+    "stat_cost",
+    "luban_live_pay_order_gmv",
+    "ad_live_prepay_and_pay_order_gmv_roi",
+    "luban_live_pay_order_count",
+    "live_order_settle_amount_14d",
+    "ad_live_order_settle_roi_14d",
+]
 
 
 def _dump(payload, limit: int = RAW_LIMIT) -> str:
@@ -72,6 +110,26 @@ def _parse_bj(text) -> datetime | None:
 def _raw(value):
     """打印接口原值：不做单位换算，缺字段显式标注。"""
     return "（无该字段）" if value is None else value
+
+
+def _num(value) -> float | None:
+    if value in (None, "", "-"):
+        return None
+    try:
+        return float(str(value).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+def _cost_candidates(value) -> str:
+    """today_live 金额未标单位：原值 / ÷100 / ÷100000 三种候选一起打印。"""
+    number = _num(value)
+    if number is None:
+        return "（无该字段）"
+    return (
+        f"原值={number} / ÷100={round(number / 100, 4)} "
+        f"/ ÷100000={round(number / 100000, 6)}"
+    )
 
 
 def _sqlite_path() -> Path | None:
@@ -124,16 +182,364 @@ def _last_delivery_ok(db, advertiser_id: str) -> LivePlanStatusEvent | None:
     ).first()
 
 
-def _probe_account(db, account: dict, day: date, token: str) -> dict:
+def _account_cost_today(db, advertiser_id: str, day: date) -> LiveCostSnapshot | None:
+    """本地账户当日累计消耗（scope=account 的最新一张快照）。"""
+    if db is None:
+        return None
+    return db.scalars(
+        select(LiveCostSnapshot)
+        .where(
+            LiveCostSnapshot.advertiser_id == advertiser_id,
+            LiveCostSnapshot.scope == "account",
+            LiveCostSnapshot.stat_date == day,
+        )
+        .order_by(LiveCostSnapshot.captured_at.desc(), LiveCostSnapshot.id.desc())
+    ).first()
+
+
+def _fetch_paged(path: str, params: dict, token: str, rows_key: str) -> tuple[list[dict], dict]:
+    """分页取列表（只读）：返回行与「请求/返回摘要」，便于原样打印。"""
+    rows: list[dict] = []
+    pages: list[dict] = []
+    for page in range(1, 6):
+        query = dict(params, page=page, page_size=100)
+        body, error = material_board_service._get(path, query, token, retries=1, ttl=0)
+        if body is None:
+            pages.append({"params": query, "error": error or "未知错误"})
+            break
+        data = body.get("data") or {}
+        page_rows = data.get(rows_key) or []
+        pages.append(
+            {
+                "params": query,
+                "code": body.get("code"),
+                "message": body.get("message"),
+                "count": len(page_rows),
+                "response": body,
+            }
+        )
+        rows.extend(item for item in page_rows if isinstance(item, dict))
+        total_page = int((data.get("page_info") or {}).get("total_page") or 1)
+        if len(page_rows) < 100 or page >= total_page:
+            break
+    return rows, {"pages": pages, "count": len(rows)}
+
+
+def _print_today_live(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> dict:
+    """today_live/room/get 三种过滤各跑一遍（逐抖音号）。"""
+    out = {"rows": [], "livingIds": [], "deliveryOkIds": [], "dup": []}
+    seen_run: dict[str, list[str]] = {}
+    for label, filters in TODAY_LIVE_RUNS:
+        for aweme_id in aweme_ids:
+            params = {
+                "advertiser_id": advertiser_id,
+                "aweme_id": aweme_id,
+                "date_time": day.isoformat(),
+                "fields": json.dumps(TODAY_LIVE_FIELDS),
+            }
+            params.update(filters)
+            print(f"\n--- today_live/room/get  {label}  aweme_id={aweme_id} ---")
+            print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+            rows, meta = _fetch_paged(TODAY_LIVE_LIST_PATH, params, token, "room_list")
+            for page in meta["pages"]:
+                if "error" in page:
+                    print(f"调用失败：{page['error']}")
+                else:
+                    print(f"code={page['code']} message={page['message']} 行数={page['count']}")
+            for row in rows:
+                print(
+                    "  room_id={} room_status={} start_time={} end_time={} room_delivery={}".format(
+                        _raw(row.get("room_id")),
+                        _raw(row.get("room_status")),
+                        _raw(row.get("start_time")),
+                        _raw(row.get("end_time")),
+                        _raw(row.get("room_delivery")),
+                    )
+                )
+                print(
+                    "    stat_cost={} | luban_live_pay_order_gmv={} "
+                    "| ad_live_prepay_and_pay_order_gmv_roi={} "
+                    "| luban_live_pay_order_count={} "
+                    "| live_order_settle_amount_14d={} | ad_live_order_settle_roi_14d={}".format(
+                        _cost_candidates(row.get("stat_cost")),
+                        _raw(row.get("luban_live_pay_order_gmv")),
+                        _raw(row.get("ad_live_prepay_and_pay_order_gmv_roi")),
+                        _raw(row.get("luban_live_pay_order_count")),
+                        _raw(row.get("live_order_settle_amount_14d")),
+                        _raw(row.get("ad_live_order_settle_roi_14d")),
+                    )
+                )
+            if meta["pages"]:
+                print("原始返回（前 2000 字符）：")
+                print(_dump(meta["pages"]))
+            out["rows"].extend(rows)
+            for row in rows:
+                room_id = str(row.get("room_id") or "")
+                if str(row.get("room_status") or "").upper() == "LIVING" and room_id:
+                    seen_run.setdefault(room_id, []).append(label)
+                    if label == "room_status=LIVING":
+                        out["livingIds"].append(room_id)
+                    if label == "ad_status=DELIVERY_OK":
+                        out["deliveryOkIds"].append(room_id)
+    out["livingIds"] = list(dict.fromkeys(out["livingIds"]))
+    out["deliveryOkIds"] = list(dict.fromkeys(out["deliveryOkIds"]))
+    out["dup"] = [room for room, labels in seen_run.items() if len(set(labels)) > 1]
+    # 三个过滤会重复返回同一场：按 room_id 去重，避免 detail/汇总重复取数
+    deduped: dict[str, dict] = {}
+    for row in out["rows"]:
+        room_id = str(row.get("room_id") or "")
+        if room_id and room_id not in deduped:
+            deduped[room_id] = row
+    out["rows"] = list(deduped.values())
+    return out
+
+
+def _print_details(advertiser_id: str, rows: list[dict], token: str) -> dict:
+    """today_live/room/detail/get：实际开播/结束/状态，并与列表 start_time 算秒差。"""
+    list_start = {
+        str(row.get("room_id") or ""): str(row.get("start_time") or "")
+        for row in rows
+        if row.get("room_id")
+    }
+    details: dict[str, dict] = {}
+    for room_id, start_text in list_start.items():
+        print(f"\n--- today_live/room/detail/get  room_id={room_id} ---")
+        params = {"advertiser_id": advertiser_id, "room_id": room_id}
+        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(
+            TODAY_LIVE_DETAIL_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            print(f"调用失败：{error or '未知错误'}")
+            continue
+        data = body.get("data") or {}
+        print(f"code={body.get('code')} message={body.get('message')}")
+        print(
+            "  room_status={} start_time(实际开播)={} end_time={} room_delivery={}".format(
+                _raw(data.get("room_status")),
+                _raw(data.get("start_time")),
+                _raw(data.get("end_time")),
+                _raw(data.get("room_delivery")),
+            )
+        )
+        detail_start = _parse_bj(data.get("start_time"))
+        list_dt = _parse_bj(start_text)
+        diff_seconds = None
+        if detail_start and list_dt:
+            diff_seconds = int((detail_start - list_dt).total_seconds())
+        print(
+            "  与列表 start_time 并排：列表={} 实际={} 相差={}".format(
+                start_text or "（无）",
+                str(data.get("start_time") or "（无）"),
+                "（无法解析）" if diff_seconds is None else f"{diff_seconds} 秒",
+            )
+        )
+        print("原始返回（前 2000 字符）：")
+        print(_dump(body))
+        details[room_id] = {
+            "start": str(data.get("start_time") or ""),
+            "end": str(data.get("end_time") or ""),
+            "status": str(data.get("room_status") or ""),
+            "listStart": start_text,
+            "diffSeconds": diff_seconds,
+        }
+    return details
+
+
+def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> dict:
+    """report/live/get：今日直播日聚合（对照，官方标注金额单位为千分之一分）。"""
+    out: dict = {}
+    for aweme_id in aweme_ids:
+        params = {
+            "advertiser_id": advertiser_id,
+            "aweme_id": aweme_id,
+            "start_time": f"{day.isoformat()} 00:00:00",
+            "end_time": f"{day.isoformat()} 23:59:59",
+            "fields": json.dumps(REPORT_LIVE_FIELDS),
+            "stats_authority": "CURRENT",
+        }
+        print(f"\n--- report/live/get 今日直播日聚合  aweme_id={aweme_id} ---")
+        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(REPORT_LIVE_PATH, params, token, retries=1, ttl=0)
+        if body is None:
+            print(f"调用失败：{error or '未知错误'}")
+            continue
+        data = body.get("data") or {}
+        print(f"code={body.get('code')} message={body.get('message')}")
+        print(f"  stat_cost={_cost_candidates(data.get('stat_cost'))}")
+        print(
+            "  luban_live_pay_order_gmv={} | ad_live_prepay_and_pay_order_gmv_roi={} "
+            "| luban_live_pay_order_count={}".format(
+                _cost_candidates(data.get("luban_live_pay_order_gmv")),
+                _raw(data.get("ad_live_prepay_and_pay_order_gmv_roi")),
+                _raw(data.get("luban_live_pay_order_count")),
+            )
+        )
+        print("原始返回（前 2000 字符）：")
+        print(_dump(body))
+        out = data
+    return out
+
+
+def _print_unit_compare(
+    db, advertiser_id: str, day: date, live_rows: list[dict], report_live: dict
+) -> None:
+    """today_live stat_cost 三种换算 vs 本地账户累计消耗 / 本地场次，并排打印。"""
+    print("\n--- 单位对比（today_live stat_cost vs 本地） ---")
+    sample = None
+    for row in live_rows:
+        if _num(row.get("stat_cost")) is not None:
+            sample = row
+            break
+    if sample is None:
+        print("today_live 未返回可供对比的 stat_cost")
+    else:
+        print(
+            "today_live 场 stat_cost（room_id={}）：{}".format(
+                sample.get("room_id"), _cost_candidates(sample.get("stat_cost"))
+            )
+        )
+    if report_live:
+        print(f"report/live/get 今日 stat_cost：{_cost_candidates(report_live.get('stat_cost'))}")
+    snapshot = _account_cost_today(db, advertiser_id, day)
+    if snapshot is None:
+        print("本地 live_cost_snapshots 今日账户累计：无记录")
+    else:
+        print(
+            "本地 live_cost_snapshots 今日账户累计：cost={} captured_at={} stat_date={}".format(
+                round(float(snapshot.cost or 0), 2),
+                svc.bj_text(snapshot.captured_at),
+                snapshot.stat_date,
+            )
+        )
+    local_rows = _local_sessions(db, advertiser_id, day)
+    if not local_rows:
+        print("本地 dim_live_room_session 今日：无记录")
+    else:
+        print(
+            "本地 dim_live_room_session 今日：{} 场 {}".format(
+                len(local_rows),
+                [
+                    (row.room_id, svc.bj_text(row.room_start_at), row.room_status)
+                    for row in local_rows
+                ],
+            )
+        )
+    print(
+        "提示：today_live 文档未写金额单位，这里只列候选换算，不下结论；"
+        "report/live/get 官方标注金额单位为「千分之一分」（÷100000 得元）。"
+    )
+
+
+def _print_a_sessions(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> list[dict]:
+    """A report/live_room/analysis/get（今天）：确认今天是否返回场次。"""
+    rows: list[dict] = []
+    raw: list[dict] = []
+    for offset in range(0, max(len(aweme_ids), 1), svc.AWEME_ID_LIMIT):
+        chunk = aweme_ids[offset : offset + svc.AWEME_ID_LIMIT]
+        params = {
+            "advertiser_id": advertiser_id,
+            "start_time": f"{day.isoformat()} 00:00:00",
+            "end_time": f"{day.isoformat()} 23:59:59",
+            "fields": json.dumps(svc.LIVE_ROOM_FIELDS),
+            "filtering": json.dumps({"aweme_ids": chunk} if chunk else {}),
+            "order_field": "std_ad_cost_amount_td",
+            "order_type": "DESC",
+            "page": 1,
+            "page_size": svc.ROOM_PAGE_SIZE,
+        }
+        print(f"\n--- A report/live_room/analysis/get（今天对照）  aweme_ids={chunk} ---")
+        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(
+            svc.LIVE_ROOM_ANALYSIS_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            print(f"调用失败：{error or '未知错误'}")
+            raw.append({"params": params, "error": error or "未知错误"})
+            continue
+        print(f"code={body.get('code')} message={body.get('message')}")
+        page_rows = svc._session_rows(body.get("data") or {})
+        print(f"返回场次数={len(page_rows)}（0 表示 A 今天没有场次）")
+        for item in page_rows:
+            print(
+                "  room_id={} room_status={} room_create_time={} room_finish_time={} "
+                "std_ad_cost_amount_td={}".format(
+                    _raw(item.get("room_id")),
+                    _raw(item.get("room_status")),
+                    _raw(item.get("room_create_time")),
+                    _raw(item.get("room_finish_time")),
+                    _raw(item.get("std_ad_cost_amount_td")),
+                )
+            )
+        rows.extend(page_rows)
+        raw.append({"params": params, "response": body})
+    if raw:
+        print("\nA 原始返回（前 2000 字符）：")
+        print(_dump(raw))
+    return rows
+
+
+def _print_b_metrics(advertiser_id: str, rows: list[dict], token: str) -> int:
+    """可选：B uni_promotion/dimension_data/room/get 逐场指标（原值）。"""
+    hit = 0
+    for item in rows:
+        room_id = str(item.get("room_id") or "").strip()
+        if not room_id:
+            continue
+        start_local = _parse_bj(item.get("room_create_time")) or svc.bj_now().replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        end_local = _parse_bj(item.get("room_finish_time")) or svc.bj_now()
+        params = {
+            "advertiser_id": advertiser_id,
+            "room_id": room_id,
+            "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "end_time": max(end_local, start_local).strftime("%Y-%m-%d %H:%M:%S"),
+            "metrics": json.dumps(svc.ROOM_METRIC_FIELDS),
+            "order_field": "stat_cost_for_roi2",
+            "order_type": "DESC",
+            "page": 1,
+            "page_size": 10,
+        }
+        print(f"\n--- B dimension_data/room  room_id={room_id} ---")
+        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(
+            svc.ROOM_METRICS_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            print(f"调用失败：{error or '未知错误'}")
+            continue
+        print(f"code={body.get('code')} message={body.get('message')}")
+        metric_rows = svc._metric_rows(body.get("data") or {})
+        print(f"返回行数={len(metric_rows)}")
+        for row in metric_rows[:3]:
+            print(
+                "  stat_cost_for_roi2={} total_pay_order_gmv_for_roi2={} "
+                "total_prepay_and_pay_order_roi2={}".format(
+                    _raw(row.get("stat_cost_for_roi2")),
+                    _raw(row.get("total_pay_order_gmv_for_roi2")),
+                    _raw(row.get("total_prepay_and_pay_order_roi2")),
+                )
+            )
+            hit += 1
+        print("原始返回（前 2000 字符）：")
+        print(_dump(body))
+    return hit
+
+
+def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> dict:
     """单个账户的探测结果（只读）。"""
     advertiser_id = account["advertiserId"]
     name = account["name"]
     result = {
         "advertiserId": advertiser_id,
         "name": name,
+        "livingCount": 0,
+        "deliveryOkCount": 0,
         "aCount": 0,
-        "hasLiving": False,
-        "bState": "未调用",
+        "hasStatCost": False,
+        "rawCost": "",
+        "costDiv100000": "",
         "platformStart": "",
         "localStart": "",
         "diffMinutes": None,
@@ -144,7 +550,6 @@ def _probe_account(db, account: dict, day: date, token: str) -> dict:
             "[缺 token] 未获取到千川 access_token：请在 backend\\.env 配置 "
             "QC_ACCESS_TOKEN（或完成千川 OAuth 授权写入 credentials 表）后重试。"
         )
-        result["bState"] = "缺 token"
         # 缺 token 也把本地口径打出来，方便先对本地估算时间
         _print_local(db, advertiser_id, day, result)
         return result
@@ -161,120 +566,54 @@ def _probe_account(db, account: dict, day: date, token: str) -> dict:
         f"授权抖音号：status={awemes.get('status')} message={awemes.get('message') or ''} "
         f"ids={aweme_ids}"
     )
+    if not aweme_ids:
+        print("无授权抖音号，today_live / report/live 无法按 aweme_id 调用")
 
-    # 2) A：场次发现（今天，逐 aweme 分组）
-    rows: list[dict] = []
-    a_raw: list[dict] = []
-    for offset in range(0, max(len(aweme_ids), 1), svc.AWEME_ID_LIMIT):
-        chunk = aweme_ids[offset : offset + svc.AWEME_ID_LIMIT]
-        params = {
-            "advertiser_id": advertiser_id,
-            "start_time": f"{day.isoformat()} 00:00:00",
-            "end_time": f"{day.isoformat()} 23:59:59",
-            "fields": json.dumps(svc.LIVE_ROOM_FIELDS),
-            "filtering": json.dumps({"aweme_ids": chunk} if chunk else {}),
-            "order_field": "std_ad_cost_amount_td",
-            "order_type": "DESC",
-            "page": 1,
-            "page_size": svc.ROOM_PAGE_SIZE,
-        }
-        print(f"\n--- A report/live_room/analysis/get  日期={day}  aweme_ids={chunk} ---")
-        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
-        body, error = material_board_service._get(
-            svc.LIVE_ROOM_ANALYSIS_PATH, params, token, retries=1, ttl=0
-        )
-        if body is None:
-            print(f"调用失败：{error or '未知错误'}")
-            a_raw.append({"params": params, "error": error or "未知错误"})
-            continue
-        print(f"code={body.get('code')} message={body.get('message')}")
-        page_rows = svc._session_rows(body.get("data") or {})
-        print(f"返回场次数={len(page_rows)}")
-        for item in page_rows:
-            print(
-                "  room_id={} room_status={} room_create_time={} room_finish_time={} "
-                "std_ad_cost_amount_td={}".format(
-                    _raw(item.get("room_id")),
-                    _raw(item.get("room_status")),
-                    _raw(item.get("room_create_time")),
-                    _raw(item.get("room_finish_time")),
-                    _raw(item.get("std_ad_cost_amount_td")),
-                )
-            )
-        rows.extend(page_rows)
-        a_raw.append({"params": params, "response": body})
-    result["aCount"] = len(rows)
-    result["hasLiving"] = any(str(r.get("room_status") or "").upper() == "LIVING" for r in rows)
-    if a_raw:
-        print("\nA 原始返回（前 2000 字符）：")
-        print(_dump(a_raw))
+    # 2) today_live/room/get 三种过滤
+    today_live = _print_today_live(advertiser_id, aweme_ids, day, token) if aweme_ids else {
+        "rows": [],
+        "livingIds": [],
+        "deliveryOkIds": [],
+        "dup": [],
+    }
+    result["livingCount"] = len(today_live["livingIds"])
+    result["deliveryOkCount"] = len(today_live["deliveryOkIds"])
+    if today_live["dup"]:
+        print(f"\n注意：以下 room_id 同时命中多个过滤条件：{today_live['dup']}")
 
-    # 3) B：逐场指标（原值）
-    b_values = 0
-    b_errors = 0
-    first_start_local: datetime | None = None
-    for item in rows:
-        room_id = str(item.get("room_id") or "").strip()
-        if not room_id:
-            continue
-        start_local = _parse_bj(item.get("room_create_time")) or svc.bj_now().replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
-        end_local = _parse_bj(item.get("room_finish_time")) or svc.bj_now()
-        if end_local < start_local:
-            end_local = start_local
-        if first_start_local is None:
-            first_start_local = start_local
-        params = {
-            "advertiser_id": advertiser_id,
-            "room_id": room_id,
-            "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
-            "end_time": end_local.strftime("%Y-%m-%d %H:%M:%S"),
-            "metrics": json.dumps(svc.ROOM_METRIC_FIELDS),
-            "order_field": "stat_cost_for_roi2",
-            "order_type": "DESC",
-            "page": 1,
-            "page_size": 10,
-        }
-        print(f"\n--- B dimension_data/room  room_id={room_id}  {params['start_time']} ~ {params['end_time']} ---")
-        body, error = material_board_service._get(
-            svc.ROOM_METRICS_PATH, params, token, retries=1, ttl=0
-        )
-        if body is None:
-            b_errors += 1
-            print(f"调用失败：{error or '未知错误'}")
-            print(f"B 原始返回：{_dump({'params': params, 'error': error or '未知错误'})}")
-            continue
-        print(f"code={body.get('code')} message={body.get('message')}")
-        metric_rows = svc._metric_rows(body.get("data") or {})
-        if not metric_rows:
-            print("返回行数=0（该 room_id 无乘方数据）")
-        for row in metric_rows[:3]:
-            print(
-                "  stat_cost_for_roi2={} total_pay_order_gmv_for_roi2={} "
-                "total_prepay_and_pay_order_roi2={}".format(
-                    _raw(row.get("stat_cost_for_roi2")),
-                    _raw(row.get("total_pay_order_gmv_for_roi2")),
-                    _raw(row.get("total_prepay_and_pay_order_roi2")),
-                )
-            )
-            if any(
-                svc._num(row.get(key)) is not None
-                for key in (
-                    "stat_cost_for_roi2",
-                    "total_pay_order_gmv_for_roi2",
-                    "total_prepay_and_pay_order_roi2",
-                )
-            ):
-                b_values += 1
-        print("B 原始返回（前 2000 字符）：")
-        print(_dump(body))
-    if rows:
-        result["bState"] = "有值" if b_values else ("报错" if b_errors else "无值")
-    if first_start_local is not None:
-        result["platformStart"] = first_start_local.strftime("%Y-%m-%d %H:%M:%S")
+    # 3) today_live/room/detail/get 逐场
+    details = _print_details(advertiser_id, today_live["rows"], token) if today_live["rows"] else {}
 
-    # 4) 本地口径对比
+    # 4) report/live/get 今日日聚合
+    report_live = _print_report_live(advertiser_id, aweme_ids, day, token) if aweme_ids else {}
+
+    # 5) 单位对比（today_live stat_cost vs 本地）
+    _print_unit_compare(db, advertiser_id, day, today_live["rows"], report_live)
+
+    # 6) A 对照：今天是否返回场次
+    a_rows = _print_a_sessions(advertiser_id, aweme_ids, day, token) if aweme_ids else []
+    result["aCount"] = len(a_rows)
+    if with_b and a_rows:
+        _print_b_metrics(advertiser_id, a_rows, token)
+
+    # 7) 汇总取数：优先 LIVING 场的 stat_cost 与实际开播时间
+    living_rows = [
+        row
+        for row in today_live["rows"]
+        if str(row.get("room_status") or "").upper() == "LIVING" and row.get("room_id")
+    ]
+    target_row = living_rows[0] if living_rows else (today_live["rows"][0] if today_live["rows"] else None)
+    if target_row is not None:
+        cost = _num(target_row.get("stat_cost"))
+        if cost is not None:
+            result["hasStatCost"] = cost > 0
+            result["rawCost"] = target_row.get("stat_cost")
+            result["costDiv100000"] = round(cost / 100000, 6)
+        room_id = str(target_row.get("room_id") or "")
+        detail = details.get(room_id) or {}
+        result["platformStart"] = detail.get("start") or str(target_row.get("start_time") or "")
+
+    # 8) 本地口径对比
     _print_local(db, advertiser_id, day, result)
     return result
 
@@ -326,26 +665,30 @@ def _print_local(db, advertiser_id: str, day: date, result: dict) -> None:
 def _print_summary(results: list[dict]) -> None:
     print("\n==================== 汇总 ====================")
     header = (
-        f"{'账户':<20} {'A场次':>5} {'LIVING':>7} {'B':>6} "
-        f"{'平台开播':<20} {'本地估算开播':<20} {'差值分钟':>8}"
+        f"{'账户':<20} {'LIVING':>6} {'DELIVERY_OK':>11} {'stat_cost':>9} "
+        f"{'原值':>14} {'÷100000':>12} {'平台实际开播':<20} {'本地估算开播':<20} {'差值分钟':>8}"
     )
     print(header)
     print("-" * len(header))
     for item in results:
         print(
-            "{:<20} {:>5} {:>7} {:>6} {:<20} {:<20} {:>8}".format(
+            "{:<20} {:>6} {:>11} {:>9} {:>14} {:>12} {:<20} {:<20} {:>8}".format(
                 item["advertiserId"],
-                item["aCount"],
-                "是" if item["hasLiving"] else "否",
-                item["bState"],
+                item["livingCount"],
+                item["deliveryOkCount"],
+                "是" if item["hasStatCost"] else "否",
+                str(item["rawCost"]) if item["hasStatCost"] else "-",
+                str(item["costDiv100000"]) if item["hasStatCost"] else "-",
                 item["platformStart"] or "-",
                 item["localStart"] or "-",
                 "-" if item["diffMinutes"] is None else item["diffMinutes"],
             )
         )
     print(
-        "\n说明：A 的 std_ad_cost_amount_td 为接口原值（官方未标注单位，不做换算）；"
-        "B 的三列为乘方口径原值。本地估算开播时间取最后一条 DELIVERY_OK 的 observed_at。"
+        "\n说明：today_live 金额官方未标单位，原值/÷100/÷100000 只是候选换算；"
+        "report/live/get 官方标注金额单位为「千分之一分」。"
+        "平台实际开播取 today_live/room/detail 的 start_time；"
+        "本地估算开播取最后一条 DELIVERY_OK 的 observed_at。"
     )
     print("本脚本只读：不写库、不建表、不触发同步、不改配置。")
 
@@ -356,6 +699,11 @@ def main() -> int:
         "--advertiser-id",
         default="",
         help="千川投放账户 ID；不传则遍历 advertisers 表里所有账户",
+    )
+    parser.add_argument(
+        "--with-b",
+        action="store_true",
+        help="额外对 A 返回的 room_id 调 B（uni_promotion/dimension_data/room/get）",
     )
     args = parser.parse_args()
 
@@ -372,9 +720,7 @@ def main() -> int:
                 if db is not None
                 else None
             )
-            accounts.append(
-                {"advertiserId": target, "name": (row.name if row else "")}
-            )
+            accounts.append({"advertiserId": target, "name": (row.name if row else "")})
         elif db is None:
             print(
                 "[无本地库] 未找到本地数据库文件，且未传 --advertiser-id。\n"
@@ -400,22 +746,25 @@ def main() -> int:
             f"token={'已获取' if token else '缺失'}"
         )
         print(
-            "口径：A=report/live_room/analysis/get（今天），"
-            "B=uni_promotion/dimension_data/room/get（逐 room_id），均为只读调用。"
+            "口径：today_live=room/get（LIVING / DELIVERY_OK / 不过滤 各一次）+ room/detail/get，"
+            "report/live/get=今日日聚合，A=report/live_room/analysis/get 今天对照，均只读。"
         )
         results = []
         for account in accounts:
             try:
-                results.append(_probe_account(db, account, day, token))
+                results.append(_probe_account(db, account, day, token, args.with_b))
             except Exception as exc:  # noqa: BLE001 - 单账户异常不影响其它账户
                 print(f"[异常] 账户 {account['advertiserId']} 探测失败：{exc}")
                 results.append(
                     {
                         "advertiserId": account["advertiserId"],
                         "name": account.get("name") or "",
+                        "livingCount": 0,
+                        "deliveryOkCount": 0,
                         "aCount": 0,
-                        "hasLiving": False,
-                        "bState": "异常",
+                        "hasStatCost": False,
+                        "rawCost": "",
+                        "costDiv100000": "",
                         "platformStart": "",
                         "localStart": "",
                         "diffMinutes": None,
