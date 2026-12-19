@@ -48,6 +48,14 @@
           :presets="datePresets"
           @change="handleDateChange"
         />
+        <span
+          v-if="dateClamped"
+          class="la__scope-hint"
+          data-testid="live-analysis-date-hint"
+        >
+          <el-icon><WarningFilled /></el-icon>
+          直播分析只含昨日及之前
+        </span>
       </div>
       <span class="la__hint">按北京日切 · 默认按开播时间倒序 · 默认每页 10 条</span>
       <el-button class="la__refresh" size="small" :loading="loading" @click="reload">
@@ -237,22 +245,46 @@ import { fetchLiveAnalysisSessions } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import { PERIOD_OPTIONS } from '@/constants'
 import { useAccountStore } from '@/stores/account'
-import { resolvePresetRange } from '@/utils/dateRange'
+import { addDays, formatDate, resolvePresetRange, todayOf } from '@/utils/dateRange'
 import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
 import { WarningFilled } from '@element-plus/icons-vue'
 
 const accountStore = useAccountStore()
 
-// 与素材库 / 商品库同一套 DateRangePicker 口径：今天 / 昨天 / 最近7天 / 最近30天，
-// 自定义区间由日历点选起止生成；默认「最近7天」（不含今天，与全站口径一致）
+// 官方直播分析只含昨日及之前：日期上限固定为昨天，不含今天
+const yesterdayText = () => formatDate(addDays(todayOf(), -1))
+
+const clampToYesterday = (startDate, endDate) => {
+  const limit = yesterdayText()
+  let start = startDate
+  let end = endDate
+  let clamped = false
+  if (end && end > limit) {
+    end = limit
+    clamped = true
+  }
+  if (start && end && start > end) {
+    start = end
+    clamped = true
+  }
+  return { startDate: start, endDate: end, clamped }
+}
+
+// 与素材库 / 商品库同一套 DateRangePicker 交互：昨天 / 最近7天 / 最近30天，
+// 自定义区间由日历点选起止；默认「最近7天」，结束日固定为昨天
 const DEFAULT_PERIOD = 'last7'
-const defaultRange = resolvePresetRange(DEFAULT_PERIOD) || []
+const defaultRange = (() => {
+  const [start, end] = resolvePresetRange(DEFAULT_PERIOD) || []
+  const range = clampToYesterday(start, end)
+  return [range.startDate, range.endDate]
+})()
 
 const advertiserId = ref('')
 const period = ref(DEFAULT_PERIOD)
 const customRange = ref([...defaultRange])
+const dateClamped = ref(false)
 const datePresets = PERIOD_OPTIONS.filter((item) =>
-  ['today', 'yesterday', 'last7', 'last30'].includes(item.value),
+  ['yesterday', 'last7', 'last30'].includes(item.value),
 )
 
 const rows = ref([])
@@ -269,13 +301,17 @@ const activeRow = ref(null)
 let loadSeq = 0
 
 const dateParams = computed(() => {
+  let range = null
   if (period.value === 'custom') {
     const [startDate, endDate] = customRange.value || []
-    if (startDate && endDate) return { startDate, endDate }
+    if (startDate && endDate) range = [startDate, endDate]
+  } else {
+    range = resolvePresetRange(period.value)
   }
-  const range = resolvePresetRange(period.value)
-  if (range) return { startDate: range[0], endDate: range[1] }
-  return { startDate: defaultRange[0], endDate: defaultRange[1] }
+  if (!range) range = defaultRange
+  // 兜底：任何路径都不允许把今天带进请求
+  const clamped = clampToYesterday(range[0], range[1])
+  return { startDate: clamped.startDate, endDate: clamped.endDate }
 })
 
 const load = async () => {
@@ -323,7 +359,11 @@ const handleAccountChange = () => {
 const handleDateChange = ({ period: nextPeriod, startDate, endDate }) => {
   period.value = nextPeriod
   if (nextPeriod === 'custom' && startDate && endDate) {
-    customRange.value = [startDate, endDate]
+    const range = clampToYesterday(startDate, endDate)
+    customRange.value = [range.startDate, range.endDate]
+    dateClamped.value = range.clamped
+  } else {
+    dateClamped.value = false
   }
   page.value = 1
   load()
@@ -447,6 +487,15 @@ onMounted(load)
 .la__label {
   font-size: 12px;
   color: var(--qc-ink-3);
+}
+
+.la__scope-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--qc-warning);
 }
 
 .la__account {
