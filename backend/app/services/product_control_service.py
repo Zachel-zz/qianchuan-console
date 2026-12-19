@@ -457,6 +457,25 @@ def build_plan_products(
     }
 
 
+def _plan_state_before(source, advertiser_id: str, plan_id: str) -> dict:
+    """审计用 old 值：优先平台计划详情（detail 自带 60s 复用），取不到留 None，不猜。"""
+    empty = {"budget": None, "roi2Goal": None, "optStatus": None}
+    if not hasattr(source, "fetch_plan_detail"):
+        return empty
+    try:
+        result = source.fetch_plan_detail(advertiser_id, plan_id)
+        if result.get("status") != SourceStatus.OK:
+            return empty
+        data = result.get("data") or {}
+        return {
+            "budget": data.get("budget"),
+            "roi2Goal": data.get("roiGoal"),
+            "optStatus": data.get("optStatus"),
+        }
+    except Exception:  # noqa: BLE001 - 取旧值失败不影响修改本身，audit 里 before 留 None
+        return empty
+
+
 def update_product_plan(
     db: Session,
     advertiser_id: str,
@@ -500,6 +519,8 @@ def update_product_plan(
     source = get_metrics_source(db)
     results: list[dict] = []
     changes: dict = {}
+    # 审计要能回答「改前是什么」，因此先取一份平台旧值（detail 有 60s 复用，通常零额外请求）
+    before = _plan_state_before(source, advertiser_id, plan_id)
 
     if budget is not None:
         value = _normalize("日预算", budget)
@@ -519,6 +540,12 @@ def update_product_plan(
         changes["optStatus"] = opt_status
 
     failed = [item for item in results if item.get("status") != SourceStatus.OK]
+    failed_fields = {item.get("field") for item in failed}
+    # old/new 只记改动字段；失败字段的 new 留空，避免把未生效的值写成已生效
+    before_changed = {key: before.get(key) for key in changes}
+    after_changed = {
+        key: (None if key in failed_fields else changes[key]) for key in changes
+    }
     try:
         from app.services.audit_service import write_audit
 
@@ -531,6 +558,8 @@ def update_product_plan(
             detail={
                 "advertiserId": str(advertiser_id),
                 "planId": str(plan_id),
+                "before": before_changed,
+                "after": after_changed,
                 "changes": changes,
                 "results": [
                     {"field": item.get("field"), "code": item.get("code"), "status": item.get("status")}

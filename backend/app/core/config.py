@@ -64,6 +64,16 @@ class Settings(BaseSettings):
     qc_access_token: str = ""
     qc_token_file: str = ""
 
+    # 报表分区（report/uni_promotion/data/get 必填参数 data_period）：
+    # OVER_ALL_DATA=乘方期间（升级后当前口径）；UNI_DATA=全域期间（升级前历史）；
+    # ALL_DATA=两阶段合并，合并后 ROI 无业务意义，因此不作为默认值，只能在明确需要时显式选择。
+    report_data_period: str = "OVER_ALL_DATA"
+
+    # 新建商品计划走哪个千川写接口：
+    #   overall_video=乘方主线（契约 v1.1 §2.3，overall_video/create）；
+    #   uni_aweme=旧全域创编入口，仅作本地/灰度回滚验证用，不设为默认。
+    product_plan_create_api: str = "overall_video"
+
     # 素材原片直链代理（用户自有中转服务，可选）：
     # 支持 {advertiserId} / {materialId} / {videoId} 三个占位符，
     # 返回 JSON 里任意层级出现 http 视频地址即可被解析；留空则只走千川官方接口。

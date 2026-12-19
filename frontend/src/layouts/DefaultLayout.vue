@@ -81,6 +81,9 @@
           <el-tag v-if="systemMeta.mockDataSource" type="warning" effect="plain" round>
             模拟数据源
           </el-tag>
+          <el-tag v-if="systemMeta.reportDataPeriod" type="info" effect="plain" round>
+            {{ reportDataPeriodLabel }}
+          </el-tag>
           <el-tag v-if="systemMeta.boostRealExecute" type="danger" effect="plain" round>
             调控真实执行已开启
           </el-tag>
@@ -153,7 +156,16 @@ const balanceWarning = computed(() => balanceWarningSummaryOf(accountStore.accou
 // 直播间盯盘 / 批量调控页隐藏全局账户下拉，换成页面分组名
 const isGroupHeaderPage = computed(() => ['live', 'batch'].includes(route.name))
 
-const systemMeta = ref({ mockDataSource: false, mockExecutor: false })
+const systemMeta = ref({ mockDataSource: false, mockExecutor: false, reportDataPeriod: '' })
+// 报表分区标识：让投手知道当前看的是乘方、全域还是合并口径
+const reportDataPeriodLabel = computed(() => {
+  const map = {
+    OVER_ALL_DATA: '乘方数据',
+    UNI_DATA: '全域数据（历史）',
+    ALL_DATA: '合并口径（乘方+全域）',
+  }
+  return map[systemMeta.value.reportDataPeriod] || `分区：${systemMeta.value.reportDataPeriod}`
+})
 const passwordVisible = ref(false)
 const passwordLoading = ref(false)
 const passwordFormRef = ref(null)

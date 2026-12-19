@@ -310,6 +310,9 @@
                     <div class="pc-cell-edit__label">综合ROI目标 <b class="pc-cell-edit__req">*</b></div>
                     <el-input v-model="cellEdit.value" class="pc-cell-edit__input" placeholder="请输入" />
                     <p class="pc-cell-edit__hint">ROI目标需在 0.01~100 之间，最多两位小数</p>
+                    <p class="pc-cell-edit__hint pc-cell-edit__hint--warn">
+                      1 小时内调整 ROI 目标会导致成本保障失效，请确认
+                    </p>
                     <div class="pc-cell-edit__actions">
                       <el-button size="small" @click="closeCellEdit">取消</el-button>
                       <el-button
@@ -446,7 +449,7 @@
             全店托管计划：支持修改日预算 / 支付ROI目标 / 投放开关；不支持一键起量与素材追投。
           </template>
           <template v-else>
-            保存后会直接调用千川接口修改线上计划，请确认数值后再提交。
+            确认修改后会直接调用千川接口修改线上计划，请确认数值后再提交。
           </template>
         </p>
         <el-form label-position="top">
@@ -478,11 +481,29 @@
             </el-radio-group>
           </el-form-item>
         </el-form>
+
+        <!-- 改动明细：与原值逐项对照，未改动时不展示 -->
+        <div v-if="editDiff.length" class="pc-edit__diff">
+          <div class="pc-edit__diff-title">本次修改</div>
+          <div v-for="item in editDiff" :key="item.key" class="pc-edit__diff-row">
+            <span class="pc-edit__diff-label">{{ item.label }}</span>
+            <span class="pc-edit__diff-value num">{{ item.before }} → {{ item.after }}</span>
+          </div>
+          <p v-if="editRoiChanged" class="pc-edit__warn">
+            1 小时内调整 ROI 目标会导致成本保障失效，请确认
+          </p>
+        </div>
       </div>
       <template #footer>
         <el-button size="small" @click="editPlanVisible = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="editSaving" @click="submitEditPlan">
-          保存
+        <el-button
+          size="small"
+          type="primary"
+          :loading="editSaving"
+          :disabled="!editDiff.length"
+          @click="submitEditPlan"
+        >
+          确认修改
         </el-button>
       </template>
     </el-dialog>
@@ -1210,6 +1231,45 @@ const currentOptStatus = (row) => {
   return row?.inDelivery ? 'ENABLE' : 'DISABLE'
 }
 
+const OPT_STATUS_LABELS = { ENABLE: '开启投放', DISABLE: '暂停投放' }
+
+// 单条计划编辑的改动明细：逐项给出「原值 → 新值」，同时驱动确认按钮的可用态
+const editDiff = computed(() => {
+  const row = editPlanRow.value
+  if (!row) return []
+  const diff = []
+  const budget = editForm.budget == null ? null : Number(editForm.budget)
+  if (budget != null && budget !== Number(row.budget ?? NaN)) {
+    diff.push({
+      key: 'budget',
+      label: '日预算',
+      before: row.budget == null ? '不限' : `¥${formatMoney(row.budget)}`,
+      after: `¥${formatMoney(budget)}`,
+    })
+  }
+  const roiGoal = editForm.roi2Goal == null ? null : Number(editForm.roi2Goal)
+  if (roiGoal != null && roiGoal !== Number(row.roiGoal ?? NaN)) {
+    diff.push({
+      key: 'roi2Goal',
+      label: '支付ROI目标',
+      before: row.roiGoal == null ? '未知' : String(row.roiGoal),
+      after: String(roiGoal),
+    })
+  }
+  const beforeStatus = currentOptStatus(row)
+  if (editForm.optStatus !== beforeStatus) {
+    diff.push({
+      key: 'optStatus',
+      label: '投放状态',
+      before: OPT_STATUS_LABELS[beforeStatus] || beforeStatus,
+      after: OPT_STATUS_LABELS[editForm.optStatus] || editForm.optStatus,
+    })
+  }
+  return diff
+})
+
+const editRoiChanged = computed(() => editDiff.value.some((item) => item.key === 'roi2Goal'))
+
 // 投放设置列内联编辑：点日预算 / 综合ROI目标 → 小弹层改完直接提交平台
 const cellEdit = reactive({ planId: '', field: '', value: '', saving: false })
 
@@ -1324,33 +1384,27 @@ const togglePlanStatus = async (row) => {
 const submitEditPlan = async () => {
   const row = editPlanRow.value
   if (!row) return
+  const diff = editDiff.value
+  if (!diff.length) {
+    ElMessage.warning('没有修改任何字段')
+    return
+  }
   const payload = {
     advertiserId: accountStore.currentAccountId,
     planId: row.planId,
     confirmed: true,
   }
-  const changes = []
-  const budget = editForm.budget == null ? null : Number(editForm.budget)
-  const roiGoal = editForm.roi2Goal == null ? null : Number(editForm.roi2Goal)
-  if (budget != null && budget !== Number(row.budget ?? NaN)) {
-    payload.budget = budget
-    changes.push(`日预算 ¥${formatMoney(budget)}`)
-  }
-  if (roiGoal != null && roiGoal !== Number(row.roiGoal ?? NaN)) {
-    payload.roi2Goal = roiGoal
-    changes.push(`支付ROI目标 ${roiGoal}`)
-  }
-  if (editForm.optStatus !== currentOptStatus(row)) {
-    payload.optStatus = editForm.optStatus
-    changes.push(editForm.optStatus === 'ENABLE' ? '开启投放' : '暂停投放')
-  }
-  if (!changes.length) {
-    ElMessage.warning('没有修改任何字段')
-    return
-  }
+  const changedKeys = diff.map((item) => item.key)
+  if (changedKeys.includes('budget')) payload.budget = Number(editForm.budget)
+  if (changedKeys.includes('roi2Goal')) payload.roi2Goal = Number(editForm.roi2Goal)
+  if (changedKeys.includes('optStatus')) payload.optStatus = editForm.optStatus
+  const changes = diff.map((item) => `${item.label} ${item.before} → ${item.after}`)
+  const roiWarn = editRoiChanged.value
+    ? '\n注意：1 小时内调整 ROI 目标会导致成本保障失效，请确认。'
+    : ''
   try {
     await ElMessageBox.confirm(
-      `将直接修改线上计划「${row.name || row.planId}」：\n${changes.join('、')}\n确认提交？`,
+      `将直接修改线上计划「${row.name || row.planId}」：\n${changes.join('\n')}${roiWarn}\n确认提交？`,
       '修改线上计划确认',
       { type: 'warning', confirmButtonText: '确认修改', cancelButtonText: '取消' },
     )
@@ -1610,6 +1664,11 @@ defineExpose({ reloadPlans: loadPlans })
   color: var(--qc-ink-3);
 }
 
+.pc-cell-edit__hint--warn {
+  margin-top: -4px;
+  color: var(--qc-warning);
+}
+
 .pc-cell-edit__actions {
   display: flex;
   justify-content: flex-end;
@@ -1703,6 +1762,43 @@ defineExpose({ reloadPlans: loadPlans })
 
 .pc-edit__input {
   width: 220px;
+}
+
+.pc-edit__diff {
+  padding: 8px 10px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-inset);
+}
+
+.pc-edit__diff-title {
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--qc-ink-2);
+}
+
+.pc-edit__diff-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.pc-edit__diff-label {
+  color: var(--qc-ink-3);
+}
+
+.pc-edit__diff-value {
+  color: var(--qc-ink);
+}
+
+.pc-edit__warn {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qc-warning);
 }
 
 .pc-create {
