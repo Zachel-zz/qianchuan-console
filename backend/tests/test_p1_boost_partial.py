@@ -287,7 +287,7 @@ def test_count_active_tasks_resolves_plan_ids_when_absent(monkeypatch):
     monkeypatch.setattr(
         source,
         "_fetch_live_plan_list",
-        lambda advertiser_id: {
+        lambda advertiser_id, strict=True: {
             "status": SourceStatus.OK,
             "plans": [{"ad_info": {"id": "P1", "status": "DELIVERY_OK"}}],
         },
@@ -312,7 +312,7 @@ def test_live_plan_ids_include_every_plan(monkeypatch):
     monkeypatch.setattr(
         source,
         "_fetch_live_plan_list",
-        lambda advertiser_id: {
+        lambda advertiser_id, strict=True: {
             "status": SourceStatus.OK,
             "plans": [
                 {"ad_info": {"id": "P1", "status": "DELIVERY_OK"}},
@@ -343,7 +343,7 @@ def test_delivery_status_still_picks_one_representative_plan(monkeypatch):
     monkeypatch.setattr(
         source,
         "_fetch_live_plan_list",
-        lambda advertiser_id: {
+        lambda advertiser_id, strict=True: {
             "status": SourceStatus.OK,
             "plans": [
                 {"ad_info": {"id": "P1", "status": "DISABLE", "modify_time": "2026-12-19 10:00:00"}},
@@ -357,6 +357,88 @@ def test_delivery_status_still_picks_one_representative_plan(monkeypatch):
     assert result["status"] == SourceStatus.OK
     assert result["data"]["plan_id"] == "P2"
     assert "plans" not in result
+
+
+class _PagedLivePlanSource(qc.QianchuanSource):
+    """直播计划分页替身：按 PRODUCT_PLAN_PAGE_SIZE 分页返回计划，可指定某页失败。"""
+
+    def __init__(self, total_plans: int, fail_page: int = 0):
+        super().__init__(db=None, access_token="token")
+        self.total_plans = total_plans
+        self.fail_page = fail_page
+        self.requests: list[dict] = []
+
+    def _request_live_plan_page(self, advertiser_id, day, page):  # noqa: D102 - 测试替身
+        self.requests.append({"kind": "plan", "page": page})
+        if self.fail_page and page == self.fail_page:
+            return {"status": SourceStatus.ERROR, "code": 40100, "message": "平台限流"}
+        size = qc.PRODUCT_PLAN_PAGE_SIZE
+        start = (page - 1) * size
+        count = max(0, min(self.total_plans, start + size) - start)
+        return {
+            "status": SourceStatus.OK,
+            "plans": [
+                {"ad_info": {"id": f"PLAN{start + index + 1}", "status": "DELIVERY_OK"}}
+                for index in range(count)
+            ],
+        }
+
+    def _get_api(self, path, params, ttl=None, max_wait=None):  # noqa: D102 - 测试替身
+        # 调控任务查询：本用例只关心计划集合，任务数恒 0
+        self.requests.append(dict(params))
+        return {"status": SourceStatus.OK, "data": {"task_list": []}}
+
+    def fetch_balance(self, advertiser_id):  # noqa: D102 - 测试替身
+        return {"status": SourceStatus.OK, "data": {"balance": 100000, "source": "test"}}
+
+
+def test_live_plans_paginate_beyond_first_page():
+    """超过 50 条直播计划必须分页取全，不能只取第一页（D37 补分页）。"""
+    source = _PagedLivePlanSource(70)
+
+    plan_ids, error = source.list_control_task_plan_ids(ADVERTISER_ID, "LIVE_PROM_GOODS")
+
+    assert error == ""
+    assert len(plan_ids) == 70
+    assert plan_ids[0] == "PLAN1"
+    assert plan_ids[-1] == "PLAN70"
+    assert [item["page"] for item in source.requests if item.get("kind") == "plan"] == [1, 2]
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+
+    assert (count, partial, message) == (0, False, "")
+    # 70 个计划 × 2 个 scene 全部要逐条查，不能漏计划
+    assert len([item for item in source.requests if item.get("ad_id")]) == 140
+
+
+def test_live_plan_page_failure_blocks_instead_of_truncating(db, monkeypatch):
+    """翻页失败不得静默截断：适配层回 None+partial，预览落 unavailable 并阻断。"""
+    source = _PagedLivePlanSource(70, fail_page=2)
+
+    plan_ids, error = source.list_control_task_plan_ids(ADVERTISER_ID, "LIVE_PROM_GOODS")
+
+    assert plan_ids == []
+    assert "第 2 页" in error
+    assert "平台限流" in error
+
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+
+    assert count is None
+    assert partial is True
+    assert "第 2 页" in message
+
+    _add_account(db)
+    _use_real_source(monkeypatch, source)
+    result = _preview(db)
+
+    assert result["activeTaskCountState"] == "unavailable"
+    assert "ACTIVE_TASK_COUNT_UNKNOWN" in result["blockerCodes"]
+    # 阻断文案要说明是计划集合不完整，而不是「没有任务」
+    assert "第 2 页" in result["activeTaskCountError"]
 
 
 # ---------------- 错误码兜底与文案 ----------------

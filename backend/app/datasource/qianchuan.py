@@ -726,31 +726,92 @@ class QianchuanSource(MetricsSource):
         只返回 status 原文，不推断开播情况（LIVE_ROOM_OFF 除外，它本身表达未开播）。
         账户下有多条直播计划时，这里只挑一条代表计划用于展示；
         需要「全部计划」的场景（在投任务汇总）请用 _fetch_live_plan_list。
+        展示口径用 strict=False：能取多少用多少，不因第二页失败而整块不可用。
         """
-        result = self._fetch_live_plan_list(advertiser_id)
+        result = self._fetch_live_plan_list(advertiser_id, strict=False)
         if result["status"] != SourceStatus.OK:
             return {key: value for key, value in result.items() if key != "plans"}
         return {"status": SourceStatus.OK, "data": _pick_delivery_plan(result["plans"])}
 
-    def _fetch_live_plan_list(self, advertiser_id: str) -> dict:
-        """uni_promotion/list 原始计划列表（不做单计划挑选，供汇总口径使用）。
+    def _fetch_live_plan_list(self, advertiser_id: str, strict: bool = True) -> dict:
+        """分页拉全今日直播全域计划（uni_promotion/list + OVERALL_PROJECT，page_size=50）。
 
-        返回 {"status", "plans"[], "message"?, "code"?}；ad_list 里的计划 ID 在
-        ad_info.id，平台没有「账户维度只有一条直播计划」的断言，调用方不能假设唯一。
+        返回 {"status", "plans"[], "partial"?, "message"?}：
+        - 全部页取完：OK + 完整 plans；
+        - strict=True（在投任务汇总口径）：任一页失败或翻页超过上限 → ERROR + partial=True，
+          并带回已取部分，调用方必须按「不可信」处理，不能把部分集合当完整（不得静默截断）；
+        - strict=False（展示口径）：能取多少用多少，OK + partial=True 并在 message 说明；
+          一条都没取到则回 ERROR，避免界面显示成「今日没有计划」；
+        - 今日确实没有计划：EMPTY。
+        计划 ID 在 ad_info.id；平台没有「一个抖音号只有一条直播计划」的约束。
         """
-        limiter.set_label("uni_promotion/list")
         if not self.access_token:
-            return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
+            return {
+                "status": SourceStatus.ERROR,
+                "message": "缺少千川 access_token",
+                "plans": [],
+            }
 
         today = date.today()
+        plans: list[dict] = []
+        partial = False
+        message = ""
+        for page in range(1, PRODUCT_PLAN_MAX_PAGES + 1):
+            result = self._request_live_plan_page(advertiser_id, today, page)
+            if result["status"] != SourceStatus.OK:
+                partial = True
+                message = (
+                    f"直播计划第 {page} 页取数失败："
+                    f"{result.get('message') or '接口不可用'}"
+                )
+                break
+            ads = result["plans"]
+            plans.extend(ads)
+            if len(ads) < PRODUCT_PLAN_PAGE_SIZE:
+                break
+        else:
+            # 翻满上限仍是整页：可能还有下一页，按不完整处理（宁可阻断也不能少算）
+            partial = True
+            message = (
+                f"直播计划翻页超过 {PRODUCT_PLAN_MAX_PAGES} 页，结果可能不完整"
+            )
+
+        if partial:
+            if strict:
+                return {
+                    "status": SourceStatus.ERROR,
+                    "partial": True,
+                    "plans": plans,
+                    "message": (
+                        f"{message}（已取 {len(plans)} 条计划，结果不完整，"
+                        "不能据此判断在投任务数）"
+                    ),
+                }
+            if not plans:
+                return {"status": SourceStatus.ERROR, "partial": True, "plans": [], "message": message}
+            return {"status": SourceStatus.OK, "partial": True, "plans": plans, "message": message}
+
+        if not plans:
+            return {
+                "status": SourceStatus.EMPTY,
+                "message": "今日无直播全域计划（adlab_scene=OVERALL_PROJECT）",
+                "plans": [],
+            }
+        return {"status": SourceStatus.OK, "plans": plans}
+
+    def _request_live_plan_page(
+        self, advertiser_id: str, day: date, page: int
+    ) -> dict:
+        """直播计划列表单页请求（uni_promotion/list，带重试与错误归一化）。"""
+        limiter.set_label("uni_promotion/list")
         params = {
             "advertiser_id": advertiser_id,
             "marketing_goal": "LIVE_PROM_GOODS",
             "adlab_scene": "OVERALL_PROJECT",  # 不传只会查到 UNI_PROJECT，直播计划恒 0
-            "start_time": f"{today.isoformat()} 00:00:00",
-            "end_time": f"{today.isoformat()} 23:59:59",
-            "page": 1,
-            "page_size": 50,
+            "start_time": f"{day.isoformat()} 00:00:00",
+            "end_time": f"{day.isoformat()} 23:59:59",
+            "page": page,
+            "page_size": PRODUCT_PLAN_PAGE_SIZE,
         }
         url = f"{settings.qc_api_base}{UNI_PROMOTION_LIST_PATH}?{urllib.parse.urlencode(params)}"
 
@@ -768,14 +829,11 @@ class QianchuanSource(MetricsSource):
                 limiter.note_error(code)
                 if code == 0:
                     limiter.note_ok()
-                    plans = (body.get("data") or {}).get("ad_list") or []
-                    if not plans:
-                        return {
-                            "status": SourceStatus.EMPTY,
-                            "message": "今日无直播全域计划（adlab_scene=OVERALL_PROJECT）",
-                            "plans": [],
-                        }
-                    return {"status": SourceStatus.OK, "plans": plans}
+                    ads = (body.get("data") or {}).get("ad_list") or []
+                    return {
+                        "status": SourceStatus.OK,
+                        "plans": [item for item in ads if isinstance(item, dict)],
+                    }
                 if code == RATE_LIMIT_CODE:
                     limiter.note_rate_limited()
                     last_error = "40100 系统请求频率超限（已全局降速）"

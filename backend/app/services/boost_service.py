@@ -409,13 +409,14 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
         # 同抖音号（=本千川账户）下的计划集合：用于客户端逐计划汇总在投任务数
         control_plan_ids: list[str] | None = None
         if control_type == "live_boost":
+            # 展示仍是单条代表计划；在投任务数要按该抖音号下全部直播计划汇总（D37），
+            # 所以不在这里传计划集合，交给适配层分页取全量计划后再逐计划求和。
             result = source.fetch_delivery_status(advertiser_id)
             if result["status"] == SourceStatus.OK:
                 data = result.get("data") or {}
                 ctx["planStatus"] = data.get("status") or ""
                 ctx["planBudget"] = data.get("budget")
-                plan_pk = str(data.get("plan_id") or "")
-                control_plan_ids = [plan_pk] if plan_pk else []
+            control_plan_ids = None
         else:
             result = source.fetch_product_plans(advertiser_id, refresh=True)
             plans = (result.get("data") or {}).get("plans") or []
