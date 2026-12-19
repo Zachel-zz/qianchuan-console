@@ -78,18 +78,24 @@
           <el-tag v-if="systemMeta.qcGate?.circuitOpen" type="danger" effect="plain" round>
             千川限流熔断中，回源已降速
           </el-tag>
-          <el-tag v-if="systemMeta.mockDataSource" type="warning" effect="plain" round>
-            模拟数据源
-          </el-tag>
           <el-tag v-if="systemMeta.reportDataPeriod" type="info" effect="plain" round>
             {{ reportDataPeriodLabel }}
           </el-tag>
-          <el-tag v-if="systemMeta.boostRealExecute" type="danger" effect="plain" round>
-            调控真实执行已开启
-          </el-tag>
-          <el-tag v-else-if="systemMeta.mockExecutor" type="info" effect="plain" round>
-            模拟执行器
-          </el-tag>
+          <!-- 运维发布检查单四态：字段名与 DATA_SOURCE / EXECUTOR / BOOST_REAL_EXECUTE / AUTO_BOOST_REAL_EXECUTE 同名同义 -->
+          <div class="topbar__states" aria-label="运行开关四态">
+            <el-tooltip
+              v-for="item in switchStates"
+              :key="item.key"
+              :content="item.tip"
+              placement="bottom"
+              :show-after="120"
+            >
+              <span class="state-pill" :class="`state-pill--${item.tone}`">
+                <span class="state-pill__label">{{ item.label }}</span>
+                <span class="state-pill__value">{{ item.value }}</span>
+              </span>
+            </el-tooltip>
+          </div>
           <el-dropdown trigger="click" @command="handleCommand">
             <div class="user">
               <div class="user__avatar">{{ auth.user?.name?.slice(0, 1) || '?' }}</div>
@@ -143,6 +149,7 @@ import { fetchLiveBoardStatus, fetchSystemMeta } from '@/api/modules/ops'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/constants'
+import { reportDataPeriodLabel as reportDataPeriodLabelOf } from '@/constants/metricMeta'
 import { balanceWarningSummaryOf } from '@/utils/balanceWarning'
 
 const route = useRoute()
@@ -157,14 +164,61 @@ const balanceWarning = computed(() => balanceWarningSummaryOf(accountStore.accou
 const isGroupHeaderPage = computed(() => ['live', 'batch'].includes(route.name))
 
 const systemMeta = ref({ mockDataSource: false, mockExecutor: false, reportDataPeriod: '' })
-// 报表分区标识：让投手知道当前看的是乘方、全域还是合并口径
-const reportDataPeriodLabel = computed(() => {
-  const map = {
-    OVER_ALL_DATA: '乘方数据',
-    UNI_DATA: '全域数据（历史）',
-    ALL_DATA: '合并口径（乘方+全域）',
-  }
-  return map[systemMeta.value.reportDataPeriod] || `分区：${systemMeta.value.reportDataPeriod}`
+// 报表分区标识：只按后端实际 data_period 展示；C-2 未定前不把合并口径写死成默认
+const reportDataPeriodLabel = computed(() => reportDataPeriodLabelOf(systemMeta.value.reportDataPeriod))
+
+// 四态只做展示，不推断：后端没下发的字段显示「未知」，绝不默认成「关闭」
+const sourceText = (value) => {
+  const text = String(value ?? '').toLowerCase()
+  if (!text) return { value: '未知', tone: 'unknown', raw: '未下发' }
+  if (text === 'mock') return { value: '模拟', tone: 'safe', raw: value }
+  if (text === 'qianchuan' || text === 'real') return { value: '真实', tone: 'real', raw: value }
+  return { value: String(value), tone: 'unknown', raw: value }
+}
+const flagText = (value, name) => {
+  if (value === true) return { value: '开启', tone: 'real', raw: `${name}=true` }
+  if (value === false) return { value: '关闭', tone: 'off', raw: `${name}=false` }
+  return { value: '未知', tone: 'unknown', raw: `${name}=未下发` }
+}
+const switchStates = computed(() => {
+  const meta = systemMeta.value || {}
+  const source = sourceText(meta.dataSource)
+  const executor = sourceText(meta.executor)
+  const boost = flagText(meta.boostRealExecute, 'BOOST_REAL_EXECUTE')
+  const autoBoost = flagText(meta.autoBoostRealExecute, 'AUTO_BOOST_REAL_EXECUTE')
+  return [
+    {
+      key: 'dataSource',
+      label: '数据源',
+      value: source.value,
+      tone: source.tone,
+      tip: `DATA_SOURCE=${source.raw}：mock=模拟数据源，qianchuan=真实千川数据源`,
+    },
+    {
+      key: 'executor',
+      label: '批量执行器',
+      value: executor.value,
+      tone: executor.tone,
+      tip: `EXECUTOR=${executor.raw}：mock=只改本地库，qianchuan=调用真实执行接口`,
+    },
+    {
+      key: 'boostRealExecute',
+      label: '调控真实执行',
+      value: boost.value,
+      tone: boost.tone,
+      tip: `${boost.raw}：调控任务是否调用千川真实下单`,
+    },
+    {
+      key: 'autoBoostRealExecute',
+      label: '自动追投真实执行',
+      value: autoBoost.value,
+      tone: autoBoost.tone,
+      tip:
+        autoBoost.value === '未知'
+          ? 'AUTO_BOOST_REAL_EXECUTE 未下发：按「未知」展示，不推断为关闭'
+          : `${autoBoost.raw}：自动追投是否真实建任务（还需调控真实执行同时开启）`,
+    },
+  ]
 })
 const passwordVisible = ref(false)
 const passwordLoading = ref(false)
@@ -514,6 +568,69 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+
+/* 四态常驻：每项同时写字段名与取值，避免「以为在真实执行，实际是 mock」 */
+.topbar__states {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.state-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--qc-line);
+  border-radius: 999px;
+  background: var(--qc-inset);
+  color: var(--qc-ink-2);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: help;
+}
+
+.state-pill__label {
+  color: var(--qc-ink-3);
+}
+
+.state-pill__value {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.state-pill--safe {
+  background: var(--qc-card);
+  border-color: var(--qc-line-strong);
+}
+
+.state-pill--off {
+  background: var(--qc-inset);
+}
+
+.state-pill--real {
+  background: var(--qc-danger-soft);
+  border-color: rgba(179, 38, 30, 0.35);
+  color: var(--qc-danger);
+}
+
+.state-pill--real .state-pill__label {
+  color: var(--qc-danger);
+}
+
+.state-pill--unknown {
+  background: var(--qc-warning-soft);
+  border-color: rgba(162, 98, 0, 0.35);
+  border-style: dashed;
+  color: var(--qc-warning);
+}
+
+.state-pill--unknown .state-pill__label {
+  color: var(--qc-warning);
 }
 
 .user {

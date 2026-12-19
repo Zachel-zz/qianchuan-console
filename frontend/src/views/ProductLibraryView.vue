@@ -30,6 +30,8 @@
       </div>
     </div>
 
+    <CaliberStatusBanner />
+
     <div class="catalog-bar">
       <div class="catalog-bar__group">
         <span class="catalog-bar__label">统计周期</span>
@@ -284,6 +286,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import CaliberStatusBanner from '@/components/common/CaliberStatusBanner.vue'
 import CatalogSummary from '@/components/catalog/CatalogSummary.vue'
 import ProductLibraryTable from '@/components/catalog/ProductLibraryTable.vue'
 import RefreshControl from '@/components/common/RefreshControl.vue'
@@ -397,7 +400,7 @@ const kindTagType = (kind) =>
 const sourceText = computed(() => {
   const counts = baselineInfo.value?.sourceCounts || {}
   const parts = []
-  if (counts.quanyu) parts.push(`全域 ${counts.quanyu} 天`)
+  if (counts.quanyu) parts.push(`全域（历史） ${counts.quanyu} 天`)
   if (counts.chengfang) parts.push(`乘方 ${counts.chengfang} 天`)
   // 跨断点查询按日期拼接两套来源：全域段与乘方段直接相加，混合投放行照常计入。
   const ranges = baselineInfo.value?.sourceRanges || []

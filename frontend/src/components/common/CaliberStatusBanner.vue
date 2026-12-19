@@ -1,0 +1,412 @@
+<template>
+  <section class="caliber" :class="`caliber--${tone}`">
+    <div class="caliber__row">
+      <span class="caliber__dot" aria-hidden="true" />
+      <strong class="caliber__state">{{ stateText }}</strong>
+      <el-tooltip :content="bindingTip" placement="top" :show-after="120">
+        <span class="caliber__meta">四要素绑定率 {{ bindingText }}</span>
+      </el-tooltip>
+      <span class="caliber__sep">·</span>
+      <el-tooltip
+        content="C-2 未定：只显示后端返回的当前 data_period 分区，不把合并口径写成默认"
+        placement="top"
+        :show-after="120"
+      >
+        <span class="caliber__meta caliber__meta--partition">
+          当前分区：{{ partitionText }}
+        </span>
+      </el-tooltip>
+      <span class="caliber__sep">·</span>
+      <el-tooltip content="含品牌/含佣金，待核" placement="top" :show-after="120">
+        <span class="caliber__pill">消耗口径待核</span>
+      </el-tooltip>
+      <span class="caliber__sep">·</span>
+      <span class="caliber__meta" :class="{ 'caliber__meta--error': Boolean(contractError) }">
+        报表契约 {{ contractText }}
+      </span>
+      <el-button link type="primary" size="small" class="caliber__more" @click="detailsVisible = true">
+        查看缺口
+      </el-button>
+    </div>
+    <p v-if="statusError" class="caliber__hint">
+      口径状态接口暂不可用：{{ statusError }}。页面数据不受影响，仍可正常查看与操作。
+    </p>
+
+    <el-drawer v-model="detailsVisible" title="口径状态与缺口明细" size="540px">
+      <div class="caliber-detail">
+        <p class="caliber-detail__lead">
+          {{ readiness?.message || statusError || '口径状态接口暂不可用，无法读取绑定率与缺口。' }}
+        </p>
+
+        <h4 class="caliber-detail__title">四要素绑定率</h4>
+        <table v-if="elementRows.length" class="caliber-detail__table">
+          <thead>
+            <tr>
+              <th>要素</th>
+              <th class="num">已绑定</th>
+              <th class="num">绑定率</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in elementRows" :key="item.key">
+              <td>{{ item.name }}</td>
+              <td class="num">{{ item.bound }}</td>
+              <td class="num">{{ pct(item.rate) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-else class="caliber-detail__empty">暂无绑定率数据（库内可能还没有素材级快照）。</p>
+
+        <h4 class="caliber-detail__title">指标登记表</h4>
+        <p class="caliber-detail__text">
+          共 {{ registry?.total ?? 0 }} 项，登记完整 {{ registry?.complete ?? 0 }} 项，
+          完整率 {{ pct(registry?.completenessRate) }}；待核 {{ registry?.pending ?? 0 }} 项。
+        </p>
+
+        <h4 class="caliber-detail__title">首要缺口</h4>
+        <ul v-if="gaps.length" class="caliber-detail__gaps">
+          <li v-for="gap in gaps" :key="gap.code">
+            <b>{{ gap.item }}</b>
+            <span>{{ gap.impact }}</span>
+            <p>{{ gap.detail }}</p>
+          </li>
+        </ul>
+        <p v-else class="caliber-detail__empty">当前没有返回缺口。</p>
+
+        <h4 class="caliber-detail__title">报表契约自检</h4>
+        <p class="caliber-detail__text">
+          {{ contractError || `4 个乘方 topic 中 ${contractOkCount} 个字段声明可用。` }}
+        </p>
+        <ul v-if="topicRows.length" class="caliber-detail__topics">
+          <li v-for="item in topicRows" :key="item.key">
+            <span class="caliber-detail__topic-name">{{ item.key }}</span>
+            <span :class="item.ok ? 'is-ok' : 'is-error'">
+              {{ item.ok ? '可用' : item.reason || '不可用' }}
+            </span>
+          </li>
+        </ul>
+
+        <p class="caliber-detail__note">
+          消耗口径（C-5）尚未确认：综合成本含品牌投放、含达人佣金，当前按「含品牌/含佣金，待核」展示。
+        </p>
+      </div>
+    </el-drawer>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+
+import { fetchM0BindingReport, fetchM0Status, fetchSystemContract } from '@/api/modules/ops'
+import { reportDataPeriodLabel } from '@/constants/metricMeta'
+
+const status = ref(null)
+const contract = ref(null)
+const statusError = ref('')
+const contractError = ref('')
+const detailsVisible = ref(false)
+
+const load = async () => {
+  const [statusResult, contractResult] = await Promise.allSettled([
+    fetchM0Status(),
+    fetchSystemContract(),
+  ])
+  if (statusResult.status === 'fulfilled') {
+    status.value = statusResult.value
+  } else {
+    // /m0/status 失败时退回同源报告，至少保留就绪度 / 绑定率 / 首要缺口；仍失败才降级
+    try {
+      const fallback = await fetchM0BindingReport()
+      status.value = { ...fallback, topGaps: (fallback.gaps || []).slice(0, 3) }
+    } catch (error) {
+      statusError.value =
+        error?.response?.data?.detail || error?.message || '接口请求失败'
+    }
+  }
+  if (contractResult.status === 'fulfilled') {
+    const data = contractResult.value || {}
+    contract.value = data
+    if (data.status && data.status !== 'ok') {
+      contractError.value = data.reason || '自检不可用'
+    }
+  } else {
+    contractError.value =
+      contractResult.reason?.response?.data?.detail || contractResult.reason?.message || '自检不可用'
+  }
+}
+
+const readiness = computed(() => status.value?.readiness || null)
+const stateText = computed(() => {
+  if (readiness.value?.label) return readiness.value.label
+  return statusError.value ? '口径状态不可用' : '口径状态读取中'
+})
+const tone = computed(() => {
+  if (statusError.value) return 'unknown'
+  if (!readiness.value) return 'unknown'
+  if (readiness.value.state === '就绪') return 'ok'
+  if (readiness.value.state === '部分待核') return 'warn'
+  return 'danger'
+})
+const pct = (value) => {
+  const number = Number(value)
+  return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : '—'
+}
+const binding = computed(() => status.value?.binding || null)
+const bindingText = computed(() => {
+  if (!binding.value || !binding.value.denominator) return '— 不可用'
+  return `${pct(binding.value.rate)}（${binding.value.allFour}/${binding.value.denominator}）`
+})
+const bindingTip = computed(() => {
+  if (!binding.value?.denominator) {
+    return readiness.value?.message || '库内没有素材级快照，无法校验四要素绑定率'
+  }
+  return `同时绑定素材ID / 计划ID / 场次ID / SKU版本的比例：${binding.value.allFour}/${binding.value.denominator}`
+})
+// C-2 未定：分区只取契约接口返回的 data_period，取不到就写未知，绝不写死
+const partitionText = computed(() =>
+  contract.value?.dataPeriod ? reportDataPeriodLabel(contract.value.dataPeriod) : '当前分区未知',
+)
+const registry = computed(() => status.value?.registry || null)
+const gaps = computed(() => status.value?.topGaps || [])
+
+const elementRows = computed(() => {
+  const elements = binding.value?.elements || {}
+  return Object.entries(elements).map(([key, item]) => ({
+    key,
+    name: item?.name || key,
+    bound: item?.bound ?? 0,
+    rate: item?.rate,
+  }))
+})
+
+const topicRows = computed(() => {
+  const topics = contract.value?.topics || {}
+  return Object.entries(topics).map(([key, item]) => ({
+    key,
+    ok: item?.status === 'ok',
+    reason: item?.reason || '',
+  }))
+})
+const contractOkCount = computed(() => topicRows.value.filter((item) => item.ok).length)
+const contractText = computed(() => {
+  if (contractError.value) return '自检不可用'
+  if (!topicRows.value.length) return '读取中'
+  return `${contractOkCount.value}/${topicRows.value.length} 可用`
+})
+
+onMounted(load)
+</script>
+
+<style scoped>
+.caliber {
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  border: 1px solid var(--qc-line);
+  border-left: 3px solid var(--qc-ink-3);
+  border-radius: var(--qc-radius);
+  background: var(--qc-card);
+}
+
+.caliber--ok {
+  border-left-color: var(--qc-success);
+}
+
+.caliber--warn {
+  border-left-color: var(--qc-warning);
+}
+
+.caliber--danger {
+  border-left-color: var(--qc-danger);
+}
+
+.caliber--unknown {
+  border-left-color: var(--qc-ink-3);
+  background: var(--qc-inset);
+}
+
+.caliber__row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 12px;
+  color: var(--qc-ink-2);
+}
+
+.caliber__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--qc-ink-3);
+  flex: none;
+}
+
+.caliber--ok .caliber__dot {
+  background: var(--qc-success);
+}
+
+.caliber--warn .caliber__dot {
+  background: var(--qc-warning);
+}
+
+.caliber--danger .caliber__dot {
+  background: var(--qc-danger);
+}
+
+.caliber__state {
+  font-size: 12.5px;
+  color: var(--qc-ink);
+}
+
+.caliber__meta {
+  color: var(--qc-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.caliber__meta--partition {
+  border-bottom: 1px dashed var(--qc-ink-4);
+  cursor: help;
+}
+
+.caliber__meta--error {
+  color: var(--qc-warning);
+  font-weight: 600;
+}
+
+.caliber__sep {
+  color: var(--qc-ink-4);
+}
+
+.caliber__pill {
+  padding: 1px 7px;
+  border: 1px dashed rgba(162, 98, 0, 0.45);
+  border-radius: 999px;
+  background: var(--qc-warning-soft);
+  color: var(--qc-warning);
+  font-size: 11px;
+  cursor: help;
+  white-space: nowrap;
+}
+
+.caliber__more {
+  margin-left: auto;
+}
+
+.caliber__hint {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qc-warning);
+}
+
+.caliber-detail__lead {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-2);
+}
+
+.caliber-detail__title {
+  margin: 14px 0 6px;
+  font-size: 12.5px;
+  color: var(--qc-ink);
+}
+
+.caliber-detail__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.caliber-detail__table th,
+.caliber-detail__table td {
+  padding: 5px 8px;
+  border: 1px solid var(--qc-line);
+  text-align: left;
+}
+
+.caliber-detail__table th {
+  background: var(--qc-bg-soft);
+  color: var(--qc-ink-3);
+  font-weight: 500;
+}
+
+.caliber-detail__table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.caliber-detail__text,
+.caliber-detail__empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+.caliber-detail__gaps,
+.caliber-detail__topics {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--qc-ink-2);
+}
+
+.caliber-detail__gaps li {
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--qc-line);
+}
+
+.caliber-detail__gaps li:last-child {
+  border-bottom: 0;
+}
+
+.caliber-detail__gaps b {
+  margin-right: 6px;
+  color: var(--qc-ink);
+}
+
+.caliber-detail__gaps p {
+  margin: 3px 0 0;
+  color: var(--qc-ink-3);
+  line-height: 1.6;
+}
+
+.caliber-detail__topics li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--qc-line);
+}
+
+.caliber-detail__topic-name {
+  font-family: var(--qc-mono, monospace);
+  font-size: 11.5px;
+}
+
+.caliber-detail__topics .is-ok {
+  color: var(--qc-success);
+}
+
+.caliber-detail__topics .is-error {
+  color: var(--qc-warning);
+}
+
+.caliber-detail__note {
+  margin: 14px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--qc-line);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+@media (max-width: 1100px) {
+  .caliber__more {
+    margin-left: 0;
+  }
+}
+</style>

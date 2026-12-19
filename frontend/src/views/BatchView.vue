@@ -96,7 +96,7 @@
                 :closable="false"
                 show-icon
                 title="当前账户没有在投直播主计划"
-                description="乘方 / 全域下每个抖音号仅一条直播主计划；计划未创建或未授权时不能追投。"
+                description="乘方下每个抖音号仅一条直播主计划；计划未创建或未授权时不能追投。"
               />
             </div>
           </section>
@@ -896,7 +896,7 @@ const loadAccountOverview = async () => {
   }
 }
 
-// 本场汇总直接复用直播盯盘的大屏数据：同一开播判定、同一账户级直播全域汇总。
+// 本场汇总直接复用直播盯盘的大屏数据：同一开播判定、同一账户级直播乘方汇总。
 // 未在播 / 本场汇总取不到时 room 为空，四列显示 —，绝不回退日累计。
 const loadSessionRoom = async () => {
   const advertiserId = currentAccount.value?.advertiserId

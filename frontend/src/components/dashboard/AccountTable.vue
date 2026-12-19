@@ -65,11 +65,12 @@
       </el-table-column>
       <el-table-column label="账户余额" :width="compact ? bw('balance') : 120" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="balanceTip(row)" placement="top">
-            <span class="num" :class="{ muted: !hasNumber(row.balance) }">
-              {{ formatMoneyOrDash(row.balance) }}
-            </span>
-          </el-tooltip>
+          <QcUnavailable
+            :value="row.balance"
+            :reason="balanceTip(row)"
+            :kind="missingKind(row)"
+            format="money"
+          />
         </template>
       </el-table-column>
       <el-table-column label="直播计划日预算" :width="compact ? bw('dayBudget') : 132" align="right">
@@ -90,7 +91,14 @@
                 title="点击修改直播计划日预算"
                 @click.stop
               >
-                {{ row.budgetUnlimited ? '不限' : formatMoneyOrDash(row.dailyBudget) }}
+                <span v-if="row.budgetUnlimited">不限</span>
+                <QcUnavailable
+                  v-else
+                  :value="row.dailyBudget"
+                  :reason="budgetTip(row)"
+                  :kind="budgetMissingKind(row)"
+                  format="money"
+                />
                 <el-icon class="accounts__edit-icon"><Edit /></el-icon>
               </button>
             </template>
@@ -119,11 +127,16 @@
               </div>
             </div>
           </el-popover>
-          <el-tooltip v-else :content="budgetTip(row)" placement="top">
-            <span class="num" :class="{ muted: !row.budgetUnlimited && !hasNumber(row.dailyBudget) }">
-              {{ row.budgetUnlimited ? '不限' : formatMoneyOrDash(row.dailyBudget) }}
-            </span>
-          </el-tooltip>
+          <template v-else>
+            <span v-if="row.budgetUnlimited" class="num">不限</span>
+            <QcUnavailable
+              v-else
+              :value="row.dailyBudget"
+              :reason="budgetTip(row)"
+              :kind="budgetMissingKind(row)"
+              format="money"
+            />
+          </template>
         </template>
       </el-table-column>
       <el-table-column label="直播计划ROI目标" :width="compact ? bw('roiTarget') : 140" align="right">
@@ -144,7 +157,13 @@
                 title="点击修改直播计划 ROI 目标"
                 @click.stop
               >
-                {{ formatRoi(row.roiTarget) }}
+                <QcUnavailable
+                  :value="row.roiTarget"
+                  :reason="roiTargetReason(row)"
+                  :kind="budgetMissingKind(row)"
+                  format="roi"
+                  zero-as-missing
+                />
                 <el-icon class="accounts__edit-icon"><Edit /></el-icon>
               </button>
             </template>
@@ -176,79 +195,104 @@
               </div>
             </div>
           </el-popover>
-          <el-tooltip v-else :content="roiTargetTip(row)" placement="top">
-            <span class="num" :class="{ muted: !hasNumber(row.roiTarget) }">
-              {{ formatRoi(row.roiTarget) }}
-            </span>
-          </el-tooltip>
+          <template v-else>
+            <QcUnavailable
+              :value="row.roiTarget"
+              :reason="roiTargetReason(row)"
+              :kind="budgetMissingKind(row)"
+              format="roi"
+              zero-as-missing
+            />
+          </template>
         </template>
       </el-table-column>
       <el-table-column v-if="!compact" :label="view === 'total' ? '综合成本 · 合计' : `综合成本 · ${viewMeta.short}`" width="170" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="costTip(row)" placement="top">
-            <div class="accounts__cost">
-              <span class="num accounts__cost-main">¥{{ formatMoney(row.cost) }}</span>
-              <!-- 只在合计视图展示跨渠道拆分；单渠道视图保持纯净 -->
-              <span v-if="view === 'total'" class="accounts__cost-sub num">
-                直播 {{ formatMoney(row.costLive) }} · 商品 {{ formatMoney(row.costProduct) }}
-              </span>
-            </div>
-          </el-tooltip>
+          <div class="accounts__cost" :title="costTip(row)">
+            <QcUnavailable
+              :value="row.cost"
+              :reason="costTip(row)"
+              kind="failure"
+              format="money"
+              prefix="¥"
+            />
+            <!-- 只在合计视图展示跨渠道拆分；单渠道视图保持纯净 -->
+            <span v-if="view === 'total'" class="accounts__cost-sub num">
+              直播 {{ formatMoney(row.costLive) }} · 商品 {{ formatMoney(row.costProduct) }}
+            </span>
+          </div>
         </template>
       </el-table-column>
       <el-table-column v-if="view === 'total'" label="品牌投放" width="116" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="brandTip(row)" placement="top">
-            <span class="num" :class="{ muted: !hasNumber(row.brandCost) }">
-              {{ hasNumber(row.brandCost) ? `¥${formatMoney(row.brandCost)}` : '—' }}
-            </span>
-          </el-tooltip>
+          <QcUnavailable
+            :value="row.brandCost"
+            :reason="brandTip(row)"
+            kind="failure"
+            format="money"
+            prefix="¥"
+          />
         </template>
       </el-table-column>
       <el-table-column v-if="view === 'total'" label="账户综合成本" width="132" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="accountCostTip(row)" placement="top">
-            <span class="num accounts__cost-main" :class="{ muted: !hasNumber(row.accountCostTotal) }">
-              {{ hasNumber(row.accountCostTotal) ? `¥${formatMoney(row.accountCostTotal)}` : '—' }}
-            </span>
-          </el-tooltip>
+          <QcUnavailable
+            :value="row.accountCostTotal"
+            :reason="accountCostTip(row)"
+            kind="failure"
+            format="money"
+            prefix="¥"
+          />
         </template>
       </el-table-column>
       <el-table-column v-if="!compact" label="整体成交" width="136" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="tradeTip(row)" placement="top">
-            <div class="accounts__cost">
-              <span class="num" :class="{ muted: row.revenue === null }">
-                {{ formatMoneyOrDash(row.revenue) }}
-              </span>
-              <span class="accounts__cost-sub num">{{ row.orderCount || 0 }} 单</span>
-            </div>
-          </el-tooltip>
+          <div class="accounts__cost">
+            <QcUnavailable
+              :value="row.revenue"
+              :reason="tradeTip(row)"
+              :kind="missingKind(row)"
+              format="money"
+            />
+            <span
+              v-if="hasNumber(row.revenue) && hasNumber(row.orderCount)"
+              class="accounts__cost-sub num"
+            >
+              {{ row.orderCount }} 单
+            </span>
+          </div>
         </template>
       </el-table-column>
-      <el-table-column v-if="!compact" :label="NET_SETTLE_ROI_LABEL" width="124" align="right">
+      <el-table-column v-if="!compact" :label="NET_SETTLE_ROI_LABEL" width="144" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="roiTip(row)" placement="top">
-            <span class="num" :class="{ muted: row.roi === null }">
-              {{ formatRoiOrDash(row.roi) }}
-            </span>
-          </el-tooltip>
+          <QcUnavailable
+            :value="row.roi"
+            :reason="roiReason(row)"
+            :kind="hasNumber(row.roi) ? 'zero' : missingKind(row)"
+            format="roi"
+            zero-as-missing
+          />
         </template>
       </el-table-column>
       <el-table-column v-if="!compact" label="1h 退款率" width="104" align="right">
         <template #default="{ row }">
-          <el-tooltip :content="refundRateTip(row)" placement="top">
-            <span class="num" :class="{ muted: !hasNumber(row.refundRate) }">
-              {{ formatPercentValue(row.refundRate) }}
-            </span>
-          </el-tooltip>
+          <QcUnavailable
+            :value="row.refundRate"
+            :reason="refundRateReason(row)"
+            :kind="hasNumber(row.refundRate) ? 'zero' : missingKind(row)"
+            format="percentValue"
+            zero-as-missing
+          />
         </template>
       </el-table-column>
       <el-table-column v-if="!compact" label="在投计划" width="100" align="right">
         <template #default="{ row }">
-          <span class="num" :class="{ muted: !hasNumber(row.activePlanCount) }">
-            {{ hasNumber(row.activePlanCount) ? row.activePlanCount : '—' }}
-          </span>
+          <QcUnavailable
+            :value="row.activePlanCount"
+            :reason="row.reason || '接口未返回在投计划数'"
+            :kind="missingKind(row)"
+            format="number"
+          />
         </template>
       </el-table-column>
       <el-table-column v-if="!compact" label="直播预算使用率" width="164">
@@ -260,9 +304,13 @@
               :show-budget="false"
             />
           </div>
-          <el-tooltip v-else content="预算使用率只对直播主计划计算；商品视图与合计视图不展示" placement="top">
-            <span class="muted">—</span>
-          </el-tooltip>
+          <QcUnavailable
+            v-else
+            :value="null"
+            reason="预算使用率只对直播主计划计算；商品视图与合计视图不展示"
+            kind="empty"
+            format="percentValue"
+          />
         </template>
       </el-table-column>
       <el-table-column label="操作" :width="compact ? bw('actions') : 150" align="right" fixed="right">
@@ -361,14 +409,14 @@ import { Edit, Plus } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { DATA_STATE, DELIVERY_STATUS, PROMOTION_SCOPES } from '@/constants'
-import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, PROMOTION_SCOPE_NAME } from '@/constants/metricMeta'
 import BudgetGauge from '@/components/common/BudgetGauge.vue'
+import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
 import StatusLight from '@/components/common/StatusLight.vue'
 import {
   formatMoney,
   formatMoneyOrDash,
-  formatPercentValue,
   formatRoi,
   formatRoiOrDash,
   formatUtcDateTime,
@@ -540,9 +588,28 @@ const submitEdit = async (row, field) => {
   emit('edit-field', { row, field, value })
 }
 
-const viewMeta = computed(
-  () => PROMOTION_SCOPES.find((item) => item.value === props.view) || PROMOTION_SCOPES[0],
-)
+const viewMeta = computed(() => {
+  const item =
+    PROMOTION_SCOPES.find((scope) => scope.value === props.view) || PROMOTION_SCOPES[0]
+  return { ...item, label: PROMOTION_SCOPE_NAME[item.value] || item.label }
+})
+// 缺数分类只影响 tooltip 前缀，具体原因一律用后端字段原文
+const missingKind = (row) =>
+  row.dataState === 'no_permission' ? 'permission' : 'failure'
+const budgetMissingKind = (row) => {
+  if (row.dataState === 'no_permission') return 'permission'
+  return props.view === 'live' ? 'empty' : 'pending'
+}
+const roiReason = (row) =>
+  hasNumber(row.roi) && row.roi === 0 ? '没有净成交，ROI 无法计算' : roiTip(row)
+const refundRateReason = (row) =>
+  hasNumber(row.refundRate) && row.refundRate === 0
+    ? '没有退款或没有可计算成交，退款率无法计算'
+    : refundRateTip(row)
+const roiTargetReason = (row) =>
+  hasNumber(row.roiTarget) && row.roiTarget === 0
+    ? 'ROI 目标为 0，接口未给出有效目标'
+    : roiTargetTip(row)
 const stateMeta = (state) => DATA_STATE[state] || DATA_STATE.no_data
 // 投放状态：DELIVERY_OK → 直播中 / 投放中；LIVE_ROOM_OFF → 未开播；
 // 其余状态（已暂停、余额不足、超出预算等）只显示官方文案，不标注开播
@@ -588,7 +655,7 @@ const costTip = (row) => {
     return `区间汇总接口取数失败，已回落到本地日数据加总（可能不完整）${row.costError ? `：${row.costError}` : ''}`
   }
   if (row.costSource === 'qianchuan_range') {
-    return '统计周期内乘方计划综合成本（含达人佣金），来自全域推广区间汇总接口（直播 + 商品）'
+    return '统计周期内乘方计划综合成本（含达人佣金），来自乘方区间汇总接口（直播 + 商品）'
   }
   return '本地日数据加总（综合成本）'
 }

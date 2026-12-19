@@ -82,6 +82,14 @@ export const fetchAdvertiserBalances = () =>
 export const fetchPlans = (params) => request.get('/plans', { params })
 export const fetchPlanDetail = (planPk) => request.get(`/plans/${planPk}`)
 export const fetchSystemMeta = (config = {}) => request.get('/meta/system', config)
+// M0 口径状态：就绪度 / 四要素绑定率 / 首要缺口；看板顶部横幅只读，不阻塞页面
+export const fetchM0Status = (config = {}) => request.get('/m0/status', { silent: true, ...config })
+// /m0/status 在「库内无素材快照」等边界会整体失败；同源报告可继续给出就绪度与缺口
+export const fetchM0BindingReport = (config = {}) =>
+  request.get('/m0/binding-report', { silent: true, ...config })
+// 乘方报表契约自检：4 个 topic 的字段声明；失败返回 status=error + reason，不抛业务异常
+export const fetchSystemContract = (config = {}) =>
+  request.get('/system/contract', { silent: true, ...config })
 // 商品库 / 素材库：按 DateRangePicker 的 period + 自定义区间聚合
 export const fetchMaterialLibrary = (params, config = {}) =>
   request.get('/catalog-library/materials', { params, ...config })
@@ -114,7 +122,7 @@ export const fetchDiagnosisReport = (params, config = {}) =>
     silent: true,
     ...config,
   })
-// 新建商品全域推广计划（productIds 一次 1~30，预留批量）
+// 新建乘方商品推广计划（productIds 一次 1~30，预留批量）
 export const createProductPlan = (payload, config = {}) =>
   request.post('/catalog-library/product-plan', payload, config)
 // 后台导出基准差额提醒（仅商品库页面内提醒，不推送飞书）

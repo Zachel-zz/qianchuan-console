@@ -5,6 +5,7 @@
     row-key="key"
     size="small"
     border
+    scrollbar-always-on
     :default-sort="{ prop: 'cost', order: 'descending' }"
     class="catalog-table"
   >
@@ -147,15 +148,47 @@
             <tbody>
               <tr v-for="part in ecpmParts(row)" :key="part.label">
                 <td>{{ part.label }}</td>
-                <td class="num">{{ formatMoneyOptional(part.ecpm.cost) }}</td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="part.ecpm.cost"
+                    reason="缺少展示/点击/订单字段，eCPM 拆解无法计算"
+                    kind="failure"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
                 <td class="num">{{ formatNumber(part.ecpm.showCount) }}</td>
                 <td class="num">{{ formatNumber(part.ecpm.clickCount) }}</td>
                 <td class="num">{{ formatNumber(part.ecpm.orderCount) }}</td>
-                <td class="num">{{ formatMoneyOptional(part.ecpm.bid) }}</td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="part.ecpm.bid"
+                    reason="缺少订单数，转化成本无法反推"
+                    kind="zero"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
                 <td class="num">{{ formatPercentValue(part.ecpm.ctr) }}</td>
                 <td class="num">{{ formatPercentValue(part.ecpm.cvr) }}</td>
-                <td class="num">{{ formatMoneyOptional(part.ecpm.ecpm) }}</td>
-                <td class="num">{{ formatMoneyOptional(part.ecpm.ecpmCheck) }}</td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="part.ecpm.ecpm"
+                    reason="缺少展示次数，eCPM 无法计算"
+                    kind="failure"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
+                <td class="num">
+                  <QcUnavailable
+                    :value="part.ecpm.ecpmCheck"
+                    reason="缺少出价/CTR/CVR，无法反算 eCPM"
+                    kind="failure"
+                    format="money"
+                    prefix="¥"
+                  />
+                </td>
                 <td class="num">{{ ecpmGapText(part.ecpm) }}</td>
               </tr>
             </tbody>
@@ -312,16 +345,27 @@
             :radius="4"
           />
           <div class="mcell__text">
-            <a
-              v-if="row.awemeUrl"
-              class="mcell__name mcell__name--link"
-              :href="row.awemeUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              :title="`${row.name || '未知素材'}（点击打开抖音主页视频）`"
-              @click.stop
-            >{{ row.name || '未知素材' }}</a>
-            <div v-else class="mcell__name" :title="row.name">{{ row.name || '未知素材' }}</div>
+            <div class="mcell__title">
+              <a
+                v-if="row.awemeUrl"
+                class="mcell__name mcell__name--link"
+                :href="row.awemeUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="`${row.name || '未知素材'}（点击打开抖音主页视频）`"
+                @click.stop
+              >{{ row.name || '未知素材' }}</a>
+              <div v-else class="mcell__name" :title="row.name">{{ row.name || '未知素材' }}</div>
+              <el-tooltip
+                v-if="caliberPending(row)"
+                content="该素材有直播消耗，但所选周期未匹配到直播场次，场次归因待核"
+                placement="top"
+              >
+                <el-tag class="mcell__pending" type="warning" effect="plain" size="small">
+                  待核
+                </el-tag>
+              </el-tooltip>
+            </div>
             <div class="mcell__sub mono">
               ID {{ row.materialId }}
               <el-button link type="primary" size="small" @click="openVideo(row)">原片</el-button>
@@ -355,11 +399,19 @@
       </template>
       <template #default="{ row }">¥{{ formatMoney(row.total.settleAmount) }}</template>
     </el-table-column>
-    <el-table-column :label="NET_SETTLE_ROI_LABEL" width="132" align="center">
+    <el-table-column :label="NET_SETTLE_ROI_LABEL" width="150" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
       </template>
-      <template #default="{ row }">{{ formatRoi(row.total.roi) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.total.roi"
+          :reason="roiReason(row)"
+          :kind="row.total.roi === 0 ? 'zero' : 'empty'"
+          format="roi"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
     <el-table-column label="订单数" width="85" align="center">
       <template #default="{ row }">{{ formatNumber(row.total.orderCount) }}</template>
@@ -371,43 +423,98 @@
       <template #header>
         <FieldHint :content="METRIC_HINTS.playMetrics" label="CTR" />
       </template>
-      <template #default="{ row }">{{ formatPercentValue(row.play?.ctr) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.play?.ctr"
+          :reason="playReason(row, 'CTR')"
+          :kind="row.play?.available ? 'zero' : 'empty'"
+          format="percentValue"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
     <el-table-column label="CVR" width="76" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.ecpm" label="CVR" />
       </template>
-      <template #default="{ row }">{{ formatPercentValue(row.ecpm?.total?.cvr) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.ecpm?.total?.cvr"
+          :reason="ecpmReason(row, 'CVR')"
+          kind="zero"
+          format="percentValue"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
     <el-table-column label="eCPM" width="92" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.ecpm" label="eCPM" />
       </template>
-      <template #default="{ row }">{{ formatMoneyOptional(row.ecpm?.total?.ecpm) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.ecpm?.total?.ecpm"
+          :reason="ecpmReason(row, 'eCPM')"
+          kind="failure"
+          format="money"
+          prefix="¥"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="转化成本(出价)" width="118" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.ecpm" label="转化成本(出价)" />
       </template>
-      <template #default="{ row }">{{ formatMoneyOptional(row.ecpm?.total?.bid) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.ecpm?.total?.bid"
+          :reason="ecpmReason(row, '转化成本')"
+          kind="zero"
+          format="money"
+          prefix="¥"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="2秒跳出" width="84" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.playMetrics" label="2秒跳出" />
       </template>
-      <template #default="{ row }">{{ formatPercentValue(row.play?.bounce2sRate) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.play?.bounce2sRate"
+          :reason="playReason(row, '2秒跳出率')"
+          :kind="row.play?.available ? 'zero' : 'empty'"
+          format="percentValue"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
     <el-table-column label="均播(秒)" width="84" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.playMetrics" label="均播(秒)" />
       </template>
-      <template #default="{ row }">{{ formatNumber(row.play?.avgWatchSec) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.play?.avgWatchSec"
+          :reason="playReason(row, '均播时长')"
+          :kind="row.play?.available ? 'zero' : 'empty'"
+          format="number"
+        />
+      </template>
     </el-table-column>
     <el-table-column label="完播率" width="84" align="center">
       <template #header>
         <FieldHint :content="METRIC_HINTS.playMetrics" label="完播率" />
       </template>
-      <template #default="{ row }">{{ formatPercentValue(row.play?.playFinishRate) }}</template>
+      <template #default="{ row }">
+        <QcUnavailable
+          :value="row.play?.playFinishRate"
+          :reason="playReason(row, '完播率')"
+          :kind="row.play?.available ? 'zero' : 'empty'"
+          format="percentValue"
+          zero-as-missing
+        />
+      </template>
     </el-table-column>
     <el-table-column label="退款金额" width="110" align="center">
       <template #header>
@@ -453,6 +560,7 @@ import { ref } from 'vue'
 import HScrollBox from '@/components/common/HScrollBox.vue'
 import MaterialCover from '@/components/common/MaterialCover.vue'
 import MaterialVideoDialog from '@/components/common/MaterialVideoDialog.vue'
+import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
@@ -478,6 +586,25 @@ const metricParts = (row) => [
   { label: '推直播视频素材', metrics: row.live || {} },
   { label: '推商品计划视频素材（直接成交）', metrics: row.product || {} },
 ]
+
+// 行内「待核」：有直播消耗但没对上直播场次，不按单素材做归因
+const caliberPending = (row) =>
+  Number(row.live?.cost || 0) > 0 && !(row.sessions || []).length
+
+const playReason = (row, field) =>
+  row.play?.available
+    ? `有播放/展示数据，但${field}所需字段为 0 或缺失，无法计算`
+    : '该素材在所选周期内没有千川播放/点击数据'
+
+const ecpmReason = (row, field) =>
+  row.ecpm?.total
+    ? `${field}所需字段为 0 或缺失（展示/点击/订单不足），无法计算`
+    : '该素材缺少 eCPM 拆解所需字段，无法计算'
+
+const roiReason = (row) =>
+  row.total?.roi
+    ? ''
+    : '该素材没有净成交，净成交综合ROI 无法计算'
 
 // 千川播放/点击：合计 + 推直播/推商品分侧（后端 playSides）
 const playParts = (row) => {
@@ -535,6 +662,22 @@ const ecpmGapText = (block) => {
 
 .mcell__text {
   min-width: 0;
+}
+
+.mcell__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcell__title .mcell__name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mcell__pending {
+  flex: none;
 }
 
 .mcell__name {

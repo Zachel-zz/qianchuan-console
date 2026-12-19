@@ -23,8 +23,7 @@
 <script setup>
 import { computed } from 'vue'
 
-import { PROMOTION_SCOPE_LABEL } from '@/constants'
-import { NET_SETTLE_ROI_LABEL, OVERALL_COST_LABEL, PAY_ROI_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, OVERALL_COST_LABEL, PAY_ROI_LABEL, PROMOTION_SCOPE_NAME } from '@/constants/metricMeta'
 import { formatMoney, formatMoneyOrDash, formatPercentValue, formatRoiOrDash } from '@/utils/format'
 
 const props = defineProps({
@@ -35,7 +34,7 @@ const props = defineProps({
 const cards = computed(() => {
   const summary = props.summary || {}
   const isTotal = props.view === 'total'
-  const scopeLabel = PROMOTION_SCOPE_LABEL[props.view] || '直播全域'
+  const scopeLabel = PROMOTION_SCOPE_NAME[props.view] || '乘方直播间'
   const brandReady = summary.costBrand !== null && summary.costBrand !== undefined
   const list = [
     {
@@ -109,7 +108,7 @@ const cards = computed(() => {
         label: '乘方计划 · 推直播间',
         prefix: '¥',
         value: formatMoney(summary.costLive),
-        hint: '全域推广直播口径，独立于商品',
+        hint: '乘方直播间口径，独立于商品',
         icon: 'VideoCamera',
         tone: 'violet',
       },
@@ -118,7 +117,7 @@ const cards = computed(() => {
         label: '乘方计划 · 推商品',
         prefix: '¥',
         value: formatMoney(summary.costProduct),
-        hint: '全域推广商品口径，独立于直播',
+        hint: '乘方商品口径，独立于直播',
         icon: 'Goods',
         tone: 'success',
       },

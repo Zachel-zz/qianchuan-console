@@ -50,6 +50,8 @@
       </div>
     </div>
 
+    <CaliberStatusBanner />
+
     <div class="scope-bar">
       <div class="scope-bar__group">
         <span class="scope-bar__label">统计周期</span>
@@ -62,7 +64,7 @@
       <div class="scope-bar__group">
         <span class="scope-bar__label">成本口径</span>
         <el-radio-group v-model="view" size="small">
-          <el-radio-button v-for="item in PROMOTION_SCOPES" :key="item.value" :value="item.value">
+          <el-radio-button v-for="item in promotionScopes" :key="item.value" :value="item.value">
             {{ item.label }}
           </el-radio-button>
         </el-radio-group>
@@ -160,6 +162,7 @@ import { computed, ref } from 'vue'
 
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import RefreshControl from '@/components/common/RefreshControl.vue'
+import CaliberStatusBanner from '@/components/common/CaliberStatusBanner.vue'
 import CreativeRankPanel from '@/components/creative/CreativeRankPanel.vue'
 import DiagnosisPanel from '@/components/dashboard/DiagnosisPanel.vue'
 import AccountPlansDrawer from '@/components/dashboard/AccountPlansDrawer.vue'
@@ -169,6 +172,7 @@ import MaterialRankDrawer from '@/components/dashboard/MaterialRankDrawer.vue'
 import SummaryCards from '@/components/dashboard/SummaryCards.vue'
 import { useDashboardData } from '@/composables/useDashboardData'
 import { PROMOTION_SCOPES } from '@/constants'
+import { PROMOTION_SCOPE_NAME } from '@/constants/metricMeta'
 import { useAccountStore } from '@/stores/account'
 import { formatUtcDateTime } from '@/utils/format'
 
@@ -202,6 +206,13 @@ const activeAccount = ref(null)
 const materialVisible = ref(false)
 const materialAccount = ref(null)
 const scopeIsSingle = computed(() => !accountStore.isAll)
+// 对外统一叫「乘方」：live / product 是乘方的两个互斥口径，不再写「全域」
+const promotionScopes = computed(() =>
+  PROMOTION_SCOPES.map((item) => ({
+    ...item,
+    label: PROMOTION_SCOPE_NAME[item.value] || item.label,
+  })),
+)
 // 只对在播账户拉报表，所以「在播 N 家」直接决定轮询间隔
 const liveCount = computed(
   () => (overview.value.accounts || []).filter((item) => item.deliveryStatus === 'DELIVERY_OK').length,

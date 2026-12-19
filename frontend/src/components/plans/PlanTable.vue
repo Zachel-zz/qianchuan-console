@@ -63,7 +63,7 @@
       <el-table-column v-if="scope !== 'product'" label="口径" width="92">
         <template #default="{ row }">
           <el-tag :type="row.promotionScope === 'product' ? 'success' : 'primary'" size="small" effect="plain">
-            {{ PROMOTION_SCOPE_LABEL[row.promotionScope] || '直播全域' }}
+            {{ PROMOTION_SCOPE_NAME[row.promotionScope] || '乘方直播间' }}
           </el-tag>
         </template>
       </el-table-column>
@@ -134,7 +134,8 @@
 import { onMounted, ref } from 'vue'
 
 import { fetchPlans } from '@/api/modules/ops'
-import { AUDIT_STATUS, PLAN_STATUS, PROMOTION_SCOPE_LABEL } from '@/constants'
+import { AUDIT_STATUS, PLAN_STATUS } from '@/constants'
+import { PROMOTION_SCOPE_NAME } from '@/constants/metricMeta'
 import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
 import { formatMoney, formatMoneyOrDash, formatRoiOrDash } from '@/utils/format'
 
