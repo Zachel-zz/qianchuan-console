@@ -150,6 +150,7 @@
                 <td>{{ part.label }}</td>
                 <td class="num">
                   <QcUnavailable
+                    unavailable-text="-"
                     :value="part.ecpm.cost"
                     reason="缺少展示/点击/订单字段，eCPM 拆解无法计算"
                     kind="failure"
@@ -162,6 +163,7 @@
                 <td class="num">{{ formatNumber(part.ecpm.orderCount) }}</td>
                 <td class="num">
                   <QcUnavailable
+                    unavailable-text="-"
                     :value="part.ecpm.bid"
                     reason="缺少订单数，转化成本无法反推"
                     kind="zero"
@@ -173,6 +175,7 @@
                 <td class="num">{{ formatPercentValue(part.ecpm.cvr) }}</td>
                 <td class="num">
                   <QcUnavailable
+                    unavailable-text="-"
                     :value="part.ecpm.ecpm"
                     reason="缺少展示次数，eCPM 无法计算"
                     kind="failure"
@@ -182,6 +185,7 @@
                 </td>
                 <td class="num">
                   <QcUnavailable
+                    unavailable-text="-"
                     :value="part.ecpm.ecpmCheck"
                     reason="缺少出价/CTR/CVR，无法反算 eCPM"
                     kind="failure"
@@ -341,7 +345,7 @@
           <MaterialCover
             :advertiser-id="row.advertiserId"
             :material-id="String(row.materialId)"
-            :size="38"
+            :size="40"
             :radius="4"
           />
           <div class="mcell__text">
@@ -413,6 +417,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.total.roi"
           :reason="roiReason(row)"
           :kind="row.total.roi === 0 ? 'zero' : 'empty'"
@@ -433,6 +438,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.play?.ctr"
           :reason="playReason(row, 'CTR')"
           :kind="row.play?.available ? 'zero' : 'empty'"
@@ -447,6 +453,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.ecpm?.total?.cvr"
           :reason="ecpmReason(row, 'CVR')"
           kind="zero"
@@ -461,6 +468,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.ecpm?.total?.ecpm"
           :reason="ecpmReason(row, 'eCPM')"
           kind="failure"
@@ -475,6 +483,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.ecpm?.total?.bid"
           :reason="ecpmReason(row, '转化成本')"
           kind="zero"
@@ -489,6 +498,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.play?.bounce2sRate"
           :reason="playReason(row, '2秒跳出率')"
           :kind="row.play?.available ? 'zero' : 'empty'"
@@ -503,6 +513,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.play?.avgWatchSec"
           :reason="playReason(row, '均播时长')"
           :kind="row.play?.available ? 'zero' : 'empty'"
@@ -516,6 +527,7 @@
       </template>
       <template #default="{ row }">
         <QcUnavailable
+          unavailable-text="-"
           :value="row.play?.playFinishRate"
           :reason="playReason(row, '完播率')"
           :kind="row.play?.available ? 'zero' : 'empty'"
@@ -532,7 +544,9 @@
     </el-table-column>
     <el-table-column label="直播间" width="120" align="center">
       <template #default="{ row }">
-        <div>{{ row.roomIds?.length ? row.roomIds.join('、') : '—' }}</div>
+        <div class="mcell__ellipsis" :title="row.roomIds?.length ? row.roomIds.join('、') : '—'">
+          {{ row.roomIds?.length ? row.roomIds.join('、') : '—' }}
+        </div>
         <div class="muted">{{ row.sessionCount ? `${row.sessionCount} 个场次` : '无场次' }}</div>
       </template>
     </el-table-column>
@@ -548,7 +562,9 @@
     <el-table-column label="商品 / 计划" width="140" align="center">
       <template #default="{ row }">
         <div>{{ row.products?.length ? `${row.products.length} 个商品` : '未挂车' }}</div>
-        <PlanListCell :plans="row.plans || []" />
+        <div class="mcell__plans" :title="planHoverTitle(row)">
+          <PlanListCell :plans="row.plans || []" />
+        </div>
       </template>
     </el-table-column>
     <el-table-column label="投放天数" width="90" align="center" prop="days" />
@@ -614,6 +630,15 @@ const roiReason = (row) =>
     ? ''
     : '该素材没有净成交，净成交综合ROI 无法计算'
 
+// 商品/计划列：计划标签与计划名单行省略，悬停用 title 给出完整内容
+const planHoverTitle = (row) =>
+  (row.plans || [])
+    .map((plan) => {
+      const label = plan.label || (plan.planType === 'live' ? '直播计划' : '商品自选计划')
+      return `${label}：${plan.planName || plan.planId || ''}`
+    })
+    .join('\n')
+
 // 千川播放/点击：合计 + 推直播/推商品分侧（后端 playSides）
 const playParts = (row) => {
   const sides = row.playSides || {}
@@ -648,6 +673,60 @@ const ecpmGapText = (block) => {
   font-size: 12px;
 }
 
+/* 行高统一：数据行固定 56px（封面 40px 定高），长标题/标签单行省略，不撑高 */
+.catalog-table :deep(td.el-table__cell) {
+  height: 56px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* 长文本单行省略，完整内容走 title 悬停 */
+.mcell__ellipsis {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 商品/计划：计划标签、计划名与 ID 只占一行，避免换行把行撑高 */
+.catalog-table :deep(.plan-cell) {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.catalog-table :deep(.plan-cell--single) {
+  flex-wrap: nowrap;
+  max-width: 100%;
+}
+
+.catalog-table :deep(.plan-cell--single .el-tag) {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.catalog-table :deep(.plan-cell--single .el-tag__content) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcell__plans {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.catalog-table :deep(.plan-cell__name) {
+  min-width: 0;
+}
+
+.catalog-table :deep(.plan-cell__id) {
+  flex: none;
+  max-width: 70px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mcell {
   display: flex;
   align-items: center;
@@ -669,6 +748,7 @@ const ecpmGapText = (block) => {
 }
 
 .mcell__text {
+  flex: 1 1 auto;
   min-width: 0;
 }
 
