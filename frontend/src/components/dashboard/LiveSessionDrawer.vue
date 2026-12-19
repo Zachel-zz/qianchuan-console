@@ -33,8 +33,8 @@
             </p>
             <p class="lsd__caliber-desc">
               素材层最小颗粒是小时桶（平台素材报表无 5 分钟维度），归因为整小时桶估算；
-              场次归因窗口延到下一场同账户开播前，最后一场按下播 +15 分钟封顶，下播后滑翔消耗已归上一场；
-              素材合计与平台场次消耗的差额见 overflowCost。两侧口径不同，不可直接相加或互相校验。
+              AIGC / AI成片当前无接口，与差额合并展示；素材合计与场次总消耗的差额见 overflowCost。
+              素材侧为估算，场次侧为平台口径，两侧不可直接相加或互相校验。
             </p>
           </div>
         </div>
@@ -78,24 +78,6 @@
           </dl>
         </div>
 
-        <!-- 素材归因窗口：下一场切割 / 最后一场滑翔封顶 / 直播中 -->
-        <div v-if="attributionWindow" class="lsd__attribution" data-testid="live-session-attribution">
-          <span class="lsd__attribution-title">素材归因窗口</span>
-          <span class="num">
-            {{ displayTime(attributionWindow.startAt) }} ~
-            {{ displayTime(attributionWindow.endAt) }}
-          </span>
-          <span class="lsd__attribution-basis">{{ endBasisText }}</span>
-          <span v-if="attributionWindow.tailMinutes">
-            滑翔封顶 {{ attributionWindow.tailMinutes }} 分钟
-          </span>
-          <span v-if="matchText">· {{ matchText }}</span>
-          <span v-if="attributionWindow.nextSessionStartAt" class="num">
-            · 下一场 {{ displayTime(attributionWindow.nextSessionStartAt) }}
-            （{{ attributionWindow.nextSessionRoomId }}）
-          </span>
-        </div>
-
         <el-alert
           v-if="detail.windowMismatch"
           class="lsd__alert"
@@ -127,7 +109,7 @@
             </h3>
             <span class="lsd__drill-meta">
               <template v-if="detail.drilldownAvailable">
-                共 {{ materials.length }} 条 · 素材归因合计 ¥{{ money(attributedCost) }}
+                共 {{ materials.length }} 条
               </template>
               <template v-else>本场不可下钻</template>
             </span>
@@ -163,7 +145,9 @@
                     :radius="5"
                     eager
                   />
-                  <span v-else class="lsd__cover-fallback">素材</span>
+                  <span v-else class="lsd__cover-fallback">
+                    {{ row.type === 'live_screen' ? '画面' : '素材' }}
+                  </span>
                 </template>
               </el-table-column>
               <el-table-column label="标题" min-width="220">
@@ -178,6 +162,19 @@
                   <span class="mono">{{ row.materialId }}</span>
                 </template>
               </el-table-column>
+              <el-table-column label="类型" width="96">
+                <template #default="{ row }">
+                  <el-tag
+                    v-if="row.type === 'live_screen'"
+                    size="small"
+                    type="info"
+                    effect="plain"
+                  >
+                    直播间画面
+                  </el-tag>
+                  <span v-else class="lsd__type">视频素材</span>
+                </template>
+              </el-table-column>
               <el-table-column label="归因消耗" width="112" align="right">
                 <template #default="{ row }">
                   <span class="num">¥{{ money(row.costEstimate) }}</span>
@@ -188,17 +185,19 @@
                   <span class="num">{{ percent(row.costShare) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="其中核心 / 滑翔" width="150" align="right">
+              <el-table-column label="小时桶数" width="90" align="right">
                 <template #default="{ row }">
-                  <div class="lsd__split num">
-                    <span>核心 ¥{{ money(row.coreCost) }}</span>
-                    <span class="lsd__split-tail">滑翔 ¥{{ money(row.tailCost) }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="整桶数" width="78" align="right">
-                <template #default="{ row }">
-                  <span class="num">{{ formatNumber(row.bucketCount) }}</span>
+                  <el-tooltip
+                    v-if="row.hourKeys && row.hourKeys.length"
+                    placement="top"
+                    :show-after="100"
+                  >
+                    <template #content>
+                      <div class="lsd__hour-tip">{{ row.hourKeys.join('、') }}</div>
+                    </template>
+                    <span class="num lsd__bucket">{{ countOrDash(row.bucketCount) }}</span>
+                  </el-tooltip>
+                  <span v-else class="num">{{ countOrDash(row.bucketCount) }}</span>
                 </template>
               </el-table-column>
               <el-table-column label="是否估算" width="92" align="center">
@@ -220,6 +219,21 @@
           </template>
         </section>
 
+        <!-- 归因小时桶：默认折叠，避免占用版面 -->
+        <details
+          v-if="detail.drilldownAvailable && hourBuckets.length"
+          class="lsd__hours"
+          data-testid="live-session-hour-buckets"
+        >
+          <summary class="lsd__hours-summary">
+            归因小时桶
+            <span class="muted">共 {{ hourBuckets.length }} 个</span>
+          </summary>
+          <div class="lsd__hours-list">
+            <span v-for="hour in hourBuckets" :key="hour" class="lsd__hour">{{ hour }}</span>
+          </div>
+        </details>
+
         <section class="lsd__notes">
           <h4 class="lsd__notes-title">口径与说明</h4>
           <ul class="lsd__notes-list">
@@ -227,45 +241,46 @@
           </ul>
         </section>
 
-        <!-- 底部固定汇总：六段分开显示，不强行拼「素材合计 + 未归属 = 场次消耗」 -->
+        <!-- 底部固定汇总：按最终契约分项展示，不强行拼等式 -->
         <div class="lsd__summary" data-testid="live-session-summary">
           <div class="lsd__summary-grid">
+            <div class="lsd__summary-item" data-testid="live-session-platform-cost">
+              <span class="lsd__summary-label">平台场次消耗</span>
+              <b class="lsd__summary-value num">{{ platformCostDisplay }}</b>
+              <span class="lsd__summary-tip">{{ platformCostTip }}</span>
+              <span v-if="hourBucketSum" class="lsd__summary-warn">平台场次值缺失，用小时桶合计</span>
+            </div>
+            <div class="lsd__summary-item" data-testid="live-session-live-screen-cost">
+              <span class="lsd__summary-label">直播画面</span>
+              <b class="lsd__summary-value num">{{ liveScreenDisplay }}</b>
+              <span class="lsd__summary-tip">直播间画面小时桶</span>
+            </div>
+            <div class="lsd__summary-item" data-testid="live-session-video-cost">
+              <span class="lsd__summary-label">视频素材</span>
+              <b class="lsd__summary-value num">{{ videoMaterialDisplay }}</b>
+              <span class="lsd__summary-tip">视频素材小时桶</span>
+            </div>
+            <div class="lsd__summary-item" data-testid="live-session-ai-cost">
+              <span class="lsd__summary-label">AIGC + AI成片（差额估算）</span>
+              <b class="lsd__summary-value num">{{ aiCombinedDisplay }}</b>
+              <span class="lsd__summary-tip">当前无接口，合并展示；有接口后拆分</span>
+            </div>
             <div class="lsd__summary-item" data-testid="live-session-material-cost">
               <span class="lsd__summary-label">素材归因合计</span>
               <b class="lsd__summary-value num">{{ materialCostDisplay }}</b>
               <span class="lsd__summary-tip">整小时桶估算</span>
             </div>
-            <div class="lsd__summary-item" data-testid="live-session-core-cost">
-              <span class="lsd__summary-label">其中核心段</span>
-              <b class="lsd__summary-value num">{{ coreCostDisplay }}</b>
-              <span class="lsd__summary-tip">[开播, 下播)</span>
-            </div>
-            <div class="lsd__summary-item" data-testid="live-session-tail-cost">
-              <span class="lsd__summary-label">其中滑翔段</span>
-              <b class="lsd__summary-value num">{{ tailCostDisplay }}</b>
-              <span class="lsd__summary-tip">下播后归上一场</span>
-            </div>
-            <div class="lsd__summary-item" data-testid="live-session-platform-cost">
-              <span class="lsd__summary-label">平台场次消耗</span>
-              <b class="lsd__summary-value num">{{ platformCostDisplay }}</b>
-              <span class="lsd__summary-tip">平台口径原值</span>
-            </div>
-            <div class="lsd__summary-item" data-testid="live-session-unassigned-cost">
-              <span class="lsd__summary-label">未归属</span>
-              <b class="lsd__summary-value num">{{ unassignedDisplay }}</b>
-              <span class="lsd__summary-tip">核心窗口未归到素材</span>
-            </div>
             <div class="lsd__summary-item" data-testid="live-session-overflow-cost">
               <span class="lsd__summary-label">差额</span>
               <b class="lsd__summary-value num">{{ overflowDisplay }}</b>
               <span class="lsd__summary-tip">overflowCost</span>
+              <span v-if="overflowPositive" class="lsd__summary-warn">素材合计高于平台场次值</span>
             </div>
           </div>
           <p class="lsd__summary-desc">
             素材层最小颗粒是小时桶（平台素材报表无 5 分钟维度），归因为整小时桶估算；
-            下播后滑翔消耗已归上一场；素材合计与平台场次消耗的差额见 overflowCost。
-            素材归因合计可能高于平台场次消耗，高出的部分就是滑翔 / 跨场差，
-            不再用「素材合计 + 未归属 = 平台场次消耗」强行对齐。
+            AIGC / AI成片当前无接口，合并展示；有接口后拆分。素材合计可能高于平台场次值，
+            高出的部分记 overflowCost，不再用「素材合计 + 未归属 = 平台场次消耗」强行对齐。
           </p>
         </div>
       </template>
@@ -337,21 +352,13 @@ const attributedCost = computed(
   () => detail.value?.attributedCost ?? detail.value?.materialCostSum ?? null,
 )
 
-const attributionWindow = computed(() => detail.value?.attributionWindow || null)
-
-const END_BASIS_LABEL = {
-  next_session: '结束依据：下一场开播切割',
-  tail_cap: '结束依据：下播 + 滑翔封顶',
-  living: '结束依据：直播中，截至当前',
-}
-const MATCH_LABEL = {
-  same_aweme: '同抖音号优先',
-  same_account: '同账户',
-}
-const endBasisText = computed(
-  () => END_BASIS_LABEL[attributionWindow.value?.endBasis] || '结束依据：待确认',
+const hourBuckets = computed(() => detail.value?.hourBuckets || [])
+const hourBucketSum = computed(() => detail.value?.sessionCostSource === 'hour_bucket_sum')
+const platformCostTip = computed(() =>
+  hourBucketSum.value ? '小时桶合计' : '平台口径原值',
 )
-const matchText = computed(() => MATCH_LABEL[attributionWindow.value?.match] || '')
+const breakdown = computed(() => detail.value?.typeBreakdown || {})
+const overflowPositive = computed(() => Number(detail.value?.overflowCost || 0) > 0)
 
 const money = (value) =>
   value === null || value === undefined || value === '' ? '-' : formatMoney(value)
@@ -368,40 +375,51 @@ const signedMoney = (value) => {
   return number < 0 ? `-¥${formatMoney(Math.abs(number))}` : `¥${formatMoney(number)}`
 }
 
-// 四段汇总分开显示：不可用显示「-」，不拿 0 冒充
+// 汇总分项：不可用显示「-」，不拿 0 冒充
 const materialCostDisplay = computed(() => {
   const data = detail.value
   if (!data?.drilldownAvailable) return '-'
   return yuan(attributedCost.value)
 })
 
-const coreCostDisplay = computed(() => {
-  const data = detail.value
-  if (!data?.drilldownAvailable) return '-'
-  return yuan(data.coreAttributedCost)
-})
-
-const tailCostDisplay = computed(() => {
-  const data = detail.value
-  if (!data?.drilldownAvailable) return '-'
-  return yuan(data.tailCost)
-})
-
 const platformCostDisplay = computed(() => {
   const data = detail.value
-  if (!metricsReady.value) return '-'
+  if (!data) return '-'
   return yuan(data.sessionCost)
 })
 
-const unassignedDisplay = computed(() => {
+const liveScreenDisplay = computed(() => {
   const data = detail.value
   if (!data?.drilldownAvailable) return '-'
-  return yuan(data.unassignedCost)
+  return yuan(breakdown.value.liveScreen)
 })
+
+const videoMaterialDisplay = computed(() => {
+  const data = detail.value
+  if (!data?.drilldownAvailable) return '-'
+  return yuan(breakdown.value.videoMaterial)
+})
+
+// AIGC / AI成片当前无接口：aigc + aiVideo + residual 合并展示
+const aiCombinedDisplay = computed(() => {
+  const data = detail.value
+  if (!data?.drilldownAvailable) return '-'
+  const b = breakdown.value
+  const total = [b.aigc, b.aiVideo, b.residual].reduce((sum, value) => {
+    const number = Number(value)
+    return sum + (Number.isFinite(number) ? number : 0)
+  }, 0)
+  return `¥${formatMoney(total)}`
+})
+
+const countOrDash = (value) => {
+  const number = Number(value)
+  return Number.isFinite(number) ? formatNumber(number) : '-'
+}
 
 const overflowDisplay = computed(() => {
   const data = detail.value
-  if (!data?.drilldownAvailable || !metricsReady.value) return '-'
+  if (!data?.drilldownAvailable) return '-'
   return signedMoney(data.overflowCost)
 })
 
@@ -654,29 +672,6 @@ const load = async () => {
   color: var(--qc-ink-2);
 }
 
-.lsd__attribution {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  margin-bottom: 12px;
-  padding: 7px 12px;
-  border: 1px solid var(--qc-line);
-  border-radius: var(--qc-radius-sm);
-  background: var(--qc-inset);
-  font-size: 11.5px;
-  color: var(--qc-ink-2);
-}
-
-.lsd__attribution-title {
-  font-weight: 700;
-  color: var(--qc-ink);
-}
-
-.lsd__attribution-basis {
-  color: var(--qc-ink-3);
-}
-
 .lsd__metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -746,16 +741,66 @@ const load = async () => {
   color: var(--qc-ink);
 }
 
-.lsd__split {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  font-size: 11px;
-  line-height: 1.45;
+.lsd__type {
+  font-size: 12px;
+  color: var(--qc-ink-2);
 }
 
-.lsd__split-tail {
-  color: var(--qc-warning);
+.lsd__bucket {
+  border-bottom: 1px dashed var(--qc-ink-3);
+  cursor: help;
+}
+
+.lsd__hour-tip {
+  max-width: 360px;
+  line-height: 1.7;
+  white-space: normal;
+}
+
+.lsd__hours {
+  margin-top: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-inset);
+  font-size: 11.5px;
+}
+
+.lsd__hours-summary {
+  cursor: pointer;
+  color: var(--qc-ink-2);
+  list-style: none;
+}
+
+.lsd__hours-summary::-webkit-details-marker {
+  display: none;
+}
+
+.lsd__hours-summary::before {
+  content: '▸';
+  display: inline-block;
+  width: 14px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__hours[open] .lsd__hours-summary::before {
+  content: '▾';
+}
+
+.lsd__hours-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 8px;
+}
+
+.lsd__hour {
+  padding: 1px 6px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-card);
+  font-variant-numeric: tabular-nums;
+  color: var(--qc-ink-2);
 }
 
 .lsd__cover-fallback {
@@ -790,7 +835,7 @@ const load = async () => {
   color: var(--qc-ink-3);
 }
 
-/* 底部固定四段汇总：素材归因 / 其中滑翔 / 平台场次 / 未归属差额 */
+/* 底部固定汇总：平台 / 直播画面 / 视频素材 / AIGC+AI成片 / 素材合计 / 差额 */
 .lsd__summary {
   position: sticky;
   bottom: -20px;
@@ -837,11 +882,16 @@ const load = async () => {
 }
 
 .lsd__summary-tip {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 10.5px;
+  line-height: 1.45;
   color: var(--qc-ink-3);
+}
+
+.lsd__summary-warn {
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--qc-danger);
 }
 
 .lsd__summary-desc {
