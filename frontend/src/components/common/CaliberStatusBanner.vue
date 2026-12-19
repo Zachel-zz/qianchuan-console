@@ -156,35 +156,37 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 
-import { fetchM0BindingReport, fetchM0Status, fetchSystemContract } from '@/api/modules/ops'
+import { fetchM0Status, fetchSystemContract, fetchSystemHealth } from '@/api/modules/ops'
 import { reportDataPeriodLabel } from '@/constants/metricMeta'
 
 const status = ref(null)
 const contract = ref(null)
+const health = ref(null)
 const statusError = ref('')
 const contractError = ref('')
-// 记录状态数据来源，便于测试区分主接口 / 降级报告 / 完全失败
+const healthError = ref('')
+// readiness 只认 /m0/status；不再从 binding-report 反推
 const statusSource = ref('m0-status')
 const detailsVisible = ref(false)
 
 const load = async () => {
-  const [statusResult, contractResult] = await Promise.allSettled([
+  const [statusResult, contractResult, healthResult] = await Promise.allSettled([
     fetchM0Status(),
     fetchSystemContract(),
+    fetchSystemHealth(),
   ])
-  if (statusResult.status === 'fulfilled') {
+  if (statusResult.status === 'fulfilled' && statusResult.value?.readiness) {
     status.value = statusResult.value
+    statusSource.value = 'm0-status'
   } else {
-    // /m0/status 失败时退回同源报告，至少保留就绪度 / 绑定率 / 首要缺口；仍失败才降级
-    try {
-      const fallback = await fetchM0BindingReport()
-      status.value = { ...fallback, topGaps: (fallback.gaps || []).slice(0, 3) }
-      statusSource.value = 'binding-report-fallback'
-    } catch (error) {
-      statusSource.value = 'error'
-      statusError.value =
-        error?.response?.data?.detail || error?.message || '接口请求失败'
-    }
+    // /m0/status 失败或缺少 readiness：一律降级为「自检不可用」，不阻塞页面
+    statusSource.value = 'error'
+    statusError.value =
+      statusResult.status === 'rejected'
+        ? statusResult.reason?.response?.data?.detail ||
+          statusResult.reason?.message ||
+          '接口请求失败'
+        : '响应缺少 readiness'
   }
   if (contractResult.status === 'fulfilled') {
     const data = contractResult.value || {}
@@ -199,12 +201,22 @@ const load = async () => {
     contractError.value =
       contractResult.reason?.response?.data?.detail || contractResult.reason?.message || '自检不可用'
   }
+  if (healthResult.status === 'fulfilled' && healthResult.value?.status === 'ok') {
+    health.value = healthResult.value
+  } else {
+    healthError.value =
+      healthResult.status === 'rejected'
+        ? healthResult.reason?.response?.data?.detail ||
+          healthResult.reason?.message ||
+          '健康检查失败'
+        : '健康检查未返回 ok'
+  }
 }
 
 const readiness = computed(() => status.value?.readiness || null)
 const stateText = computed(() => {
-  if (readiness.value?.label) return readiness.value.label
-  return statusError.value ? '口径状态不可用' : '口径状态读取中'
+  if (statusError.value) return '自检不可用'
+  return readiness.value?.label || '口径状态读取中'
 })
 const tone = computed(() => {
   if (statusError.value) return 'unknown'
@@ -221,23 +233,55 @@ const readinessState = computed(() => {
   if (state === '未就绪') return 'not-ready'
   return 'loading'
 })
-const bindingState = computed(() =>
-  binding.value?.denominator ? 'available' : 'unavailable',
-)
+const healthState = computed(() => {
+  if (healthError.value) return 'error'
+  return health.value?.status === 'ok' ? 'ok' : 'loading'
+})
+const healthText = computed(() => {
+  if (healthError.value) return '健康检查不可用'
+  return health.value?.status === 'ok' ? '正常' : '检查中'
+})
 const pct = (value) => {
   const number = Number(value)
   return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : '—'
 }
+// readiness 口径：绑定率只取 readiness.bindingRate
+const bindingRate = computed(() => {
+  const value = readiness.value?.bindingRate
+  if (value === null || value === undefined) return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+})
 const binding = computed(() => status.value?.binding || null)
+const bindingAvailable = computed(() => {
+  if (bindingRate.value === null) return false
+  // 有 denominator 时以它判断是否有可校验样本，避免 0/0 被展示成 0%
+  if (binding.value && binding.value.denominator !== undefined) {
+    return binding.value.denominator > 0
+  }
+  return true
+})
+const bindingState = computed(() => (bindingAvailable.value ? 'available' : 'unavailable'))
 const bindingText = computed(() => {
-  if (!binding.value || !binding.value.denominator) return '— 不可用'
-  return `${pct(binding.value.rate)}（${binding.value.allFour}/${binding.value.denominator}）`
+  if (!bindingAvailable.value) return '— 不可用'
+  const denominator = binding.value?.denominator
+  const count = binding.value?.allFour
+  return denominator ? `${pct(bindingRate.value)}（${count}/${denominator}）` : pct(bindingRate.value)
 })
 const bindingTip = computed(() => {
-  if (!binding.value?.denominator) {
-    return readiness.value?.message || '库内没有素材级快照，无法校验四要素绑定率'
+  if (!bindingAvailable.value) {
+    return readiness.value?.message || '库内没有可校验的素材快照'
   }
-  return `同时绑定素材ID / 计划ID / 场次ID / SKU版本的比例：${binding.value.allFour}/${binding.value.denominator}`
+  const thresholds = readiness.value?.thresholds || {}
+  const tips = []
+  if (thresholds.alert !== undefined && thresholds.alert !== null) {
+    tips.push(`≥ ${pct(thresholds.alert)} 就绪`)
+  }
+  if (thresholds.stop !== undefined && thresholds.stop !== null) {
+    tips.push(`< ${pct(thresholds.stop)} 未就绪`)
+  }
+  const thresholdText = tips.length ? `；阈值：${tips.join('，')}` : ''
+  return `readiness.bindingRate=${pct(bindingRate.value)}${thresholdText}`
 })
 // C-2 未定：分区只取契约接口返回的 data_period，取不到就写未知，绝不写死
 const partitionText = computed(() =>

@@ -82,20 +82,21 @@ export const fetchAdvertiserBalances = () =>
 export const fetchPlans = (params) => request.get('/plans', { params })
 export const fetchPlanDetail = (planPk) => request.get(`/plans/${planPk}`)
 export const fetchSystemMeta = (config = {}) => request.get('/meta/system', config)
-// P1-1 接口路径只在封装处维护；后端复核后如有变更，仅改这里
-const M0_STATUS_PATH = '/m0/status'
-const M0_BINDING_REPORT_PATH = '/m0/binding-report'
-const SYSTEM_CONTRACT_PATH = '/system/contract'
+// P1-1 接口路径只在封装处维护；统一走 /api/v1，页面不出现硬编码路径
+const API_V1 = '/api/v1'
+const M0_STATUS_PATH = `${API_V1}/m0/status`
+const SYSTEM_CONTRACT_PATH = `${API_V1}/system/contract`
+const SYSTEM_HEALTH_PATH = `${API_V1}/health`
 
-// M0 口径状态：就绪度 / 四要素绑定率 / 首要缺口；看板顶部横幅只读，不阻塞页面
+// M0 口径状态：readiness{state,label,bindingRate,thresholds,message} + 绑定率/缺口明细
 export const fetchM0Status = (config = {}) =>
-  request.get(M0_STATUS_PATH, { silent: true, ...config })
-// /m0/status 在「库内无素材快照」等边界会整体失败；同源报告可继续给出就绪度与缺口
-export const fetchM0BindingReport = (config = {}) =>
-  request.get(M0_BINDING_REPORT_PATH, { silent: true, ...config })
+  request.get(M0_STATUS_PATH, { baseURL: '', silent: true, ...config })
 // 乘方报表契约自检：status(ok|error) + dataPeriod + topics；失败按「自检不可用」降级
 export const fetchSystemContract = (config = {}) =>
-  request.get(SYSTEM_CONTRACT_PATH, { silent: true, ...config })
+  request.get(SYSTEM_CONTRACT_PATH, { baseURL: '', silent: true, ...config })
+// 服务健康检查：只用于口径横幅旁的健康状态，不参与 readiness 推断
+export const fetchSystemHealth = (config = {}) =>
+  request.get(SYSTEM_HEALTH_PATH, { baseURL: '', silent: true, ...config })
 // 商品库 / 素材库：按 DateRangePicker 的 period + 自定义区间聚合
 export const fetchMaterialLibrary = (params, config = {}) =>
   request.get('/catalog-library/materials', { params, ...config })
