@@ -34,12 +34,19 @@ from sqlalchemy import and_, func, or_, select
 from app.core.clock import utcnow
 from app.core.config import settings
 from app.datasource.auth import resolve_access_token
-from app.datasource.base import SourceStatus
+from app.datasource.base import (
+    PERMISSION_DENIED_CODE,
+    SourceStatus,
+    error_code,
+    is_permission_denied,
+    permission_hint,
+)
 from app.datasource.qianchuan import QianchuanSource
 from app.db.session import run_write
 from app.models.advertising import Advertiser
 from app.models.live import LiveMaterialPoolItem
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
+from app.models.metrics import SyncRun
 from app.services import material_board_service
 
 logger = logging.getLogger(__name__)
@@ -201,7 +208,26 @@ def fetch_room_sessions(
                 LIVE_ROOM_ANALYSIS_PATH, params, token, retries=2, ttl=0
             )
             if body is None:
-                errors.append(f"场次接口失败（aweme={chunk[0]}）：{error or '未知错误'}")
+                message = error or "未知错误"
+                if is_permission_denied(message):
+                    # 用户实测：5 个账户全部返回
+                    # code=40002 advertiser does no grant you ... permission。
+                    # 这不是「今天没有场次」，必须原样保留平台原文并单独标记，
+                    # 页面提示「缺少直播场次报表权限」；B 依赖 A 的 room_id，也随之中断。
+                    logger.warning(
+                        "直播场次报表无权限 advertiser_id=%s aweme=%s：%s",
+                        advertiser_id,
+                        chunk[0],
+                        message,
+                    )
+                    return {
+                        "status": SourceStatus.PERMISSION_DENIED,
+                        "sessions": [],
+                        "errors": [message],
+                        "platformCode": error_code(message) or PERMISSION_DENIED_CODE,
+                        "platformMessage": message,
+                    }
+                errors.append(f"场次接口失败（aweme={chunk[0]}）：{message}")
                 break
             rows = _session_rows(body.get("data") or {})
             for item in rows:
@@ -212,7 +238,12 @@ def fetch_room_sessions(
             if page == ROOM_MAX_PAGES:
                 errors.append(f"场次翻页达到上限 {ROOM_MAX_PAGES} 页，结果可能不完整")
     if errors and not sessions:
-        return {"status": SourceStatus.ERROR, "sessions": [], "errors": errors}
+        return {
+            "status": SourceStatus.ERROR,
+            "sessions": [],
+            "errors": errors,
+            "platformMessage": errors[0] if errors else "",
+        }
     return {
         "status": SourceStatus.OK if sessions else SourceStatus.EMPTY,
         "sessions": sessions,
@@ -395,17 +426,23 @@ def sync_sessions(
             "created": 0,
             "updated": 0,
             "errors": ["缺少千川 access_token"],
+            "status": SourceStatus.ERROR,
         }
     start_date, end_date = _clamp_days(start_date, end_date)
     source = QianchuanSource(db, access_token=token)
     awemes = source.fetch_aweme_authorized(advertiser_id)
     if awemes.get("status") != SourceStatus.OK:
+        message = str(awemes.get("message") or "接口不可用")
+        denied = is_permission_denied(message)
         return {
             "advertiserId": advertiser_id,
             "sessions": 0,
             "created": 0,
             "updated": 0,
-            "errors": [f"授权抖音号拉取失败：{awemes.get('message') or '接口不可用'}"],
+            "errors": [f"授权抖音号拉取失败：{message}"],
+            "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
+            "platformCode": error_code(message) if denied else None,
+            "platformMessage": message if denied else "",
         }
     aweme_ids = [item["awemeId"] for item in (awemes.get("data") or {}).get("awemes") or []]
     if not aweme_ids:
@@ -415,6 +452,7 @@ def sync_sessions(
             "created": 0,
             "updated": 0,
             "errors": ["账户下无授权抖音号，无法发现直播间"],
+            "status": SourceStatus.EMPTY,
         }
 
     fetched = fetch_room_sessions(advertiser_id, aweme_ids, start_date, end_date, token)
@@ -432,6 +470,9 @@ def sync_sessions(
         "created": created,
         "updated": updated,
         "errors": list(fetched.get("errors") or []),
+        "status": fetched.get("status") or SourceStatus.EMPTY,
+        "platformCode": fetched.get("platformCode"),
+        "platformMessage": fetched.get("platformMessage") or "",
     }
 
 
@@ -475,7 +516,15 @@ def fetch_room_metrics(
     }
     body, error = material_board_service._get(ROOM_METRICS_PATH, params, token, retries=2, ttl=0)
     if body is None:
-        return {"status": SourceStatus.ERROR, "message": error or "场次指标接口失败", "rows": []}
+        message = error or "场次指标接口失败"
+        denied = is_permission_denied(message)
+        return {
+            "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
+            "message": message,
+            "rows": [],
+            "platformCode": error_code(message) if denied else None,
+            "platformMessage": message if denied else "",
+        }
     rows = _metric_rows(body.get("data") or {})
     if not rows:
         return {
@@ -561,7 +610,13 @@ def _apply_metrics(db, advertiser_id: str, updates: list[dict]) -> None:
                 row.pull_status = "ok"
                 row.pull_error = ""
             else:
-                row.pull_status = "error" if item["status"] == SourceStatus.ERROR else "empty"
+                # 40002 是「没有该接口权限」，与「当天无数据」必须区分，页面要提示申请权限
+                if item["status"] == SourceStatus.PERMISSION_DENIED:
+                    row.pull_status = "permission_denied"
+                elif item["status"] == SourceStatus.ERROR:
+                    row.pull_status = "error"
+                else:
+                    row.pull_status = "empty"
                 row.pull_error = str(item["message"] or "")[:255]
             row.metric_source = "uni_promotion_room"
             row.raw_json = item["raw_json"]
@@ -986,6 +1041,103 @@ def _metrics_payload(fact: FactLiveRoomSessionMetrics) -> dict:
     }
 
 
+def _latest_sync_runs(
+    db, advertiser_ids: list[str], start_date: date | None = None, end_date: date | None = None
+) -> dict[str, SyncRun]:
+    """每个账户最近一条直播场次同步记录（source=qianchuan / granularity=room）。"""
+    if not advertiser_ids:
+        return {}
+    query = select(SyncRun).where(
+        SyncRun.source == "qianchuan",
+        SyncRun.granularity == "room",
+        SyncRun.advertiser_id.in_(advertiser_ids),
+    )
+    if start_date is not None and end_date is not None:
+        query = query.where(SyncRun.stat_date.between(start_date, end_date))
+    latest: dict[str, SyncRun] = {}
+    for row in db.scalars(query.order_by(SyncRun.id.desc())).all():
+        if row.advertiser_id not in latest:
+            latest[row.advertiser_id] = row
+    return latest
+
+
+def session_data_status(
+    db,
+    advertiser_ids: list[str],
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> dict:
+    """场次同步数据状态：把「无权限 40002」和「今天没场次」区分开返回给前端。
+
+    用户实测 report/live_room/analysis/get 对 5 个账户全部返回
+    code=40002 advertiser does no grant you ... permission：这类结果既不是普通失败，
+    也不是空数据，必须标记 permission_denied 并提示申请权限；B 依赖 A 的 room_id，
+    同账户场次指标也随之中断。
+    """
+    latest = _latest_sync_runs(db, advertiser_ids, start_date, end_date)
+    accounts: list[dict] = []
+    statuses: list[str] = []
+    for advertiser_id in advertiser_ids:
+        run = latest.get(advertiser_id)
+        if run is None:
+            status = "unknown"
+            accounts.append(
+                {
+                    "advertiserId": advertiser_id,
+                    "status": status,
+                    "platformCode": None,
+                    "message": "尚无场次同步记录",
+                    "checkedAt": "",
+                    "rowCount": 0,
+                }
+            )
+        else:
+            status = str(run.status or "unknown")
+            message = str(run.message or "")
+            accounts.append(
+                {
+                    "advertiserId": advertiser_id,
+                    "status": status,
+                    "platformCode": error_code(message),
+                    "message": message,
+                    "checkedAt": utc_iso(run.finished_at),
+                    "rowCount": int(run.row_count or 0),
+                }
+            )
+        statuses.append(status)
+    denied = [row for row in accounts if row["status"] == SourceStatus.PERMISSION_DENIED]
+    if not accounts:
+        overall = "unknown"
+    elif len(denied) == len(accounts):
+        overall = SourceStatus.PERMISSION_DENIED
+    elif denied:
+        overall = "partial"
+    elif "error" in statuses:
+        overall = SourceStatus.ERROR
+    elif all(status == SourceStatus.OK for status in statuses):
+        overall = SourceStatus.OK
+    else:
+        overall = "unknown"
+    first_denied = denied[0] if denied else None
+    notes: list[str] = []
+    if denied:
+        notes.append(
+            "A report/live_room/analysis/get 无权限（平台 40002）：历史场次只能来自此前"
+            "成功同步的数据；今日场次改由 today_live/room/get 补充，场次指标 B 需要 A 的"
+            "room_id，同样不可用。"
+        )
+    status_payload = {
+        "status": overall,
+        "platformCode": first_denied["platformCode"] if first_denied else None,
+        "platformMessage": first_denied["message"] if first_denied else "",
+        "hint": permission_hint() if denied else "",
+        "checkedAt": accounts[0]["checkedAt"] if accounts else "",
+        "accounts": accounts,
+        "notes": notes,
+    }
+    return status_payload
+
+
 def list_sessions(
     db,
     advertiser_ids: list[str],
@@ -1051,11 +1203,14 @@ def list_sessions(
                 "windowMismatch": bool(session.window_mismatch),
             }
         )
+    data_status = session_data_status(db, advertiser_ids, start_date, end_date)
     return {
         "total": total,
         "page": page,
         "pageSize": page_size,
         "dateRange": {"startDate": start_date.isoformat(), "endDate": end_date.isoformat()},
+        "dataStatus": data_status,
+        "notes": list(data_status.get("notes") or []),
         "items": items,
     }
 
@@ -1257,6 +1412,10 @@ def session_detail(
         "durationMinutes": duration,
         "status": session.room_status,
         "statusLabel": STATUS_LABELS.get(session.room_status, session.room_status or "未知"),
+        # 场次同步数据状态：40002 无权限时前端展示「缺少直播场次报表权限」，不当空数据
+        "dataStatus": session_data_status(
+            db, [advertiser_id], session.stat_date, session.stat_date
+        ),
         "windowMismatch": bool(session.window_mismatch),
         "window": {
             "startAt": bj_text(session.room_start_at),

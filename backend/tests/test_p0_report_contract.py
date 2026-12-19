@@ -89,6 +89,13 @@ def test_all_data_get_param_dicts_declare_data_period():
             # config/get（字段声明自检）只收 advertiser_id + data_topic，没有 data_period
             if any("CONFIG_PATH" in item or "config/get" in item for item in window):
                 continue
+            # 今日直播大屏 report/today_live/room/data/get 是另一族接口：
+            # 官方参数只有 advertiser_id / room_id / data_topic，不声明 data_period
+            if any(
+                "today_live/room/data" in item or "REPORT_DATA_PATH" in item
+                for item in window
+            ):
+                continue
             checked += 1
             if not any('"data_period"' in item for item in window):
                 missing.append(f"{path.relative_to(APP_DIR)}:{index + 1}")

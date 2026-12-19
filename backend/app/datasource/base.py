@@ -11,6 +11,7 @@
 上层据此决定请求哪种粒度，不得假设所有数据源都支持小时。
 """
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import date
@@ -22,6 +23,47 @@ class SourceStatus:
     ZERO_COST = "zero_cost"
     PERMISSION_DENIED = "permission_denied"
     ERROR = "error"
+
+
+# 千川「账户没有该接口权限」的标准返回码：实测直播场次报表
+# report/live_room/analysis/get 对未授权应用返回
+# code=40002 advertiser does no grant you /report/live_room/analysis/get/ permission。
+# 这类结果不是「今天没场次」，必须单独识别成 permission_denied，页面要提示申请权限。
+PERMISSION_DENIED_CODE = 40002
+PERMISSION_DENIED_KEYWORDS = ("does no grant you", "no grant you", "permission denied")
+_CODE_PATTERN = re.compile(r"code=(-?\d+)")
+
+
+def error_code(message) -> int | None:
+    """从「code=40002 ...」这类错误文本里取出平台返回码。"""
+    match = _CODE_PATTERN.search(str(message or ""))
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
+def is_permission_denied(message) -> bool:
+    """是否为「无该接口权限」：40002 或平台英文原文 does no grant you ... permission。"""
+    text = str(message or "").strip()
+    if not text:
+        return False
+    if error_code(text) == PERMISSION_DENIED_CODE:
+        return True
+    lowered = text.lower()
+    if str(PERMISSION_DENIED_CODE) in lowered and "code=" in lowered:
+        return True
+    return any(keyword in lowered for keyword in PERMISSION_DENIED_KEYWORDS)
+
+
+def permission_hint(feature: str = "直播场次报表") -> str:
+    """前端直接展示的权限提示：明确缺哪个接口权限、去哪儿申请。"""
+    return (
+        f"缺少{feature}权限：千川返回 40002（advertiser does no grant you ... permission），"
+        "需在千川开放平台为该应用申请对应报表接口权限后重试"
+    )
 
 
 @dataclass

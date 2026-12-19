@@ -39,6 +39,7 @@ from app.services import (
     material_board_service,
     material_pool_service,
     screen_material_service,
+    today_live_service,
 )
 
 logger = logging.getLogger(__name__)
@@ -2416,7 +2417,29 @@ def _session_new_materials(
     return material_pool_service.new_materials(db, advertiser_id, window_start, status_flags)
 
 
-STATUS_START_BASES = ("status_change", "platform_modify_time", "gap_fallback_day_start")
+STATUS_START_BASES = (
+    "status_change",
+    "platform_detail",
+    "platform_modify_time",
+    "gap_fallback_day_start",
+)
+
+
+def _live_start_basis_label(live_start_basis: str, basis: str) -> str:
+    """开播时间来源标签：平台 detail 优先，其余沿用原口径名称。"""
+    if live_start_basis == "screen_confirmed":
+        return "大屏核对值"
+    if live_start_basis == "platform_detail":
+        return "平台实际开播"
+    if basis == "status_change":
+        return "状态变更为准"
+    if basis == "platform_modify_time":
+        return "观测缺口·平台时间近似"
+    if basis == "gap_fallback_day_start":
+        return "观测缺口·今日00:00兜底"
+    if basis == "estimated_hour_bucket":
+        return "小时桶推定"
+    return "未知"
 
 
 def _status_window_start(session: dict) -> datetime | None:
@@ -2524,6 +2547,7 @@ def _build_room(
     start_utc = None
     if basis in (
         "status_change",
+        "platform_detail",
         "platform_modify_time",
         "gap_fallback_day_start",
     ) and session.get("startAt"):
@@ -2757,34 +2781,23 @@ def _build_room(
         "liveStartAt": live_start_at,
         "liveStartAtBeijing": _beijing_text(live_start_at) or (start_local or None),
         "liveStartBasis": live_start_basis,
-        "liveStartBasisLabel": "大屏核对值"
-        if live_start_basis == "screen_confirmed"
-        else (
-            "状态变更为准"
-            if basis == "status_change"
-            else (
-                "观测缺口·平台时间近似"
-                if basis == "platform_modify_time"
-                else (
-                    "观测缺口·今日00:00兜底"
-                    if basis == "gap_fallback_day_start"
-                    else ("小时桶推定" if basis == "estimated_hour_bucket" else "未知")
-                )
-            )
-        ),
+        "liveStartBasisLabel": _live_start_basis_label(live_start_basis, basis),
         "liveStartIsEstimate": live_start_basis
-        not in ("status_change", "screen_confirmed", "platform_modify_time", "gap_fallback_day_start"),
+        not in ("status_change", "screen_confirmed", "platform_detail", "platform_modify_time", "gap_fallback_day_start"),
         "liveStartNote": live_start_note,
         "liveStartSource": live_start_source,
         "liveStartPrecisionSeconds": 1
-        if live_start_basis == "screen_confirmed"
-        else (
-            60
-            if basis in ("status_change", "platform_modify_time", "gap_fallback_day_start")
-            else None
-        ),
+        if live_start_basis in ("screen_confirmed", "platform_detail")
+        else (60 if basis in STATUS_START_BASES else None),
         "liveStartObservedAtBeijing": observed_beijing,
         "liveStartDeltaSeconds": delta_seconds,
+        # 平台实际开播（today_live/room/detail）与本地最后一条 DELIVERY_OK 的差，
+        # 供页面核对；没有平台场次时为 None，不伪造 0。
+        "platformDetailStartAt": session.get("platformDetailStartAt"),
+        "platformDetailRoomId": session.get("platformDetailRoomId"),
+        "platformDetailStatus": session.get("platformDetailStatus"),
+        "platformDetailDiffSeconds": session.get("platformDetailDiffSeconds"),
+        "platformDetailNote": session.get("platformDetailNote") or "",
         "liveStartCalibration": session.get("startCalibration")
         if basis == "status_change"
         else None,
@@ -2807,6 +2820,11 @@ def _build_room(
         else None,
         "sessionCost": session_cost,
         "sessionCostBasis": session_cost_basis,
+        # 本场消耗/GMV/ROI 是本地小时快照累计（估算），平台今日场次指标可用性见
+        # todayPlatformMetrics：available=false 时页面必须标注「本地小时快照估算」，
+        # 不能用 0 冒充平台值。
+        "sessionCostIsEstimate": True,
+        "todayPlatformMetrics": today_live_service.metric_status(account.advertiser_id),
         "sessionSettleAmount": session_settle,
         "sessionSettleOrderCount": session_settle_orders,
         "sessionGmv": session_gmv,

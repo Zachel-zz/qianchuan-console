@@ -5,7 +5,7 @@ ASGI 请求用最小自建 harness（环境未装 httpx，不能用 fastapi Test
 """
 import asyncio
 import json
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -23,8 +23,9 @@ from app.db.session import get_db
 from app.models.advertising import Advertiser
 from app.models.live import LiveMaterialPoolItem, LivePlanStatusEvent
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
+from app.models.metrics import SyncRun
 from app.services import live_analysis_service as svc
-from app.services import live_analysis_scheduler
+from app.services import live_analysis_scheduler, live_status_service, today_live_service
 
 BJ = timedelta(hours=8)
 
@@ -820,3 +821,262 @@ def test_api_detail_404_and_400_for_detail_key(db, api_app):
     )
     assert status == 400
     assert "startAt" in body["detail"]
+
+
+# ---------------------------------------------------------------------------
+# A 无权限 40002：permission_denied（不是普通失败、也不是空数据）
+# ---------------------------------------------------------------------------
+
+
+class _FakeAwemeSource:
+    def __init__(self, _db, access_token=""):
+        pass
+
+    def fetch_aweme_authorized(self, advertiser_id):
+        return {"status": SourceStatus.OK, "data": {"awemes": [{"awemeId": "aw-1"}]}}
+
+
+PERMISSION_MESSAGE = (
+    "code=40002 advertiser does no grant you "
+    "/open_api/v3.0/report/live_room/analysis/get/ permission"
+)
+
+
+def test_fetch_room_sessions_permission_denied(db, monkeypatch):
+    _advertiser(db, "1001", "账户一")
+    monkeypatch.setattr(svc, "QianchuanSource", _FakeAwemeSource)
+    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(
+        svc.material_board_service,
+        "_get",
+        lambda *args, **kwargs: (None, PERMISSION_MESSAGE),
+    )
+    result = svc.sync_sessions(db, "1001", date(2026, 12, 18), date(2026, 12, 18), token="t")
+    assert result["status"] == SourceStatus.PERMISSION_DENIED
+    assert result["platformCode"] == 40002
+    assert "does no grant you" in result["platformMessage"]
+    assert result["sessions"] == 0
+    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 0
+
+
+def test_list_sessions_exposes_permission_denied_status(db):
+    """列表要把 40002 明确标成 permission_denied，并给前端申请权限提示。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    db.add(
+        SyncRun(
+            source="qianchuan",
+            granularity="room",
+            stat_date=date(2026, 12, 18),
+            advertiser_id="1001",
+            status="permission_denied",
+            row_count=0,
+            message=PERMISSION_MESSAGE,
+            finished_at=datetime(2026, 12, 18, 3, 0),
+        )
+    )
+    db.commit()
+    payload = svc.list_sessions(db, ["1001"], date(2026, 12, 18), date(2026, 12, 18))
+    status = payload["dataStatus"]
+    assert status["status"] == "permission_denied"
+    assert status["platformCode"] == 40002
+    assert "缺少直播场次报表权限" in status["hint"]
+    assert "does no grant you" in status["platformMessage"]
+    assert status["accounts"][0]["advertiserId"] == "1001"
+    assert any("40002" in note for note in payload["notes"])
+
+
+def test_scheduler_records_permission_denied_run(db, monkeypatch):
+    _advertiser(db, "1001", "账户一")
+    monkeypatch.setattr(
+        live_analysis_scheduler.live_analysis_service,
+        "sync_sessions",
+        lambda *args, **kwargs: {
+            "status": SourceStatus.PERMISSION_DENIED,
+            "sessions": 0,
+            "errors": [PERMISSION_MESSAGE],
+            "platformCode": 40002,
+            "platformMessage": PERMISSION_MESSAGE,
+        },
+    )
+    result = live_analysis_scheduler._run_phase(
+        db, ["1001"], date(2026, 12, 18), date(2026, 12, 18), "sessions"
+    )
+    run = db.scalars(select(SyncRun).order_by(SyncRun.id.desc())).first()
+    assert run is not None
+    assert run.status == "permission_denied"
+    assert run.row_count == 0
+    assert "40002" in run.message
+    assert result["permissionDenied"] == 1
+
+
+# ---------------------------------------------------------------------------
+# today_live：今日 LIVING / FINISH 场次 + detail 实际开播
+# ---------------------------------------------------------------------------
+
+
+def test_today_live_sync_uses_detail_actual_start(db, monkeypatch):
+    _advertiser(db, "1001", "账户一")
+    today = today_live_service.bj_today()
+    monkeypatch.setattr(today_live_service, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(today_live_service, "QianchuanSource", _FakeAwemeSource)
+    rows = [
+        {
+            "room_id": "r-live",
+            "room_status": "LIVING",
+            "start_time": f"{today.isoformat()} 09:50:00",
+        },
+        {
+            "room_id": "r-finish",
+            "room_status": "FINISH",
+            "start_time": f"{today.isoformat()} 07:00:00",
+            "end_time": f"{today.isoformat()} 08:00:00",
+        },
+        # PREPARING 不算场次，不能落库
+        {"room_id": "r-prep", "room_status": "PREPARING", "start_time": ""},
+    ]
+    monkeypatch.setattr(
+        today_live_service,
+        "fetch_today_rooms",
+        lambda *args, **kwargs: {"status": SourceStatus.OK, "rows": rows, "errors": []},
+    )
+    detail_starts = {
+        "r-live": f"{today.isoformat()} 09:59:50",
+        "r-finish": f"{today.isoformat()} 07:00:05",
+    }
+
+    def fake_detail(_advertiser_id, room_id, _token):
+        return {
+            "status": SourceStatus.OK,
+            "data": {
+                "room_id": room_id,
+                "room_status": "LIVING" if room_id == "r-live" else "FINISH",
+                "start_time": detail_starts[room_id],
+                "end_time": "" if room_id == "r-live" else f"{today.isoformat()} 08:00:00",
+            },
+            "errors": [],
+        }
+
+    monkeypatch.setattr(today_live_service, "fetch_room_detail", fake_detail)
+
+    first = today_live_service.sync_today_sessions(db, "1001", today, token="t")
+    assert first["status"] == SourceStatus.OK
+    assert first["rooms"] == 2
+    assert first["created"] == 2
+    row = db.scalars(select(DimLiveRoomSession).where(DimLiveRoomSession.room_id == "r-live")).one()
+    # 起点取 detail 的实际开播，不是列表的直播间创建时间
+    assert row.start_basis == "platform_detail"
+    assert row.source == "today_live"
+    assert row.room_start_at == _utc(
+        datetime.strptime(detail_starts["r-live"], "%Y-%m-%d %H:%M:%S")
+    )
+    assert row.room_status == "LIVING"
+
+    second = today_live_service.sync_today_sessions(db, "1001", today, token="t")
+    assert second["created"] == 0
+    assert second["updated"] == 2
+    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 2
+
+
+def test_dingpan_prefers_platform_detail_start(db):
+    """盯盘起点优先平台 detail 实际开播，本地 DELIVERY_OK 只做兜底并保留差值。"""
+    _advertiser(db, "1001", "账户一")
+    today = today_live_service.bj_today()
+    local_start = datetime.combine(today, time(10, 0))
+    platform_start = local_start - timedelta(seconds=10)
+    db.add(
+        LivePlanStatusEvent(
+            advertiser_id="1001",
+            status="DELIVERY_OK",
+            prev_status="",
+            observed_at=_utc(local_start),
+        )
+    )
+    db.add(
+        DimLiveRoomSession(
+            advertiser_id="1001",
+            room_id="r-live",
+            room_start_at=_utc(platform_start),
+            room_status="LIVING",
+            stat_date=today,
+            source="today_live",
+            start_basis="platform_detail",
+        )
+    )
+    db.commit()
+
+    payload = live_status_service.resolve_session(db, "1001")
+    assert payload["isLive"] is True
+    assert payload["startBasis"] == "platform_detail"
+    assert payload["startAt"] == _utc(platform_start).isoformat(timespec="seconds")
+    assert payload["platformDetailStartAt"] == platform_start.strftime("%Y-%m-%d %H:%M:%S")
+    assert payload["platformDetailDiffSeconds"] == -10
+    assert payload["platformDetailLocalStartAt"] == _utc(local_start).isoformat(timespec="seconds")
+    assert "平台实际开播" in payload["note"]
+
+
+def test_dingpan_falls_back_to_status_change_without_platform_row(db):
+    _advertiser(db, "1001", "账户一")
+    today = today_live_service.bj_today()
+    local_start = datetime.combine(today, time(10, 0))
+    db.add(
+        LivePlanStatusEvent(
+            advertiser_id="1001",
+            status="DELIVERY_OK",
+            prev_status="",
+            observed_at=_utc(local_start),
+        )
+    )
+    db.commit()
+    payload = live_status_service.resolve_session(db, "1001")
+    assert payload["startBasis"] == "status_change"
+    assert payload["startAt"] == _utc(local_start).isoformat(timespec="seconds")
+    assert payload["platformDetailStartAt"] is None
+    assert payload["platformDetailDiffSeconds"] is None
+
+
+# ---------------------------------------------------------------------------
+# 今日本场消耗 / GMV / ROI：拿不到明确不可用，不写 0
+# ---------------------------------------------------------------------------
+
+
+def test_today_room_metrics_unavailable_does_not_fake_zero(db, monkeypatch):
+    monkeypatch.setattr(
+        today_live_service.material_board_service,
+        "_get",
+        lambda *args, **kwargs: (None, PERMISSION_MESSAGE),
+    )
+    payload = today_live_service.fetch_today_room_metrics("1001", "r-1", "t")
+    assert payload["available"] is False
+    assert payload["values"]["cost"] is None
+    assert payload["values"]["gmv"] is None
+    assert payload["platformCode"] == 40002
+    assert "不做 0 冒充" in payload["reason"]
+
+
+def test_today_room_metrics_reads_positive_values(db, monkeypatch):
+    def fake_get(path, params, token, retries=1, ttl=0):
+        if path == today_live_service.REPORT_CONFIG_PATH:
+            return {"code": 0, "data": {"data_topic_list": ["ROOM_FLOW_PERFORMANCE"]}}, ""
+        return {
+            "code": 0,
+            "data": {
+                "rows": [
+                    {
+                        "stat_cost": 123.45,
+                        "luban_live_pay_order_gmv": 456.7,
+                        "ad_live_prepay_and_pay_order_gmv_roi": 3.7,
+                    }
+                ]
+            },
+        }, ""
+
+    monkeypatch.setattr(today_live_service.material_board_service, "_get", fake_get)
+    payload = today_live_service.fetch_today_room_metrics("1001", "r-1", "t")
+    assert payload["available"] is True
+    assert payload["values"]["cost"] == 123.45
+    assert payload["values"]["gmv"] == 456.7
+    assert payload["values"]["roi"] == 3.7
+    # 单位官方未标注：只给原值，不做换算
+    assert payload["unit"] == "unknown"
+    assert payload["dataTopic"] == "ROOM_FLOW_PERFORMANCE"

@@ -59,6 +59,10 @@ TODAY_LIVE_LIST_PATH = "/open_api/v1.0/qianchuan/today_live/room/get/"
 TODAY_LIVE_DETAIL_PATH = "/open_api/v1.0/qianchuan/today_live/room/detail/get/"
 # 官方文档：/open_api/v1.0/qianchuan/report/live/get/（金额单位：千分之一分）
 REPORT_LIVE_PATH = "/open_api/v1.0/qianchuan/report/live/get/"
+# 今日场次数据看板：用于今日本场消耗 / GMV / ROI（data_topic 必填）
+TODAY_ROOM_CONFIG_PATH = "/open_api/v1.0/qianchuan/report/today_live/room/config/get/"
+TODAY_ROOM_DATA_PATH = "/open_api/v1.0/qianchuan/report/today_live/room/data/get/"
+TODAY_ROOM_TOPICS = ("ROOM_FLOW_PERFORMANCE", "ROOM_TRADE_PERFORMANCE")
 
 TODAY_LIVE_FIELDS = [
     "room_id",
@@ -269,6 +273,12 @@ def _print_today_live(advertiser_id: str, aweme_ids: list[str], day: date, token
                         _raw(row.get("ad_live_order_settle_roi_14d")),
                     )
                 )
+                # 平台实际返回了哪些字段：用来判断是不是字段名不对（0/缺失 ≠ 没有数据）
+                print(
+                    "    实际返回字段：{}".format(
+                        ", ".join(sorted(str(key) for key in row.keys()))
+                    )
+                )
             if meta["pages"]:
                 print("原始返回（前 2000 字符）：")
                 print(_dump(meta["pages"]))
@@ -344,6 +354,87 @@ def _print_details(advertiser_id: str, rows: list[dict], token: str) -> dict:
             "diffSeconds": diff_seconds,
         }
     return details
+
+
+def _print_today_room_report(advertiser_id: str, room_id: str, token: str) -> dict:
+    """report/today_live/room/{config,data}/get：今日本场消耗/GMV/ROI 是否可用。
+
+    只打印平台返回与候选字段，不下单位结论；全 0 / 字段缺失明确写「不可用」。
+    """
+    out = {"roomId": room_id, "available": False, "field": "", "cost": "", "message": ""}
+    print(f"\n--- report/today_live/room/config/get  room_id={room_id} ---")
+    config_body, config_error = material_board_service._get(
+        TODAY_ROOM_CONFIG_PATH,
+        {"advertiser_id": advertiser_id, "room_id": room_id},
+        token,
+        retries=1,
+        ttl=0,
+    )
+    if config_body is None:
+        print(f"调用失败：{config_error or '未知错误'}")
+        out["message"] = config_error or ""
+    else:
+        print(f"code={config_body.get('code')} message={config_body.get('message')}")
+        print("原始返回（前 2000 字符）：")
+        print(_dump(config_body))
+    topics = list(TODAY_ROOM_TOPICS)
+    config_data = (config_body or {}).get("data") or {}
+    if isinstance(config_data, dict):
+        value = config_data.get("data_topic_list") or config_data.get("data_topics")
+        if isinstance(value, list) and value:
+            topics = [str(item) for item in value if item][:3]
+    for topic in topics:
+        params = {
+            "advertiser_id": advertiser_id,
+            "room_id": room_id,
+            "data_topic": topic,
+        }
+        print(f"\n--- report/today_live/room/data/get  data_topic={topic} ---")
+        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(
+            TODAY_ROOM_DATA_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            print(f"调用失败：{error or '未知错误'}")
+            out["message"] = error or out["message"]
+            continue
+        print(f"code={body.get('code')} message={body.get('message')}")
+        data = body.get("data") or {}
+        if not isinstance(data, dict):
+            data = {}
+        rows = data.get("rows") or data.get("list")
+        if not isinstance(rows, list):
+            rows = [data] if data else []
+        print(f"返回行数={len(rows)}")
+        for row in rows[:3]:
+            if not isinstance(row, dict):
+                continue
+            print(
+                "  stat_cost={} | stat_cost_for_roi2={} | luban_live_pay_order_gmv={} "
+                "| ad_live_prepay_and_pay_order_gmv_roi={}".format(
+                    _cost_candidates(row.get("stat_cost")),
+                    _cost_candidates(row.get("stat_cost_for_roi2")),
+                    _raw(row.get("luban_live_pay_order_gmv")),
+                    _raw(row.get("ad_live_prepay_and_pay_order_gmv_roi")),
+                )
+            )
+            print("  实际返回字段：{}".format(", ".join(sorted(str(key) for key in row.keys()))))
+            if not out["available"]:
+                for field in ("stat_cost", "stat_cost_for_roi2"):
+                    value = _num(row.get(field))
+                    if value is not None and value > 0:
+                        out.update({"available": True, "field": field, "cost": value})
+                        break
+        print("原始返回（前 2000 字符）：")
+        print(_dump(body))
+    print(
+        "\n今日场次指标结论：{}".format(
+            f"可用（字段 {out['field']}，原值 {out['cost']}，单位官方未标注）"
+            if out["available"]
+            else "不可用 / 全 0 —— 页面只能用本地小时快照估算并标注，不能用 0 冒充"
+        )
+    )
+    return out
 
 
 def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> dict:
@@ -543,6 +634,9 @@ def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> di
         "platformStart": "",
         "localStart": "",
         "diffMinutes": None,
+        "todayMetricAvailable": False,
+        "todayMetricCost": "",
+        "todayMetricField": "",
     }
     print(f"\n==================== 账户 {advertiser_id} {name} ====================")
     if not token:
@@ -612,6 +706,11 @@ def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> di
         room_id = str(target_row.get("room_id") or "")
         detail = details.get(room_id) or {}
         result["platformStart"] = detail.get("start") or str(target_row.get("start_time") or "")
+        # 今日本场消耗/GMV/ROI：report/today_live/room/{config,data}/get 是否可用
+        room_report = _print_today_room_report(advertiser_id, room_id, token)
+        result["todayMetricAvailable"] = bool(room_report["available"])
+        result["todayMetricCost"] = room_report["cost"]
+        result["todayMetricField"] = room_report["field"]
 
     # 8) 本地口径对比
     _print_local(db, advertiser_id, day, result)
@@ -666,13 +765,14 @@ def _print_summary(results: list[dict]) -> None:
     print("\n==================== 汇总 ====================")
     header = (
         f"{'账户':<20} {'LIVING':>6} {'DELIVERY_OK':>11} {'stat_cost':>9} "
-        f"{'原值':>14} {'÷100000':>12} {'平台实际开播':<20} {'本地估算开播':<20} {'差值分钟':>8}"
+        f"{'原值':>14} {'÷100000':>12} {'平台实际开播':<20} {'本地估算开播':<20} "
+        f"{'差值分钟':>8} {'今日指标':>8}"
     )
     print(header)
     print("-" * len(header))
     for item in results:
         print(
-            "{:<20} {:>6} {:>11} {:>9} {:>14} {:>12} {:<20} {:<20} {:>8}".format(
+            "{:<20} {:>6} {:>11} {:>9} {:>14} {:>12} {:<20} {:<20} {:>8} {:>8}".format(
                 item["advertiserId"],
                 item["livingCount"],
                 item["deliveryOkCount"],
@@ -682,6 +782,7 @@ def _print_summary(results: list[dict]) -> None:
                 item["platformStart"] or "-",
                 item["localStart"] or "-",
                 "-" if item["diffMinutes"] is None else item["diffMinutes"],
+                "可用" if item.get("todayMetricAvailable") else "不可用",
             )
         )
     print(

@@ -316,6 +316,90 @@ def _calibration(event: LivePlanStatusEvent, prev: LivePlanStatusEvent | None) -
     }
 
 
+def _last_delivery_ok_event(db, advertiser_id: str) -> LivePlanStatusEvent | None:
+    """最近一条「非基线 DELIVERY_OK」观测：本地兜底开播时间。"""
+    return db.scalars(
+        select(LivePlanStatusEvent)
+        .where(
+            LivePlanStatusEvent.advertiser_id == advertiser_id,
+            LivePlanStatusEvent.status == LIVE_STATUS,
+            LivePlanStatusEvent.is_baseline.is_(False),
+        )
+        .order_by(LivePlanStatusEvent.observed_at.desc(), LivePlanStatusEvent.id.desc())
+    ).first()
+
+
+def _apply_platform_detail(db, advertiser_id: str, payload: dict) -> dict:
+    """今日在播场次：起点优先取 today_live/room/detail 的平台实际开播时间。
+
+    用户实测：detail 的 start_time 与本地最后一条 DELIVERY_OK 相差 0.1~0.2 分钟。
+    因此只要今日平台场次是 LIVING，就把 startAt 换成平台实际开播（startBasis=
+    platform_detail，精确到秒），本地观测值保留在 sessionStartOriginalAt /
+    platformDetailDiffSeconds 里；没有平台场次时完全保持原来的状态事件口径。
+    """
+    from app.services import today_live_service
+
+    payload.update(
+        {
+            "platformDetailStartAt": None,
+            "platformDetailRoomId": "",
+            "platformDetailStatus": "",
+            "platformDetailDiffSeconds": None,
+            "platformDetailLocalStartAt": None,
+            "platformDetailNote": "",
+        }
+    )
+    row = today_live_service.platform_session_row(db, advertiser_id)
+    if row is None:
+        return payload
+    start_local = row.room_start_at + timedelta(hours=8)
+    start_text = start_local.strftime("%Y-%m-%d %H:%M:%S")
+    payload["platformDetailStartAt"] = start_text
+    payload["platformDetailRoomId"] = row.room_id
+    payload["platformDetailStatus"] = row.room_status
+    local_event = _last_delivery_ok_event(db, advertiser_id)
+    diff_seconds = None
+    if local_event is not None:
+        diff_seconds = int((row.room_start_at - local_event.observed_at).total_seconds())
+    payload["platformDetailDiffSeconds"] = diff_seconds
+    if not (payload.get("isLive") and row.room_status == "LIVING"):
+        payload["platformDetailNote"] = "今日场次非在播状态，本场起点仍按状态事件口径"
+        return payload
+
+    original_start = payload.get("startAt")
+    day_start = beijing_day_start_utc()
+    cross_day = bool(row.room_start_at < day_start)
+    payload["startAt"] = row.room_start_at.isoformat(timespec="seconds")
+    payload["startBasis"] = "platform_detail"
+    # 平台实际开播就是展示用的真实开播时间；本地观测值单独保留，便于核对差值
+    payload["sessionStartOriginalAt"] = payload["startAt"]
+    payload["platformDetailLocalStartAt"] = original_start
+    payload["sessionWindowStartAt"] = payload["startAt"]
+    payload["crossDay"] = cross_day
+    payload["liveDurationSeconds"] = max(
+        int((utcnow() - row.room_start_at).total_seconds()), 0
+    )
+    payload["startPrecisionSeconds"] = 1
+    payload["startPrecisionNote"] = "平台 today_live/room/detail 返回的实际开播时间，精确到秒"
+    payload["platformStartAt"] = start_text
+    payload["note"] = (
+        "本场起点取今日直播场次接口（today_live/room/detail）的平台实际开播时间；"
+        "本地 DELIVERY_OK 状态观测仅作兜底"
+        + (f"（与平台相差 {diff_seconds} 秒）" if diff_seconds is not None else "")
+    )
+    if diff_seconds is not None:
+        logger.info(
+            "直播盯盘本场起点改用平台实际开播 advertiser_id=%s room_id=%s 平台=%s "
+            "本地最后一条 DELIVERY_OK=%s 差=%s 秒",
+            advertiser_id,
+            row.room_id,
+            start_text,
+            (local_event.observed_at + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S"),
+            diff_seconds,
+        )
+    return payload
+
+
 def resolve_session(db, advertiser_id: str) -> dict:
     """本场起止：最近一次转入 DELIVERY_OK → 之后首次转出。
 
@@ -358,10 +442,14 @@ def resolve_session(db, advertiser_id: str) -> dict:
         "note": "",
     }
     if not events:
-        return {
-            **base,
-            "note": "尚无状态变更记录（服务刚上线只写了基线），本场起止需回落到小时桶推定",
-        }
+        return _apply_platform_detail(
+            db,
+            advertiser_id,
+            {
+                **base,
+                "note": "尚无状态变更记录（服务刚上线只写了基线），本场起止需回落到小时桶推定",
+            },
+        )
 
     day_start_utc = beijing_day_start_utc()
     start_index = -1
@@ -378,38 +466,50 @@ def resolve_session(db, advertiser_id: str) -> dict:
             # 没有开播观测，但账户正在投放：优先用平台 modify_time，否则今日 00:00 兜底
             platform_text, platform_utc = _platform_modify_utc(db, advertiser_id)
             if platform_utc is not None and platform_utc >= day_start_utc:
-                return {
+                return _apply_platform_detail(
+                    db,
+                    advertiser_id,
+                    {
+                        **base,
+                        "startAt": platform_utc.isoformat(timespec="seconds"),
+                        "startBasis": "platform_modify_time",
+                        "platformStartAt": platform_text,
+                        "gapDetected": True,
+                        "isLive": True,
+                        "liveDurationSeconds": max(
+                            int((utcnow() - platform_utc).total_seconds()), 0
+                        ),
+                        "note": (
+                            "状态历史里没有开播观测，改用平台计划最后修改时间近似开播时刻"
+                        ),
+                    },
+                )
+            return _apply_platform_detail(
+                db,
+                advertiser_id,
+                {
                     **base,
-                    "startAt": platform_utc.isoformat(timespec="seconds"),
-                    "startBasis": "platform_modify_time",
-                    "platformStartAt": platform_text,
+                    "startAt": day_start_utc.isoformat(timespec="seconds"),
+                    "startBasis": "gap_fallback_day_start",
                     "gapDetected": True,
                     "isLive": True,
                     "liveDurationSeconds": max(
-                        int((utcnow() - platform_utc).total_seconds()), 0
+                        int((utcnow() - day_start_utc).total_seconds()), 0
                     ),
-                    "note": (
-                        "状态历史里没有开播观测，改用平台计划最后修改时间近似开播时刻"
-                    ),
-                }
-            return {
+                    "note": "状态历史里没有开播观测，且平台时间不可用，本场按今日 00:00 兜底",
+                },
+            )
+        return _apply_platform_detail(
+            db,
+            advertiser_id,
+            {
                 **base,
-                "startAt": day_start_utc.isoformat(timespec="seconds"),
-                "startBasis": "gap_fallback_day_start",
-                "gapDetected": True,
-                "isLive": True,
-                "liveDurationSeconds": max(
-                    int((utcnow() - day_start_utc).total_seconds()), 0
+                "note": (
+                    "状态历史里没有「非投放态 → 投放中」的变更（当前可能一直在播，"
+                    "或服务是在开播后才上线），本场起止需回落到小时桶推定"
                 ),
-                "note": "状态历史里没有开播观测，且平台时间不可用，本场按今日 00:00 兜底",
-            }
-        return {
-            **base,
-            "note": (
-                "状态历史里没有「非投放态 → 投放中」的变更（当前可能一直在播，"
-                "或服务是在开播后才上线），本场起止需回落到小时桶推定"
-            ),
-        }
+            },
+        )
 
     start_event = events[start_index]
     end_event = None
@@ -528,7 +628,7 @@ def resolve_session(db, advertiser_id: str) -> dict:
                 ),
             }
         )
-    return result
+    return _apply_platform_detail(db, advertiser_id, result)
 
 
 __all__ = [

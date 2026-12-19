@@ -26,6 +26,7 @@ from app.services import (
     live_scheduler,
     live_snapshot_service,
     live_status_service,
+    today_live_service,
 )
 
 router = APIRouter(tags=["dashboard"])
@@ -232,6 +233,9 @@ def get_live_session(
         ),
         "planModifyTime": account.delivery_modify_time if account else "",
         "probeIntervalSeconds": live_status_service.STATUS_PROBE_INTERVAL_SECONDS,
+        # 今日本场消耗/GMV/ROI：平台 today_live 报表拿不到时 available=false，
+        # 页面按本地小时快照估算并标注，不用 0 冒充
+        "todayPlatformMetrics": today_live_service.metric_status(str(advertiser_id)),
     }
 
 

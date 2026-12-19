@@ -7,8 +7,11 @@
 - 首次启动（场次表为空）回补最近 30 天，回补区间含今天。
 
 今天的数据口径：用户已确认千川后台今天有数据，因此同步不按「T+1 只拉昨天」处理。
-云端没有真实 token，今天 A/B 的实际返回未实测：若 A 今日返回 0 场，只降级记
-warning（今日场次暂不可发现），等下一轮或平台补数，不当作失败。
+A（report/live_room/analysis/get）实测对未授权应用返回 40002 无权限，此时今日场次
+改由 today_live/room/get（LIVING + FINISH）补充，并用 detail 的实际开播时间落库；
+SyncRun 状态记为 permission_denied，既不当普通失败也不当空数据。
+今日场次消耗/GMV/ROI 的 report/today_live 接口只做尝试读取，字段缺失或全 0 时明确不可用
+（写入进程内缓存，不写 0、不落金额事实表），页面按本地小时快照估算并标注。
 
 失败隔离：逐账户串行，单账户异常只记录原因并继续下一个账户；每条失败都写
 sync_runs（source=qianchuan，granularity=room），供页面/运维查。
@@ -25,11 +28,12 @@ from sqlalchemy import func, select
 from app.core.clock import utcnow
 from app.datasource import limiter
 from app.datasource.auth import resolve_access_token
+from app.datasource.base import SourceStatus
 from app.db.session import SessionLocal
 from app.models.advertising import Advertiser
 from app.models.live_analysis import DimLiveRoomSession
 from app.models.metrics import SyncRun
-from app.services import live_analysis_service
+from app.services import live_analysis_service, today_live_service
 
 logger = logging.getLogger(__name__)
 
@@ -86,39 +90,69 @@ def _record_run(db, advertiser_id: str, stat_date: date, status: str, rows: int,
 
 
 def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, phase: str) -> dict:
-    """逐账户执行一个阶段；单账户失败不影响其它账户。"""
-    result = {"phase": phase, "accounts": 0, "ok": 0, "errors": []}
+    """逐账户执行一个阶段；单账户失败不影响其它账户。
+
+    「今天」是明确要求覆盖的范围：回补、每日 00:30/00:40、30 分钟刷新都包含今天。
+    A（report/live_room/analysis/get）无权限时今日场次改由 today_live/room/get 补充，
+    并把 SyncRun 状态记成 permission_denied（不是 error、也不是空数据）。
+    """
+    result = {"phase": phase, "accounts": 0, "ok": 0, "errors": [], "permissionDenied": 0}
     token = resolve_access_token(db)
+    today = live_analysis_service.bj_now().date()
     for advertiser_id in advertiser_ids:
         result["accounts"] += 1
         try:
-            if phase == "sessions":
-                payload = live_analysis_service.sync_sessions(
+            sessions = None
+            if phase in ("sessions", "today"):
+                sessions = live_analysis_service.sync_sessions(
                     db, advertiser_id, start_date, end_date, token=token
                 )
+            today_sessions = None
+            if phase in ("sessions", "today") and end_date >= today:
+                # 今天有数据（用户已确认）：today_live 取 LIVING + FINISH，detail 给实际开播
+                today_sessions = today_live_service.sync_today_sessions(
+                    db, advertiser_id, end_date, token=token
+                )
+            if phase == "sessions":
+                payload = dict(sessions or {})
+                payload["sessions"] = int((sessions or {}).get("sessions") or 0) + int(
+                    (today_sessions or {}).get("rooms") or 0
+                )
+                payload["todaySessions"] = int((today_sessions or {}).get("rooms") or 0)
+                if today_sessions:
+                    payload["errors"] = list(payload.get("errors") or []) + list(
+                        today_sessions.get("errors") or []
+                    )
                 rows = int(payload.get("sessions") or 0)
             elif phase == "metrics":
                 payload = live_analysis_service.sync_metrics(
                     db, advertiser_id, start_date, end_date, token=token
                 )
                 rows = int(payload.get("ok") or 0)
-            elif phase == "today":  # 今日：场次发现 + 今日已结束/在播场次都刷 B 指标
-                sessions = live_analysis_service.sync_sessions(
+            else:  # today：A + today_live 场次，再刷今日已结束/在播场次的 B 指标
+                metrics = live_analysis_service.sync_metrics(
                     db, advertiser_id, start_date, end_date, token=token
                 )
-                payload = live_analysis_service.sync_metrics(
-                    db, advertiser_id, start_date, end_date, token=token
-                )
-                payload["errors"] = list(sessions.get("errors") or []) + list(
-                    payload.get("errors") or []
-                )
-                payload["sessions"] = sessions.get("sessions") or 0
-                rows = int(payload.get("ok") or 0)
-                if not payload["sessions"]:
-                    # A 今日返回空：降级为「今日场次暂不可发现」，只记日志不报错
+                payload = {
+                    "status": (sessions or {}).get("status") or "",
+                    "platformCode": (sessions or {}).get("platformCode"),
+                    "platformMessage": (sessions or {}).get("platformMessage") or "",
+                    "sessions": (sessions or {}).get("sessions") or 0,
+                    "todaySessions": (today_sessions or {}).get("rooms") or 0,
+                    "errors": list((sessions or {}).get("errors") or [])
+                    + list((today_sessions or {}).get("errors") or [])
+                    + list(metrics.get("errors") or []),
+                }
+                rows = int(metrics.get("ok") or 0)
+                if today_sessions is not None:
+                    # 今日指标：字段缺失或全 0 时明确不可用，不写 0（页面用本地小时快照估算）
+                    today_live_service.sync_today_metrics(
+                        db, advertiser_id, end_date, token=token
+                    )
+                if not payload["sessions"] and not payload["todaySessions"]:
                     logger.warning(
-                        "直播分析 A 今日返回 0 场（advertiser_id=%s range=%s~%s）："
-                        "今日场次发现降级，等待下一轮或平台补数",
+                        "直播分析今日未发现场次（advertiser_id=%s range=%s~%s）："
+                        "A 与 today_live 都为空/无权限，今日场次发现降级",
                         advertiser_id,
                         start_date,
                         end_date,
@@ -128,7 +162,17 @@ def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, 
             payload = {"errors": [f"同步异常：{exc}"]}
             rows = 0
         errors = list(payload.get("errors") or [])
-        if errors:
+        if payload.get("status") == SourceStatus.PERMISSION_DENIED:
+            result["permissionDenied"] += 1
+            message = str(payload.get("platformMessage") or "；".join(errors))
+            if payload.get("todaySessions"):
+                message = (
+                    f"{message}；今日场次已由 today_live/room/get 补充 "
+                    f"{payload['todaySessions']} 场"
+                )
+            result["errors"].append(f"{advertiser_id}: {message}")
+            _record_run(db, advertiser_id, end_date, SourceStatus.PERMISSION_DENIED, rows, message)
+        elif errors:
             result["errors"].extend(f"{advertiser_id}: {item}" for item in errors)
             _record_run(db, advertiser_id, end_date, "error", rows, "；".join(errors))
         else:

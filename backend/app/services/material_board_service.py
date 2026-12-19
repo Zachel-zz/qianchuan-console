@@ -1308,9 +1308,11 @@ def get_material_rank(
     precision = None
     cross_day = bool(status_session.get("crossDay")) if period == "session" else False
     gap_detected = bool(status_session.get("gapDetected"))
-    # 观测缺口时起点可能来自平台 modify_time 或今日 00:00 兜底，同样按真实起点聚合
+    # 观测缺口时起点可能来自平台 modify_time 或今日 00:00 兜底，同样按真实起点聚合；
+    # platform_detail 是 today_live/room/detail 的平台实际开播，优先级高于本地观测。
     if period == "session" and status_session["startBasis"] in (
         "status_change",
+        "platform_detail",
         "platform_modify_time",
         "gap_fallback_day_start",
     ) and status_session["startAt"]:
@@ -1361,6 +1363,11 @@ def get_material_rank(
         session_note = (
             f"近三天口径：{period_start:%Y-%m-%d} 00:00 → {period_end:%Y-%m-%d} 00:00"
             "（不含当天，按自然日整段累计）。"
+        )
+    elif basis == "platform_detail":
+        session_note = (
+            "本场起点取今日直播场次接口（today_live/room/detail）的平台实际开播时间，"
+            "精确到秒；本地 DELIVERY_OK 状态观测仅作兜底。"
         )
     elif basis == "platform_modify_time":
         session_note = (
