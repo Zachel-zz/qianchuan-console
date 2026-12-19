@@ -58,14 +58,6 @@ def is_permission_denied(message) -> bool:
     return any(keyword in lowered for keyword in PERMISSION_DENIED_KEYWORDS)
 
 
-def permission_hint(feature: str = "直播场次报表") -> str:
-    """前端直接展示的权限提示：明确缺哪个接口权限、去哪儿申请。"""
-    return (
-        f"缺少{feature}权限：千川返回 40002（advertiser does no grant you ... permission），"
-        "需在千川开放平台为该应用申请对应报表接口权限后重试"
-    )
-
-
 @dataclass
 class MetricRow:
     dimension_type: str  # account | plan | creative

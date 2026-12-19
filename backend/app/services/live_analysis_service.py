@@ -1,21 +1,18 @@
 """直播分析：场次同步（A 发现 + B 指标）与查询（场次列表 / 场次下钻）。
 
-口径与依据（官方文档，2026-12 核对，云端无真实 token 未实测返回）：
-- A：GET /open_api/v3.0/report/live_room/analysis/get/
-  · 天级查询（start_time/end_time 必须从 00:00 起），最大跨度 62 天；
-  · 官方标注指标 T+1 产出，但用户已确认千川后台今天也有数据：同步不按「只拉昨天」
-    处理，今天已结束与在播场次都会取（今天实际返回未实测，A 今日为空时降级记日志）；
-  · filtering 必填：aweme_ids ≤10（该抖音号下全量直播间）或 room_ids ≤100；
-  · 返回 room_id / room_create_time / room_finish_time / room_status / room_title /
-    room_cover，指标在 fields 对象里；std_ad_cost_amount_td 文档描述只有「消耗」，
-    没有任何单位说明 → 本模块按「单位未知」落 ad_cost_raw + ad_cost_unit=unknown，不猜。
-  · 文档另注明：返回数据含该抖音号下「所有账户」，因此 A 的消耗不能当本账户场次消耗。
-- B：GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/
-  · room_id 必填，180 天内；dimension 不传返回区间汇总；
-  · 文档明确「dimension 为空时 stat_datetime 返回 room_id」，所以不能用它推日期，
-    场次日期一律取 A 的 room_create_time（推断，无接口字段支撑的部分见 note）；
-  · stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 单位元，
-    total_prepay_and_pay_order_roi2 是整体支付 ROI，净成交/退款用 *_roi2_1h 系列字段。
+【已停用】A：GET /open_api/v3.0/report/live_room/analysis/get/
+官方核实（2026-12）：该接口属巨量引擎（labels/7），权限点「数据报表-电商直播数据」、
+接入能力「巨量PC」；本应用是千川应用，千川权限点表无此项，40002 是跨平台权限，
+不是路径/版本/账户问题。所以调度与探针都不再调用 A，场次发现统一走
+today_live/room/get（见 today_live_service）。下方 A 相关代码只保留给历史数据核对，
+新链路不得再调用。
+
+- 场次指标 B：GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/
+  · room_id 来自 today_live/room/get，start_time=开播时间、end_time=now（在播）；
+  · metrics 取 stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 /
+    total_prepay_and_pay_order_roi2，单位元；
+  · 今日与昨日都跑，返回非 0 才作为本场消耗/GMV/ROI（不再用 today_live.stat_cost，
+    那是标准推广口径，全域账户可能为 0）。
 - 素材下钻：素材主题只有 range_stat_time_hour + material_id，没有 room 维度。
   归场规则（用户最终口径）：归因小时桶 = 开播所在小时 → 下播所在小时（闭区间）逐个整点桶
   整桶求和，跨零点把次日 0 点桶算进来；不做分钟比例拆分、不做下一场切割、不做 15 分钟封顶。
@@ -39,7 +36,6 @@ from app.datasource.base import (
     SourceStatus,
     error_code,
     is_permission_denied,
-    permission_hint,
 )
 from app.datasource.qianchuan import QianchuanSource
 from app.db.session import run_write
@@ -670,12 +666,15 @@ def sync_metrics(
     updates: list[dict] = []
     errors: list[str] = []
     ok = 0
+    nonzero_cost = 0
     for row in rooms:
         start_local, end_local = _metric_window(row)
         payload = fetch_room_metrics(advertiser_id, row.room_id, start_local, end_local, token)
         if payload["status"] == SourceStatus.OK:
             values = _fact_values(payload)
             ok += 1
+            if (values.get("cost") or 0) > 0:
+                nonzero_cost += 1
             raw = json.dumps(
                 {"rows": payload["rows"], "requestWindow": [f"{start_local}", f"{end_local}"]},
                 ensure_ascii=False,
@@ -708,6 +707,8 @@ def sync_metrics(
         "advertiserId": advertiser_id,
         "rooms": len(rooms),
         "ok": ok,
+        # 本场消耗是否真的返回非 0：全域账户若 B 也全 0，需要在日志/报告里明确，不能当有数据
+        "nonzeroCost": nonzero_cost,
         "errors": errors,
     }
 
@@ -1061,81 +1062,83 @@ def _latest_sync_runs(
     return latest
 
 
+SWITCH_HINT = (
+    "当前应用为千川应用，v3 report/live_room/analysis/get 属巨量引擎接口"
+    "（权限点「数据报表-电商直播数据」、接入能力「巨量PC」），千川权限点表无此项，已停用。"
+    "场次发现已切换 today_live/room/get；历史场次仅保留本地已观测记录（本地观测，无法回补）。"
+)
+
+
 def session_data_status(
     db,
     advertiser_ids: list[str],
     start_date: date | None = None,
     end_date: date | None = None,
 ) -> dict:
-    """场次同步数据状态：把「无权限 40002」和「今天没场次」区分开返回给前端。
+    """场次数据状态：已切 today_live，不再把 v3 的 40002 当红色错误展示。
 
-    用户实测 report/live_room/analysis/get 对 5 个账户全部返回
-    code=40002 advertiser does no grant you ... permission：这类结果既不是普通失败，
-    也不是空数据，必须标记 permission_denied 并提示申请权限；B 依赖 A 的 room_id，
-    同账户场次指标也随之中断。
+    官方核实 v3 report/live_room/analysis/get 属巨量引擎接口，千川应用没有该权限点，
+    因此历史记录里的 permission_denied 统一映射为 local_only（本地观测，无法回补），
+    前端用 hint 展示「已切换 today_live」即可，不显示 40002 红字。
     """
     latest = _latest_sync_runs(db, advertiser_ids, start_date, end_date)
     accounts: list[dict] = []
     statuses: list[str] = []
+    local_only = False
     for advertiser_id in advertiser_ids:
         run = latest.get(advertiser_id)
         if run is None:
             status = "unknown"
-            accounts.append(
-                {
-                    "advertiserId": advertiser_id,
-                    "status": status,
-                    "platformCode": None,
-                    "message": "尚无场次同步记录",
-                    "checkedAt": "",
-                    "rowCount": 0,
-                }
-            )
+            message = "尚无场次同步记录"
+            checked_at = ""
+            rows = 0
         else:
-            status = str(run.status or "unknown")
-            message = str(run.message or "")
-            accounts.append(
-                {
-                    "advertiserId": advertiser_id,
-                    "status": status,
-                    "platformCode": error_code(message),
-                    "message": message,
-                    "checkedAt": utc_iso(run.finished_at),
-                    "rowCount": int(run.row_count or 0),
-                }
-            )
+            raw_status = str(run.status or "unknown")
+            # 历史 permission_denied 是 v3 跨平台权限，已停用：映射成本地观测，不再报红
+            if raw_status == SourceStatus.PERMISSION_DENIED:
+                status = "local_only"
+                message = "v3 直播场次接口已停用，历史场次仅保留本地观测记录"
+            else:
+                status = raw_status
+                message = str(run.message or "")
+            checked_at = utc_iso(run.finished_at)
+            rows = int(run.row_count or 0)
+        if status == "local_only":
+            local_only = True
+        accounts.append(
+            {
+                "advertiserId": advertiser_id,
+                "status": status,
+                "message": message,
+                "checkedAt": checked_at,
+                "rowCount": rows,
+            }
+        )
         statuses.append(status)
-    denied = [row for row in accounts if row["status"] == SourceStatus.PERMISSION_DENIED]
     if not accounts:
         overall = "unknown"
-    elif len(denied) == len(accounts):
-        overall = SourceStatus.PERMISSION_DENIED
-    elif denied:
-        overall = "partial"
-    elif "error" in statuses:
-        overall = SourceStatus.ERROR
     elif all(status == SourceStatus.OK for status in statuses):
         overall = SourceStatus.OK
+    elif "error" in statuses:
+        overall = SourceStatus.ERROR
+    elif all(status in ("local_only", SourceStatus.EMPTY) for status in statuses):
+        overall = "local_only"
+    elif local_only:
+        overall = "partial"
     else:
         overall = "unknown"
-    first_denied = denied[0] if denied else None
     notes: list[str] = []
-    if denied:
-        notes.append(
-            "A report/live_room/analysis/get 无权限（平台 40002）：历史场次只能来自此前"
-            "成功同步的数据；今日场次改由 today_live/room/get 补充，场次指标 B 需要 A 的"
-            "room_id，同样不可用。"
-        )
-    status_payload = {
+    if local_only:
+        notes.append(SWITCH_HINT)
+    return {
         "status": overall,
-        "platformCode": first_denied["platformCode"] if first_denied else None,
-        "platformMessage": first_denied["message"] if first_denied else "",
-        "hint": permission_hint() if denied else "",
+        # 场次发现来源：today_live 已接管；local_only 时历史只能看本地
+        "discovery": "local_only" if local_only else "today_live",
+        "hint": SWITCH_HINT if local_only else "",
         "checkedAt": accounts[0]["checkedAt"] if accounts else "",
         "accounts": accounts,
         "notes": notes,
     }
-    return status_payload
 
 
 def list_sessions(

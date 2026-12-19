@@ -340,14 +340,22 @@ def test_sync_failure_is_isolated_per_account(db, monkeypatch):
     _advertiser(db, "1001", "账户一")
     _advertiser(db, "1002", "账户二")
 
-    def fake_sessions(_db, advertiser_id, start_date, end_date, *, token=""):
+    def fake_today(_db, advertiser_id, day=None, *, token=""):
         if advertiser_id == "1001":
             raise RuntimeError("模拟平台超时")
-        return {"advertiserId": advertiser_id, "sessions": 0, "errors": []}
+        return {"advertiserId": advertiser_id, "rooms": 0, "errors": []}
 
-    monkeypatch.setattr(live_analysis_scheduler.live_analysis_service, "sync_sessions", fake_sessions)
+    monkeypatch.setattr(
+        live_analysis_scheduler.today_live_service, "sync_today_sessions", fake_today
+    )
+    monkeypatch.setattr(
+        live_analysis_scheduler.today_live_service,
+        "sync_history_sessions",
+        lambda *args, **kwargs: {"rooms": 0, "errors": [], "status": "empty"},
+    )
+    today = today_live_service.bj_today()
     result = live_analysis_scheduler._run_phase(
-        db, ["1001", "1002"], date(2026, 12, 18), date(2026, 12, 18), "sessions"
+        db, ["1001", "1002"], today - timedelta(days=1), today, "sessions"
     )
     assert result["accounts"] == 2
     assert result["ok"] == 1
@@ -579,9 +587,9 @@ def test_today_phase_refreshes_all_today_sessions(db, monkeypatch):
     _advertiser(db, "1001", "账户一")
     captured: dict = {}
     monkeypatch.setattr(
-        live_analysis_scheduler.live_analysis_service,
-        "sync_sessions",
-        lambda *args, **kwargs: {"sessions": 3, "errors": []},
+        live_analysis_scheduler.today_live_service,
+        "sync_today_sessions",
+        lambda *args, **kwargs: {"rooms": 3, "errors": []},
     )
 
     def fake_metrics(_db, advertiser_id, start_date, end_date, *, only_living=False, token=""):
@@ -591,6 +599,9 @@ def test_today_phase_refreshes_all_today_sessions(db, monkeypatch):
 
     monkeypatch.setattr(
         live_analysis_scheduler.live_analysis_service, "sync_metrics", fake_metrics
+    )
+    monkeypatch.setattr(
+        live_analysis_scheduler.today_live_service, "sync_today_metrics", lambda *a, **k: {}
     )
     result = live_analysis_scheduler._run_phase(
         db, ["1001"], date(2026, 12, 19), date(2026, 12, 19), "today"
@@ -860,7 +871,7 @@ def test_fetch_room_sessions_permission_denied(db, monkeypatch):
 
 
 def test_list_sessions_exposes_permission_denied_status(db):
-    """列表要把 40002 明确标成 permission_denied，并给前端申请权限提示。"""
+    """历史 permission_denied 记录映射为 local_only，提示已切换 today_live，不显示 40002 红字。"""
     _advertiser(db, "1001", "账户一")
     _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
     db.add(
@@ -878,36 +889,72 @@ def test_list_sessions_exposes_permission_denied_status(db):
     db.commit()
     payload = svc.list_sessions(db, ["1001"], date(2026, 12, 18), date(2026, 12, 18))
     status = payload["dataStatus"]
-    assert status["status"] == "permission_denied"
-    assert status["platformCode"] == 40002
-    assert "缺少直播场次报表权限" in status["hint"]
-    assert "does no grant you" in status["platformMessage"]
-    assert status["accounts"][0]["advertiserId"] == "1001"
-    assert any("40002" in note for note in payload["notes"])
+    assert status["status"] == "local_only"
+    assert status["discovery"] == "local_only"
+    assert "千川应用" in status["hint"]
+    assert "today_live" in status["hint"]
+    assert "40002" not in status["hint"]
+    assert "本地观测" in status["hint"]
+    assert status["accounts"][0]["status"] == "local_only"
+    assert any("today_live" in note for note in payload["notes"])
 
 
-def test_scheduler_records_permission_denied_run(db, monkeypatch):
+def test_scheduler_local_only_does_not_report_40002(db, monkeypatch):
+    """历史回溯不支持：记 local_only，保留本地场次，不写 40002 错误。"""
     _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "local-1", datetime(2026, 12, 17, 10, 0), datetime(2026, 12, 17, 11, 0))
     monkeypatch.setattr(
-        live_analysis_scheduler.live_analysis_service,
-        "sync_sessions",
+        live_analysis_scheduler.today_live_service,
+        "sync_today_sessions",
+        lambda *args, **kwargs: {"rooms": 1, "errors": [], "status": SourceStatus.OK},
+    )
+    monkeypatch.setattr(
+        live_analysis_scheduler.today_live_service,
+        "sync_history_sessions",
         lambda *args, **kwargs: {
-            "status": SourceStatus.PERMISSION_DENIED,
-            "sessions": 0,
-            "errors": [PERMISSION_MESSAGE],
-            "platformCode": 40002,
-            "platformMessage": PERMISSION_MESSAGE,
+            "rooms": 0,
+            "errors": [],
+            "status": "local_only",
+            "message": today_live_service.LOCAL_ONLY_MESSAGE,
         },
     )
     result = live_analysis_scheduler._run_phase(
-        db, ["1001"], date(2026, 12, 18), date(2026, 12, 18), "sessions"
+        db, ["1001"], date(2026, 12, 17), date(2026, 12, 18), "sessions"
     )
     run = db.scalars(select(SyncRun).order_by(SyncRun.id.desc())).first()
     assert run is not None
-    assert run.status == "permission_denied"
-    assert run.row_count == 0
-    assert "40002" in run.message
-    assert result["permissionDenied"] == 1
+    assert run.status == "local_only"
+    assert "40002" not in run.message
+    assert "本地观测" in run.message
+    assert result["localOnly"] == 1
+    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 1
+
+
+def test_scheduler_sessions_phase_stops_calling_v3_analysis(db, monkeypatch):
+    """场次发现不再调用 v3 live_room/analysis，改用 today_live/room/get。"""
+    _advertiser(db, "1001", "账户一")
+    called = {"today": 0}
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("v3 live_room/analysis 不应再被调用")
+
+    monkeypatch.setattr(live_analysis_scheduler.live_analysis_service, "sync_sessions", _boom)
+    monkeypatch.setattr(
+        live_analysis_scheduler.today_live_service,
+        "sync_today_sessions",
+        lambda *args, **kwargs: called.update(today=called["today"] + 1)
+        or {"rooms": 1, "errors": [], "status": SourceStatus.OK},
+    )
+    monkeypatch.setattr(
+        live_analysis_scheduler.today_live_service,
+        "sync_history_sessions",
+        lambda *args, **kwargs: {"rooms": 0, "errors": [], "historySupported": True},
+    )
+    result = live_analysis_scheduler._run_phase(
+        db, ["1001"], date(2026, 12, 19), date(2026, 12, 20), "sessions"
+    )
+    assert called["today"] == 1
+    assert result["ok"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1080,3 +1127,114 @@ def test_today_room_metrics_reads_positive_values(db, monkeypatch):
     # 单位官方未标注：只给原值，不做换算
     assert payload["unit"] == "unknown"
     assert payload["dataTopic"] == "ROOM_FLOW_PERFORMANCE"
+
+
+def test_today_live_history_unsupported_keeps_local_sessions(db, monkeypatch):
+    """date_time 回溯不支持：明确 local_only，保留本地场次，不报 40002。"""
+    today_live_service._HISTORY_CACHE.clear()
+    _advertiser(db, "1001", "账户一")
+    today = today_live_service.bj_today()
+    _session(
+        db,
+        "1001",
+        "local-1",
+        datetime.combine(today - timedelta(days=2), time(10, 0)),
+        datetime.combine(today - timedelta(days=2), time(11, 0)),
+    )
+    monkeypatch.setattr(today_live_service, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(today_live_service, "QianchuanSource", _FakeAwemeSource)
+    monkeypatch.setattr(
+        today_live_service,
+        "fetch_today_rooms",
+        lambda *args, **kwargs: {"status": SourceStatus.EMPTY, "rows": [], "errors": []},
+    )
+    result = today_live_service.sync_history_sessions(
+        db, "1001", today - timedelta(days=7), today, token="t"
+    )
+    assert result["status"] == "local_only"
+    assert result["historySupported"] is False
+    assert result["rooms"] == 0
+    assert "本地观测" in result["message"]
+    assert "40002" not in result["message"]
+    assert len(result["probes"]) == 4
+    # 本地已抓场次不受影响
+    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 1
+
+
+def test_today_live_history_supported_syncs_each_day(db, monkeypatch):
+    """date_time 能回溯时按区间逐天补历史场次。"""
+    today_live_service._HISTORY_CACHE.clear()
+    _advertiser(db, "1001", "账户一")
+    today = today_live_service.bj_today()
+
+    def fake_fetch(_advertiser_id, _aweme_id, day, _token, **kwargs):
+        return {
+            "status": SourceStatus.OK,
+            "rows": [
+                {
+                    "room_id": f"r-{day.isoformat()}",
+                    "room_status": "FINISH",
+                    "start_time": f"{day.isoformat()} 10:00:00",
+                    "end_time": f"{day.isoformat()} 11:00:00",
+                }
+            ],
+            "errors": [],
+        }
+
+    def fake_detail(_advertiser_id, room_id, _token):
+        day = date.fromisoformat(room_id[2:])
+        return {
+            "status": SourceStatus.OK,
+            "data": {
+                "room_status": "FINISH",
+                "start_time": f"{day.isoformat()} 10:00:00",
+                "end_time": f"{day.isoformat()} 11:00:00",
+            },
+            "errors": [],
+        }
+
+    monkeypatch.setattr(today_live_service, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(today_live_service, "QianchuanSource", _FakeAwemeSource)
+    monkeypatch.setattr(today_live_service, "fetch_today_rooms", fake_fetch)
+    monkeypatch.setattr(today_live_service, "fetch_room_detail", fake_detail)
+    result = today_live_service.sync_history_sessions(
+        db, "1001", today - timedelta(days=3), today, token="t"
+    )
+    assert result["historySupported"] is True
+    assert result["days"] == 3
+    assert result["rooms"] == 3
+    assert result["created"] == 3
+    assert len(result["probes"]) == 4
+    rows = db.scalars(select(DimLiveRoomSession)).all()
+    assert {row.room_id for row in rows} == {
+        f"r-{(today - timedelta(days=offset)).isoformat()}" for offset in (1, 2, 3)
+    }
+    assert all(row.start_basis == "platform_detail" for row in rows)
+
+
+def test_sync_metrics_counts_nonzero_cost(db, monkeypatch):
+    """B 返回非 0 消耗才计入 nonzeroCost，用于确认全域账户能否返回本场消耗。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "r-metric", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0))
+    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(
+        svc,
+        "fetch_room_metrics",
+        lambda *args, **kwargs: {
+            "status": SourceStatus.OK,
+            "rows": [{"room_id": "r-metric", "stat_datetime": "r-metric"}],
+            "totals": {
+                "stat_cost_for_roi2": 88.0,
+                "total_pay_order_gmv_for_roi2": 176.0,
+                "total_prepay_and_pay_order_roi2": 2.0,
+            },
+            "stat_datetime": "r-metric",
+            "roi_from_platform": True,
+        },
+    )
+    result = svc.sync_metrics(db, "1001", date(2026, 12, 19), date(2026, 12, 19))
+    assert result["ok"] == 1
+    assert result["nonzeroCost"] == 1
+    fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
+    assert fact.cost == 88.0
+    assert fact.pull_status == "ok"
