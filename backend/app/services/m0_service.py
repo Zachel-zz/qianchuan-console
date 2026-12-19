@@ -1192,6 +1192,7 @@ def compute_binding_report(db: Session) -> dict[str, Any]:
                 "state": "未就绪",
                 "label": "口径未就绪",
                 "bindingRate": 0.0,
+                "thresholds": {"alert": BINDING_ALERT, "stop": BINDING_STOP},
                 "message": "库内没有素材级快照，无法校验四要素绑定率",
             },
             "binding": {

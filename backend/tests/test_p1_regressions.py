@@ -90,6 +90,8 @@ def test_m0_status_on_empty_db_returns_full_structure(db):
     assert payload["mixedScope"] == 0
     assert payload["tableStats"]["metric_registry"] == 0
     assert payload["readiness"]["state"] == "未就绪"
+    # 空库与有数据分支的 readiness 结构必须一致，否则前端阈值提示会缺字段
+    assert payload["readiness"]["thresholds"] == {"alert": 0.95, "stop": 0.80}
 
 
 # ---------------- 2. /batch/control-tasks 恒带 partial ----------------
