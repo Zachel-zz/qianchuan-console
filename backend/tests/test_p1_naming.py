@@ -80,3 +80,49 @@ def test_empty_rooms_card_still_named():
 
     assert card["header"]["title"]["content"] == "乘方直播间实时数据"
     assert card["body"]["elements"]
+
+
+def test_weekly_report_sections_use_chengfang_naming(monkeypatch):
+    """HTML 周报/月报板块统一为「乘方商品 / 乘方直播间」，且不新造历史区。
+
+    口径：板块名由 diagnosis_service.SECTIONS 单点维护，周报/月报共用同一份
+    renderer，因此这里既断言板块定义，也走一遍真实渲染路径。
+    报告当前没有历史区；按决定保留「全域（历史）」只适用于本来就有该区的出口，
+    这里守「不得凭空多出一个历史板块」。
+    """
+    from datetime import date
+
+    from app.services import diagnosis_report_service, diagnosis_service
+
+    labels = [(item["key"], item["label"]) for item in diagnosis_service.SECTIONS]
+    assert labels == [("product", "乘方商品"), ("live", "乘方直播间")]
+
+    sections = {}
+    for key, label in labels:
+        sections[key] = {
+            "key": key,
+            "label": label,
+            "benchmark": {},
+            "wow": {},
+            "insights": [],
+            "newMaterials": {},
+            "typeMix": {},
+            "audience": {},
+            "topMaterials": [],
+            "worryMaterials": [],
+        }
+    monkeypatch.setattr(
+        diagnosis_report_service,
+        "build_range_diagnosis",
+        lambda *args, **kwargs: {"summary": {}, "sections": sections},
+    )
+
+    html_text = diagnosis_report_service.render_report(
+        None, [], kind="week", week_start=date(2026, 12, 14)
+    )
+
+    assert "<h2>乘方商品</h2>" in html_text
+    assert "<h2>乘方直播间</h2>" in html_text
+    assert "推直播" not in html_text
+    assert "推商品" not in html_text
+    assert "全域（历史）" not in html_text

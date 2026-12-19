@@ -7,13 +7,13 @@
   需要配置 LLM 与原片通道，缺数据时显式标注而非编造。
 
 口径约束（与 catalog_library_service 完全一致，不重复实现）：
-- 数据源 fact_material_daily，plan_type=product 推商品（直接成交）、live 推直播；
+- 数据源 fact_material_daily，plan_type=product 乘方商品（直接成交）、live 乘方直播间；
 - roi = 1h 净成交金额 ÷ 综合成本（含达人佣金），payRoi = 整体成交 ÷ 综合成本；
 - 自然周 = 周一 ~ 周日（北京日）；「本周」默认取上一个完整自然周，
   正在进行的周不参与默认诊断（盘中值会导致环比失真），但允许手动选择。
 
 诊断规则（借鉴 S5 单条诊断与 S6 好差组对比的结构）：
-- 分两个板块分别诊断：推直播 / 推商品，样本互不混算；
+- 分两个板块分别诊断：乘方直播间 / 乘方商品，样本互不混算；
 - 每板块先算基准（板块中位 ROI、平均成本），再给每条素材贴标签、给板块出结论；
 - 每条素材至少 1 个「可改问题」；样本 < 5 时明确标注样本不足。
 - 新素材 = 素材首次产生消耗的日期落在诊断周内（fact_material_daily 首次出现），
@@ -51,8 +51,8 @@ WEEK_OPTIONS = 8
 
 # 板块结构：key 与 fact_material_daily.plan_type 对齐
 SECTIONS = (
-    {"key": "product", "label": "推商品（直接成交）", "planType": "product"},
-    {"key": "live", "label": "推直播", "planType": "live"},
+    {"key": "product", "label": "乘方商品", "planType": "product"},
+    {"key": "live", "label": "乘方直播间", "planType": "live"},
 )
 
 # 标题高频词 → 选题/拍法标签（S6 对比线的内容维度，规则化提取）
