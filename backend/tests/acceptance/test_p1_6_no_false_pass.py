@@ -10,7 +10,7 @@ from datetime import date, timedelta
 import pytest
 
 from app.services import product_catalog_service as pcs
-from tests.acceptance.conftest import p1_contract
+from tests.acceptance.conftest import ADV_NORMAL, p1_contract
 
 
 def test_p1_6_01_partial_accounts_never_aggregate_to_ok():
@@ -70,31 +70,159 @@ def test_p1_6_02_upstream_error_never_aggregate_to_ok():
     )
 
 
-def test_p1_6_03_verdict_endpoint_never_passes_on_partial(require_api_path, p1_client, p1_headers):
-    """P1-6-03 判定端点：partial / truncated / error 任一为真都不得返回「通过」。"""
-    require_api_path("/api/v1/system/readiness", "P1-6-03")
+class _FailingControlTaskSource:
+    """模拟 control_task/list 上游失败（40100 总频控）。"""
 
-    for page in p1_contract.P1_PAGES:
-        response = p1_client.get(
-            "/api/v1/system/readiness",
-            params={"page": page},
-            headers=p1_headers("admin"),
-        )
-        assert response.status_code == 200, f"P1-6-03：{page} 判定接口失败：{response.text}"
+    def fetch_control_tasks(self, *args, **kwargs):
+        return {"status": "error", "code": 40100, "message": "40100 接口总频控"}
 
-        payload = response.json()
-        flags = {
-            "partial": bool(payload.get("partial")),
-            "truncated": bool(payload.get("truncated")),
-            "error": bool(payload.get("error")),
+
+class _PartialControlTaskSource:
+    """模拟分页截断：items 不完整，上游自己标了 partial。"""
+
+    def fetch_control_tasks(self, *args, **kwargs):
+        return {
+            "status": "ok",
+            "data": {
+                "items": [{"taskId": "T1", "materialIds": ["M1"], "active": True}],
+                "activeCount": 1,
+                "partial": True,
+                "messages": ["第 2 页超时，任务列表不完整"],
+            },
         }
-        if any(flags.values()):
-            assert payload.get("state") != "ready", (
-                f"P1-6-03：{page} 存在 {flags} 却被判「就绪/通过」，属于假通过"
-            )
-            assert payload.get("reasonCode") in p1_contract.ALL_REASON_CODES, (
-                f"P1-6-03：{page} 未通过时必须给原因码，实际 {payload.get('reasonCode')!r}"
-            )
+
+
+def test_p1_6_03_control_tasks_upstream_error_degrades_with_partial(
+    monkeypatch, p1_client, p1_headers, p1_qianchuan_mode
+):
+    """P1-6-03 接口异常：/control-tasks 上游失败必须 200 降级 + partial=true + messages。"""
+    from app.api.v1 import batch as batch_api
+
+    monkeypatch.setattr(
+        batch_api, "get_metrics_source", lambda db: _FailingControlTaskSource()
+    )
+
+    response = p1_client.get(
+        p1_contract.CONTROL_TASKS_ENDPOINT,
+        params={"advertiserId": ADV_NORMAL, "planId": "1234567890", "refresh": "true"},
+        headers=p1_headers("admin"),
+    )
+
+    assert response.status_code == 200, (
+        "P1-6-03：上游失败必须降级 200（5xx 会让响应丢掉 partial，前端只能把未知当空列表），"
+        f"实际 {response.status_code}：{response.text}"
+    )
+    payload = response.json()
+
+    for key in p1_contract.PARTIAL_FLAG_FIELDS:
+        assert key in payload, (
+            f"P1-6-03：降级响应缺少 {key}，前端无法判断「结果不完整」"
+        )
+    assert payload["partial"] is True, (
+        f"P1-6-03：上游失败必须 partial=true，实际 {payload['partial']!r}"
+    )
+    assert payload["messages"], "P1-6-03：partial 必须带人话原因，否则用户只看到空列表"
+    assert "40100" in " ".join(payload["messages"]), (
+        f"P1-6-03：messages 必须透传上游原因，实际 {payload['messages']!r}"
+    )
+    assert payload["enabled"] is False, (
+        "P1-6-03：取不到调控任务时 enabled 必须是 false（未知），不能显示成「没有任务」"
+    )
+    assert str(payload.get("reason") or "").strip(), (
+        "P1-6-03：降级响应必须有 reason，否则前端不知道为什么不显示任务"
+    )
+    assert payload["items"] == [], "P1-6-03：降级时不得编造任务列表"
+
+
+def test_p1_6_06_control_tasks_partial_passthrough(
+    monkeypatch, p1_client, p1_headers, p1_qianchuan_mode
+):
+    """P1-6-06 翻页截断：上游 partial=true 必须原样透传，不能被吞成 false。"""
+    from app.api.v1 import batch as batch_api
+
+    monkeypatch.setattr(
+        batch_api, "get_metrics_source", lambda db: _PartialControlTaskSource()
+    )
+
+    response = p1_client.get(
+        p1_contract.CONTROL_TASKS_ENDPOINT,
+        params={
+            "advertiserId": ADV_NORMAL,
+            "planId": "1234567890",
+            "activeOnly": "true",
+            "refresh": "true",
+        },
+        headers=p1_headers("admin"),
+    )
+
+    assert response.status_code == 200, f"P1-6-06：接口失败：{response.text}"
+    payload = response.json()
+
+    assert payload["partial"] is True, (
+        "P1-6-06：上游标了 partial，接口必须透传 true；"
+        f"实际 {payload['partial']!r}（吞成 false 会让截断榜单被判「通过」）"
+    )
+    assert payload["messages"], "P1-6-06：截断必须带原因，不能只说「结果不全」"
+    assert any("第 2 页" in item for item in payload["messages"]), (
+        f"P1-6-06：截断原因必须透传上游文案，实际 {payload['messages']!r}"
+    )
+    assert len(payload["items"]) == 1, (
+        f"P1-6-06：已取到的部分数据要保留，实际 {len(payload['items'])} 条"
+    )
+
+
+def test_p1_6_07_live_board_task_failure_marks_partial(monkeypatch, p1_qianchuan_mode):
+    """P1-6-07 直播大屏：调控任务取数失败必须标 partial=true（含旧快照回退）。"""
+    import time
+
+    from app.services import live_board_service as lbs
+
+    monkeypatch.setattr(
+        lbs, "get_metrics_source", lambda db: _FailingControlTaskSource()
+    )
+    cache_key = f"{ADV_NORMAL}:1234567890"
+
+    # ① 无历史快照：不能当成「没有任务」，activeCount 必须是 None 而不是 0
+    lbs._TASK_CACHE.clear()
+    value = lbs._control_tasks(None, ADV_NORMAL, "1234567890")
+    assert value["partial"] is True, (
+        "P1-6-07：取数失败必须 partial=true，"
+        f"实际 {value['partial']!r}（大屏会把未知当成没有任务）"
+    )
+    assert value["messages"] and "40100" in value["messages"][0], (
+        f"P1-6-07：失败原因必须透传，实际 {value.get('messages')!r}"
+    )
+    assert value["available"] is False, "P1-6-07：取不到就是不可用，不能显示成 0 个任务"
+    assert value["activeCount"] is None, (
+        f"P1-6-07：未知任务数必须是 None，实际 {value['activeCount']!r}（0 会被当成没有任务）"
+    )
+
+    # ② 有过成功快照：回退旧快照展示，但必须同时标 stale + partial
+    lbs._TASK_CACHE.clear()
+    lbs._TASK_CACHE[cache_key] = {
+        "at": time.time() - (lbs.TASK_CACHE_TTL_SECONDS + 5),
+        "value": {
+            "available": True,
+            "reason": "",
+            "items": [{"taskId": "T1", "materialIds": ["M1"], "active": True}],
+            "activeCount": 1,
+            "activeMaterialIds": ["M1"],
+            "stale": False,
+            "partial": False,
+            "messages": [],
+        },
+    }
+    stale_value = lbs._control_tasks(None, ADV_NORMAL, "1234567890")
+    lbs._TASK_CACHE.clear()
+
+    assert stale_value["stale"] is True, "P1-6-07：回退旧快照必须标 stale=true"
+    assert stale_value["partial"] is True, (
+        "P1-6-07：旧快照回退属于不完整结果，必须 partial=true 而不是当成最新全量"
+    )
+    assert stale_value["messages"], "P1-6-07：回退快照必须带原因"
+    assert "40100" in stale_value["messages"][0], (
+        f"P1-6-07：回退原因应包含上游错误，实际 {stale_value['messages']!r}"
+    )
 
 
 def test_p1_6_04_oversize_range_rejected_not_silently_truncated(p1_client, p1_headers):

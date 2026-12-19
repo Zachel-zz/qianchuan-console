@@ -24,13 +24,15 @@
 CONTRACT_VERSION = "p1-acceptance-v1"
 
 CONTRACT_PENDING = (
-    "P1-1：四页横幅的判定端点（拟 GET /api/v1/system/readiness?page=）尚未实现，"
-    "当前按「状态 + 文案 + 原因码」三要素约定，端点名待后端确认。",
-    "P1-5：/api/v1/system/meta/system 目前只返回 boostRealExecute，未返回 autoBoostRealExecute，"
-    "四态里的「未知」缺少数据来源。",
-    "P1-8：五要素与「24h 效果标签」当前代码库没有对应实体/接口，"
-    "五要素取值口径需数据口径工程师确认后再落库。",
+    "P1-8：五要素与「24h 效果标签」的取值口径需数据口径工程师确认后再落库"
+    "（驳回原因码/效果标签回填接口仍未实现，对应用例保持 skip）。",
 )
+
+# 已确认（2026-12-19）：
+# - P1-1 横幅就绪判定走 GET /api/v1/m0/status 的 readiness + GET /api/v1/health，
+#   后端没有 /api/v1/system/readiness 这个端点；
+# - P1-5 /api/v1/meta/system 已补 autoBoostRealExecute + autoBoostNotice；
+# - P1-REAL-03 /api/v1/system/contract 已实现（需登录 + DB，支持 force）。
 
 # --------------------------------------------------------------------------- #
 # 1. P1-1 四页横幅状态矩阵
@@ -175,6 +177,8 @@ REAL_EXECUTE_META_FIELDS = {
     "boostRealExecute": "调控真实执行开关（boost_real_execute）",
     "autoBoostRealExecute": "自动追投真实执行开关（auto_boost_real_execute）",
 }
+# 与 autoBoostRealExecute 同时下发的说明文案，前端四态标签的悬浮提示直接用它
+REAL_EXECUTE_NOTICE_FIELD = "autoBoostNotice"
 
 # --------------------------------------------------------------------------- #
 # 4. system/contract：四 topic 字段清单 + 180 天回溯上限（P1 真实环境项）
@@ -440,12 +444,51 @@ DATA_TESTID_ATTRIBUTES = {
 }
 
 # 口径就绪横幅的降级链：m0-status → binding-report-fallback → 显示「口径状态不可用」。
-# /m0/status 在空库下 500，前端必须先回退 binding-report，再回退 error（不可用），
+# 后端没有 /system/readiness；就绪判定只看 /m0/status 的 readiness，空库也必须完整结构。
 # 不允许把「取不到」显示成 ready。
 BANNER_READINESS_SOURCE_ORDER = ("m0-status", "binding-report-fallback", "error")
 BANNER_READINESS_UNAVAILABLE_STATE = "error"
-# 未确认字段级 payload（health 等）前，只断言 testid 与 data-state/data-source 取值域
-BANNER_READINESS_PAYLOAD_CONFIRMED = False
+
+
+# --------------------------------------------------------------------------- #
+# 6.1 就绪判定口径（后端 2026-12-19 确认：m0/status + health）
+# --------------------------------------------------------------------------- #
+
+READINESS_ENDPOINT = "/api/v1/m0/status"
+HEALTH_ENDPOINT = "/api/v1/health"
+HEALTH_FIELD = "status"
+HEALTH_OK_VALUE = "ok"
+
+# readiness 子结构（空库与有数据分支必须同构）
+READINESS_FIELDS = ("state", "label", "bindingRate", "thresholds", "message")
+READINESS_STATE_VALUES = ("就绪", "部分待核", "未就绪")
+# thresholds 的两个档位：alert=0.95（低于即降级观察）、stop=0.80（低于即未就绪）
+READINESS_THRESHOLD_KEYS = ("alert", "stop")
+READINESS_THRESHOLDS = {"alert": 0.95, "stop": 0.80}
+
+# /m0/status 顶层必须始终存在的键（缺一个前端就会 500 或读到 undefined）
+M0_STATUS_KEYS = (
+    "generatedAt",
+    "window",
+    "readiness",
+    "binding",
+    "registry",
+    "mixedScope",
+    "tableStats",
+    "topGaps",
+)
+M0_BINDING_KEYS = ("denominator", "allFour", "rate", "elements", "sessionConfidence")
+
+
+# --------------------------------------------------------------------------- #
+# 6.2 partial / 降级响应口径（P1-6，后端 2026-12-19 确认）
+# --------------------------------------------------------------------------- #
+
+CONTROL_TASKS_ENDPOINT = "/api/v1/batch/control-tasks"
+# 上游失败改为 200 降级：响应体必须始终带这两个字段，前端才能区分「未知」与「没有任务」
+PARTIAL_FLAG_FIELDS = ("partial", "messages")
+# 直播大屏调控任务在其内部结果里同样必须带 partial/messages
+LIVE_BOARD_TASK_PARTIAL_FIELDS = ("partial", "messages")
 
 
 # --------------------------------------------------------------------------- #
@@ -455,7 +498,7 @@ BANNER_READINESS_PAYLOAD_CONFIRMED = False
 CASE_IDS = {
     "P1-1": [
         "P1-1-01 四页横幅状态矩阵契约完整（4 页 × 4 态，非就绪必须有降级文案与原因）",
-        "P1-1-02 横幅判定端点返回状态 + 原因码（待后端实现）",
+        "P1-1-02 就绪判定：/m0/status.readiness 五字段齐全 + /health 可用（空库也完整、不伪造）",
         "P1-1-03 无接口权限返回可读原因而非空白页",
         "P1-1-04 行级数据范围越权被拒且原因可读",
         "P1-1-05 前端 data-testid 契约落地（口径横幅全套 11 个）",
@@ -482,9 +525,11 @@ CASE_IDS = {
     "P1-6": [
         "P1-6-01 partial=true 不得判通过",
         "P1-6-02 翻页截断不得判通过",
-        "P1-6-03 接口异常不得判通过",
+        "P1-6-03 接口异常不得判通过：/batch/control-tasks 上游失败降级 200 + partial=true + messages",
         "P1-6-04 刷新汇总的 partial / error 计数必须真实透传",
-        "P1-6-05 判定端点回归（待后端实现）",
+        "P1-6-05 素材报表翻页截断没有 truncated 标记（遗留风险，xfail）",
+        "P1-6-06 control-tasks 分页截断：上游 partial=true 必须原样透传，不得吞成 false",
+        "P1-6-07 直播大屏调控任务取数失败：必须标 partial=true 且带原因（不得当成没有任务）",
     ],
     "P1-8": [
         "P1-8-01 五要素定义与完整率口径固定",
@@ -496,8 +541,9 @@ CASE_IDS = {
     "P1-REAL": [
         "P1-REAL-01 A30+B25 追投拦截（真实环境，需凭证）",
         "P1-REAL-02 乘方新建商品计划字段必填 / 权限缺失 / 放量投放被拒",
-        "P1-REAL-03 system/contract 四 topic 字段清单与 180 天上限",
-        "P1-REAL-04 契约横幅 qc-banner-contract* 的 testid 与取值域（端点仍 skip）",
+        "P1-REAL-03 system/contract 四 topic 字段清单与 180 天上限（端点已实现，真实断言）",
+        "P1-REAL-04 契约横幅 qc-banner-contract* 的 testid 与取值域（前端未合入仍 skip）",
+        "P1-REAL-05 在投任务数三态 → 阻断码：unavailable/degraded/≥40 一律拦截，ok 才放行",
     ],
 }
 

@@ -44,32 +44,85 @@ def test_p1_1_01_banner_matrix_contract_complete():
         )
 
 
-def test_p1_1_02_readiness_endpoint_returns_state_and_reason(require_api_path, p1_client, p1_headers):
-    """P1-1-02 横幅判定端点：每个页面都要能拿到 state + reasonCode + degradeText。"""
-    require_api_path("/api/v1/system/readiness", "P1-1-02")
+def test_p1_1_02_readiness_from_m0_status(p1_client, p1_headers):
+    """P1-1-02 就绪判定：/m0/status.readiness 五字段齐全 + /health 可用（空库也不伪造）。"""
+    health = p1_client.get(p1_contract.HEALTH_ENDPOINT)
+    assert health.status_code == 200, (
+        f"P1-1-02：{p1_contract.HEALTH_ENDPOINT} 不可用：{health.status_code} {health.text}"
+    )
+    assert health.json().get(p1_contract.HEALTH_FIELD) == p1_contract.HEALTH_OK_VALUE, (
+        f"P1-1-02：health 必须返回 status=ok，实际 {health.json()!r}"
+    )
 
-    for page in p1_contract.P1_PAGES:
-        response = p1_client.get(
-            "/api/v1/system/readiness",
-            params={"page": page},
-            headers=p1_headers("admin"),
-        )
-        assert response.status_code == 200, f"P1-1-02：{page} 取横幅状态失败：{response.text}"
+    # 口径状态是账内信息，未登录不得读到
+    anonymous = p1_client.get(p1_contract.READINESS_ENDPOINT)
+    assert anonymous.status_code in (401, 403), (
+        f"P1-1-02：{p1_contract.READINESS_ENDPOINT} 未登录应 401/403，"
+        f"实际 {anonymous.status_code}"
+    )
 
-        payload = response.json()
-        assert payload.get("state") in p1_contract.BANNER_STATE_KEYS, (
-            f"P1-1-02：{page} 返回的状态 {payload.get('state')!r} 不在四态里"
+    response = p1_client.get(p1_contract.READINESS_ENDPOINT, headers=p1_headers("admin"))
+    assert response.status_code == 200, (
+        f"P1-1-02：空库下 {p1_contract.READINESS_ENDPOINT} 必须 200（已修复 500），"
+        f"实际 {response.status_code}：{response.text}"
+    )
+    payload = response.json()
+
+    for key in p1_contract.M0_STATUS_KEYS:
+        assert key in payload, (
+            f"P1-1-02：空库响应缺少顶层键 {key}，前端读不到就会渲染成空白/报错"
         )
-        if payload["state"] != "ready":
-            assert payload.get("degradeText", "").strip(), (
-                f"P1-1-02：{page} 处于 {payload['state']} 却没有降级文案"
-            )
-            assert payload.get("reasonCode") in p1_contract.ALL_REASON_CODES, (
-                f"P1-1-02：{page} 原因码 {payload.get('reasonCode')!r} 不在枚举里"
-            )
-            assert payload.get("reason", "").strip(), (
-                f"P1-1-02：{page} 处于 {payload['state']} 却没有可读原因"
-            )
+
+    readiness = payload["readiness"]
+    for key in p1_contract.READINESS_FIELDS:
+        assert key in readiness, (
+            f"P1-1-02：readiness 缺少 {key}（空库与有数据分支必须同构），"
+            f"实际键 {sorted(readiness)}"
+        )
+
+    assert readiness["state"] in p1_contract.READINESS_STATE_VALUES, (
+        f"P1-1-02：readiness.state 只能是 {p1_contract.READINESS_STATE_VALUES}，"
+        f"实际 {readiness['state']!r}"
+    )
+    assert str(readiness["label"]).strip(), "P1-1-02：readiness.label 不能为空"
+    assert str(readiness["message"]).strip(), (
+        "P1-1-02：readiness.message 必须是人话原因，前端横幅直接展示它"
+    )
+
+    rate = readiness["bindingRate"]
+    assert isinstance(rate, (int, float)) and 0 <= float(rate) <= 1, (
+        f"P1-1-02：bindingRate 必须是 0~1 的比例值，实际 {rate!r}"
+    )
+
+    thresholds = readiness["thresholds"]
+    for key in p1_contract.READINESS_THRESHOLD_KEYS:
+        assert key in thresholds, (
+            f"P1-1-02：readiness.thresholds 缺少 {key}，前端阈值线会显示 undefined"
+        )
+    assert {key: float(thresholds[key]) for key in p1_contract.READINESS_THRESHOLD_KEYS} == (
+        p1_contract.READINESS_THRESHOLDS
+    ), (
+        f"P1-1-02：阈值必须与口径一致 {p1_contract.READINESS_THRESHOLDS}，"
+        f"实际 {thresholds!r}"
+    )
+
+    # 不伪造：分母为 0 时不允许给出非 0 的绑定数/绑定率，且两处 rate 必须同一口径
+    binding = payload["binding"]
+    for key in p1_contract.M0_BINDING_KEYS:
+        assert key in binding, f"P1-1-02：binding 缺少 {key}"
+    if binding["denominator"] == 0:
+        assert binding["allFour"] == 0 and float(binding["rate"]) == 0.0, (
+            f"P1-1-02：空库分母为 0 却给出 allFour={binding['allFour']} / "
+            f"rate={binding['rate']}，属于伪造绑定率"
+        )
+        assert float(readiness["bindingRate"]) == 0.0, (
+            f"P1-1-02：空库 readiness.bindingRate 必须是 0，实际 {readiness['bindingRate']}"
+        )
+    else:
+        assert abs(float(binding["rate"]) - float(readiness["bindingRate"])) < 1e-9, (
+            "P1-1-02：readiness.bindingRate 与 binding.rate 必须同口径，"
+            f"实际 {readiness['bindingRate']} vs {binding['rate']}"
+        )
 
 
 def test_p1_1_03_no_interface_permission_returns_readable_reason(p1_client, p1_headers):

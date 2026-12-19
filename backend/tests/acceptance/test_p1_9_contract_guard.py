@@ -4,14 +4,14 @@
 也包含「端点尚未实现」的探针（skip 并写明待实现），避免假绿。
 """
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from app.services import material_pool_service as mps
 from app.services import product_catalog_service as pcs
-from tests.acceptance.conftest import assert_testid_contract, p1_contract
+from tests.acceptance.conftest import ADV_NORMAL, assert_testid_contract, p1_contract
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BACKEND_APP = REPO_ROOT / "backend" / "app"
@@ -68,11 +68,20 @@ def test_p1_9_03_181_days_ago_rejected_180_accepted():
     pcs.validate_product_report_lookback(today - timedelta(days=180), today=today)
 
 
-def test_p1_9_04_system_contract_endpoint(require_api_path, p1_client, p1_headers):
-    """P1-REAL-03 system/contract：返回四 topic 明细、响应元信息与阻断三态。"""
-    require_api_path(p1_contract.CONTRACT_ENDPOINT, "P1-REAL-03")
+def test_p1_9_04_system_contract_endpoint(p1_client, p1_headers):
+    """P1-REAL-03 system/contract：真实断言四 topic 明细、响应元信息，且不伪造字段。"""
+    # 契约自检会读账户库，未登录不得读取
+    anonymous = p1_client.get(p1_contract.CONTRACT_ENDPOINT)
+    assert anonymous.status_code in (401, 403), (
+        f"P1-REAL-03：{p1_contract.CONTRACT_ENDPOINT} 未登录应 401/403，"
+        f"实际 {anonymous.status_code}"
+    )
 
-    response = p1_client.get(p1_contract.CONTRACT_ENDPOINT, headers=p1_headers("admin"))
+    response = p1_client.get(
+        p1_contract.CONTRACT_ENDPOINT,
+        params={"force": "true"},
+        headers=p1_headers("admin"),
+    )
     assert response.status_code == 200, f"P1-REAL-03：契约接口失败：{response.text}"
 
     payload = response.json()
@@ -82,10 +91,15 @@ def test_p1_9_04_system_contract_endpoint(require_api_path, p1_client, p1_header
     assert payload["status"] in p1_contract.CONTRACT_STATUS_VALUES, (
         f"P1-REAL-03：status 只能是 ok/error，实际 {payload['status']!r}"
     )
-    if payload["status"] != "ok":
-        assert str(payload.get("reason") or "").strip(), (
-            "P1-REAL-03：status=error 时必须给原因，不能只回一个失败状态"
-        )
+    assert str(payload["dataPeriod"]).strip(), "P1-REAL-03：dataPeriod 不能为空（口径由它决定）"
+    assert payload["cached"] is False, (
+        f"P1-REAL-03：force=true 必须回源，cached 应为 false，实际 {payload['cached']!r}"
+    )
+    # fetchedAt 必须是可解析的时间戳，前端要显示「上次自检时间」
+    datetime.fromisoformat(payload["fetchedAt"])
+    assert payload["advertiserId"], (
+        "P1-REAL-03：有账户时 advertiserId 不能为空（config/get 依赖它）"
+    )
 
     topics = payload.get("topics")
     assert isinstance(topics, dict), (
@@ -95,32 +109,40 @@ def test_p1_9_04_system_contract_endpoint(require_api_path, p1_client, p1_header
         f"P1-REAL-03：topic 清单与后端确认口径不一致，实际 {sorted(topics)}"
     )
 
+    if payload["status"] != "ok":
+        assert str(payload.get("reason") or "").strip(), (
+            "P1-REAL-03：status=error 时必须给原因，不能只回一个失败状态"
+        )
+
     for topic, item in topics.items():
         for key in p1_contract.CONTRACT_TOPIC_KEYS:
             assert key in item, f"P1-REAL-03：{topic} 缺少字段 {key}"
 
-        assert item["status"] in p1_contract.CONTRACT_STATUS_VALUES, (
+        assert item["status"] in p1_contract.CONTRACT_STATUS_VALUES + ("empty",), (
             f"P1-REAL-03：{topic} 的 status 非法：{item['status']!r}"
         )
         if item["status"] == "ok":
             assert item.get("metrics"), f"P1-REAL-03：{topic} 状态 ok 但 metrics 为空"
             assert item.get("dimensions"), f"P1-REAL-03：{topic} 状态 ok 但 dimensions 为空"
+            # 不伪造：max_day 必须来自平台 query_limit，且与 raw 一致
+            raw_limit = (item.get("raw") or {}).get("query_limit") or {}
+            assert item["max_day"] == raw_limit.get("max_day"), (
+                f"P1-REAL-03：{topic} 的 max_day={item['max_day']!r} 与平台原始 "
+                f"query_limit.max_day={raw_limit.get('max_day')!r} 不一致（疑似写死）"
+            )
         else:
             assert str(item.get("reason") or "").strip(), (
                 f"P1-REAL-03：{topic} 状态 error 但没有 reason，前端无法降级展示"
             )
-
-        # 三态与阻断码：取不到任务数不得当成 0 个任务
-        state = item.get(p1_contract.ACTIVE_TASK_COUNT_STATE_KEY)
-        assert state in p1_contract.ACTIVE_TASK_COUNT_STATES, (
-            f"P1-REAL-03：{topic} 的 {p1_contract.ACTIVE_TASK_COUNT_STATE_KEY} "
-            f"必须是 {p1_contract.ACTIVE_TASK_COUNT_STATES} 之一，实际 {state!r}"
-        )
-        expected_code = p1_contract.ACTIVE_TASK_COUNT_REASON_CODES[state]
-        if expected_code:
-            assert item.get("reasonCode") == expected_code or item.get("code") == expected_code, (
-                f"P1-REAL-03：{topic} 任务数状态 {state} 必须带阻断码 {expected_code}，"
-                f"实际 code={item.get('code')!r} / reasonCode={item.get('reasonCode')!r}"
+            assert item["metrics"] == [] and item["dimensions"] == [], (
+                f"P1-REAL-03：{topic} 取数失败时不得返回字段清单（会伪装成「契约已知」）"
+            )
+            assert item["max_day"] is None and item["max_day_by_hour"] is None, (
+                f"P1-REAL-03：{topic} 取数失败时 max_day 必须是 None，实际 "
+                f"{item['max_day']!r}/{item['max_day_by_hour']!r}（不能写死 180）"
+            )
+            assert item["raw"] == {}, (
+                f"P1-REAL-03：{topic} 取数失败时 raw 必须是空对象，不能编造平台返回"
             )
 
 
@@ -193,4 +215,100 @@ def test_p1_real_04_contract_banner_testid(frontend_sources):
     for value in ("ok", "error"):
         assert value in topic_text, (
             f"P1-REAL-04：qc-banner-contract-topic 没有实现 data-state={value}"
+        )
+
+
+@pytest.mark.parametrize(
+    "state,count,expected_code,should_block",
+    [
+        ("unavailable", None, "ACTIVE_TASK_COUNT_UNKNOWN", True),
+        ("degraded", 39, "ACTIVE_TASK_COUNT_PARTIAL", True),
+        ("ok", 40, "ACTIVE_TASK_LIMIT", True),
+        ("ok", 10, "", False),
+    ],
+)
+def test_p1_real_05_active_task_state_blocks(
+    monkeypatch, p1_users, p1_db, state, count, expected_code, should_block
+):
+    """P1-REAL-05 在投任务数三态 → 阻断码：取不到/取不全/≥40 一律拦截，只有 ok 且未满放行。"""
+    from types import SimpleNamespace
+
+    from app.schemas import BoostPreviewRequest
+    from app.services import boost_service
+
+    # 只验证「在投任务数三态 → 阻断码」这一段：账户/素材/计划校验用桩替代，
+    # 不依赖素材池与真实计划，避免用例被无关前置条件挡住。
+    monkeypatch.setattr(
+        boost_service,
+        "_validate",
+        lambda *args, **kwargs: (
+            SimpleNamespace(name="P1正常账户"),
+            ["M1"],
+            {
+                "controlType": "live_boost",
+                "mode": "scale",
+                "targetType": "live_screen",
+                "planId": "1234567890",
+                "planName": "P1测试计划",
+                "budget": 100.0,
+                "duration": 1.0,
+                "target": None,
+                "externalAction": "",
+                "audience": None,
+                "smartBidType": "SMART_BID_CONSERVATIVE",
+                "namePrefix": "",
+                "taskName": "",
+                "roomMaterialId": "987654321",
+                "materialIds": ["M1"],
+            },
+            "",
+        ),
+    )
+    monkeypatch.setattr(boost_service, "_real_source", lambda: True)
+    monkeypatch.setattr(
+        boost_service,
+        "_plan_context",
+        lambda *args, **kwargs: {
+            "planStatus": "DELIVERY_OK",
+            "planBudget": 1000.0,
+            "balance": None,
+            "balanceState": "unknown",
+            "balanceError": "",
+            "balanceSource": "",
+            "activeTaskCount": count,
+            "activeTaskCountState": state,
+            "activeTaskCountError": "同抖音号在投任务数取数失败",
+            "error": "",
+        },
+    )
+
+    preview = boost_service.build_preview(
+        p1_db,
+        BoostPreviewRequest(
+            advertiserId=ADV_NORMAL,
+            planId="1234567890",
+            materialIds=["M1"],
+            budget=100,
+            duration=1,
+            controlType="live_boost",
+            targetType="live_screen",
+            roomMaterialId="987654321",
+        ),
+    )
+    codes = preview["blockerCodes"]
+    task_codes = {
+        "ACTIVE_TASK_LIMIT",
+        "ACTIVE_TASK_COUNT_PARTIAL",
+        "ACTIVE_TASK_COUNT_UNKNOWN",
+    }
+
+    if should_block:
+        assert expected_code in codes, (
+            f"P1-REAL-05：activeTaskCountState={state} / count={count} 必须阻断，"
+            f"期望阻断码 {expected_code}，实际 {codes}（取不到当成 0 个会放行超限追投）"
+        )
+        assert preview["blockers"], "P1-REAL-05：阻断必须带人话文案，不能只有码"
+    else:
+        assert not task_codes & set(codes), (
+            f"P1-REAL-05：计数完整且未达阈值时不应误拦，实际阻断码 {codes}"
         )

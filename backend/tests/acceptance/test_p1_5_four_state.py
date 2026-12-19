@@ -53,6 +53,18 @@ def test_p1_5_02_meta_system_exposes_auto_boost_real_execute(p1_client):
         "P1-5-02：boostRealExecute 必须反映后端真实配置"
     )
 
+    notice = payload.get(p1_contract.REAL_EXECUTE_NOTICE_FIELD)
+    assert isinstance(notice, str) and notice.strip(), (
+        f"P1-5-02：meta/system 缺少 {p1_contract.REAL_EXECUTE_NOTICE_FIELD} 文案，"
+        "四态标签没有可展示的说明，用户无法理解「未开启」的含义"
+    )
+    # 文案必须与开关现状一致：未全开时不能写「已开启」
+    both_on = bool(settings.auto_boost_real_execute) and bool(settings.boost_real_execute)
+    assert ("已开启" in notice) is both_on, (
+        f"P1-5-02：autoBoostNotice 文案与开关状态不一致（两开关全开={both_on}），"
+        f"实际 {notice!r}"
+    )
+
 
 @pytest.mark.parametrize(
     "auto_boost,boost,expected",

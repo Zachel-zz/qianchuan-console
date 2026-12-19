@@ -214,6 +214,16 @@ def p1_headers(p1_tokens):
 
 
 @pytest.fixture()
+def p1_qianchuan_mode(monkeypatch):
+    """把数据源切成 qianchuan（走真实取数分支），但不联网：source 由用例自己 monkeypatch。"""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "data_source", "qianchuan", raising=False)
+    monkeypatch.setattr(settings, "executor", "mock", raising=False)
+    return settings
+
+
+@pytest.fixture()
 def p1_client(p1_app, p1_session_factory, p1_users):
     """不进入 with 上下文：只挂依赖覆盖，不执行 lifespan。"""
 
