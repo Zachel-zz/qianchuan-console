@@ -142,6 +142,7 @@
         <h4 class="caliber-detail__title">报表契约自检</h4>
         <p class="caliber-detail__text">
           {{ contractError || `4 个乘方 topic 中 ${contractOkCount} 个字段声明可用。` }}
+          <template v-if="!contractError && contract?.reason">失败原因：{{ contract.reason }}</template>
         </p>
         <ul v-if="topicRows.length" class="caliber-detail__topics">
           <li
@@ -150,18 +151,24 @@
             data-testid="qc-banner-contract-topic"
             :data-topic="item.key"
             :data-state="item.ok ? 'ok' : 'error'"
+            :data-code="item.code || ''"
           >
             <div class="caliber-detail__topic-main">
               <span class="caliber-detail__topic-name">{{ item.key }}</span>
               <span :class="item.ok ? 'is-ok' : 'is-error'">
-                {{ item.ok ? '可用' : item.reason || '不可用' }}
+                {{ item.ok ? '可用' : '请求失败' }}
               </span>
             </div>
-            <div class="caliber-detail__topic-meta">
+            <div v-if="item.ok" class="caliber-detail__topic-meta">
               code {{ item.code || '—' }} · metrics {{ item.metrics.length }} ·
               dimensions {{ item.dimensions.length }} · max_day {{ item.maxDay || '—' }} ·
               raw {{ item.hasRaw ? '有' : '—' }}
               <template v-if="item.maxDayByHour">· max_day_by_hour {{ item.maxDayByHour }}</template>
+            </div>
+            <!-- 平台 code!=0：只给请求失败原因，不展示 0 个指标/维度，避免被读成「账号未绑定」 -->
+            <div v-else class="caliber-detail__topic-meta caliber-detail__topic-error">
+              请求失败 · code {{ item.code !== '' ? item.code : '—' }} ·
+              {{ item.reason || '上游未返回原因' }}
             </div>
           </li>
         </ul>
@@ -212,8 +219,9 @@ const load = async () => {
   if (contractResult.status === 'fulfilled') {
     const data = contractResult.value || {}
     contract.value = data
-    // 契约字段缺失（没有 status / topics）一律按自检不可用降级，不推断为可用
-    if (data.status !== 'ok') {
+    // ok / partial 都算「读到了有效自检」；只有全部失败（error）或缺 topics 才整体降级。
+    // partial 时保留 okCount，按实际成功数展示，不把参数错误算成 0%。
+    if (data.status !== 'ok' && data.status !== 'partial') {
       contractError.value = data.reason || '自检不可用'
     } else if (!Object.keys(data.topics || {}).length) {
       contractError.value = '自检不可用：响应缺少 topics'
@@ -338,6 +346,7 @@ const topicRows = computed(() => {
   }))
 })
 const contractOkCount = computed(() => topicRows.value.filter((item) => item.ok).length)
+const contractFailedCount = computed(() => topicRows.value.length - contractOkCount.value)
 const contractState = computed(() => {
   if (contractError.value) return 'unavailable'
   if (!contract.value) return 'loading'
@@ -346,7 +355,9 @@ const contractState = computed(() => {
 const contractText = computed(() => {
   if (contractError.value) return '自检不可用'
   if (!topicRows.value.length) return '读取中'
-  return `${contractOkCount.value}/${topicRows.value.length} 可用`
+  if (!contractFailedCount.value) return `${contractOkCount.value}/${topicRows.value.length} 可用`
+  // 部分失败按实际成功数展示，并显式标出失败项数量（平台 code!=0 不等于「未绑定」）
+  return `${contractOkCount.value}/${topicRows.value.length} 可用 · ${contractFailedCount.value} 项请求失败`
 })
 
 onMounted(load)
@@ -545,6 +556,11 @@ onMounted(load)
   margin-top: 2px;
   font-size: 11px;
   color: var(--qc-ink-4);
+}
+
+/* 请求失败项：用警告色写明 code 与原因，不与「0 个指标」混淆 */
+.caliber-detail__topic-error {
+  color: var(--qc-warning);
 }
 
 .caliber-detail__topic-name {

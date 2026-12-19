@@ -609,6 +609,16 @@ class QianchuanSource(MetricsSource):
     def fetch_report_config(self, advertiser_id: str, data_topic: str) -> dict:
         """按 data_topic 读取官方字段声明（metrics / dimensions / query_limit）。
 
+        官方文档（获取千川数据报表-可用维度和指标，2026-12-19 核对）：
+        - 路径 GET /open_api/v1.0/qianchuan/report/uni_promotion/config/get/
+        - 必填 advertiser_id（number）+ data_topics（string[]，数组，不是 data_topic）；
+        - Curl 示例 `--data-urlencode "data_topics=[\\"DATA_TOPICS\\"]"`，即按 JSON 数组字符串传；
+        - 返回 data.custom_config_datas[]，每条按 data_topic 分块给出 metrics / dimensions / query_limit。
+        之前传的是 `data_topic`（单数、裸字符串），平台直接 40000 报 data_topics 缺失，
+        四个 topic 全部拿不到声明，自检面板才会显示 metrics 0 / dimensions 0。
+
+        这里一次只传一个 topic：某项参数出错时只让该项失败，其余三项仍能按实际结果统计。
+
         只做自检：原样返回上游声明，不做字段猜测、不造假数据；
         无 token / 无 advertiser_id / 接口报错一律归一化成 SourceStatus，
         由调用方决定展示为「不可用」，不抛异常。
@@ -617,9 +627,16 @@ class QianchuanSource(MetricsSource):
             return {"status": SourceStatus.ERROR, "code": None, "message": "缺少千川 access_token"}
         if not advertiser_id:
             return {"status": SourceStatus.ERROR, "code": None, "message": "缺少 advertiser_id"}
+        if not data_topic:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少 data_topic"}
         return self._get_api(
             UNI_PROMOTION_CONFIG_PATH,
-            {"advertiser_id": advertiser_id, "data_topic": data_topic},
+            {
+                "advertiser_id": advertiser_id,
+                # data_topics 是 string[]：urlencode 不会把 Python list 序列化成 JSON 数组，
+                # 必须显式 dumps，否则会传成 "['TOPIC']" 这种非法格式
+                "data_topics": json.dumps([data_topic], ensure_ascii=False),
+            },
         )
 
     # ---------- 品牌投放消耗 ----------
