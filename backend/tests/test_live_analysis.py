@@ -635,3 +635,101 @@ def test_api_detail_permission_and_404(db, api_app):
     assert status == 403
     status, _ = _asgi_get(api_app, "/api/v1/live-analysis/sessions", "advertiserId=1001")
     assert status == 403
+
+
+def test_api_detail_disambiguates_same_room_by_stat_date(db, api_app):
+    """同一 roomId 跨天两场：不传参取最新，带 statDate 回到指定那天。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-x", datetime(2026, 12, 17, 20, 0), datetime(2026, 12, 17, 22, 0), cost=10)
+    _session(db, "1001", "room-x", datetime(2026, 12, 18, 20, 0), datetime(2026, 12, 18, 22, 0), cost=20)
+    api_app.dependency_overrides[get_current_user] = lambda: _user()
+
+    # 不传 statDate/startAt：保持现状，取最新一场
+    status, body = _asgi_get(api_app, "/api/v1/live-analysis/sessions/room-x", "advertiserId=1001")
+    assert status == 200
+    assert body["statDate"] == "2026-12-18"
+    assert body["sessionCost"] == 20
+    # 详情补齐账户名，前端头部不用拿 advertiserId 顶替
+    assert body["advertiserName"] == "账户一"
+
+    # 带 statDate + startAt：回到 12-17 那场
+    status, body = _asgi_get(
+        api_app,
+        "/api/v1/live-analysis/sessions/room-x",
+        "advertiserId=1001&statDate=2026-12-17&startAt=2026-12-17%2020%3A00%3A00",
+    )
+    assert status == 200
+    assert body["statDate"] == "2026-12-17"
+    assert body["sessionCost"] == 10
+    assert body["startAt"] == "2026-12-17 20:00:00"
+
+    # 只带 statDate 也能只在该天内定位
+    status, body = _asgi_get(
+        api_app, "/api/v1/live-analysis/sessions/room-x", "advertiserId=1001&statDate=2026-12-17"
+    )
+    assert status == 200
+    assert body["statDate"] == "2026-12-17"
+
+
+def test_api_detail_disambiguates_same_day_sessions_by_start_at(db, api_app):
+    """同一天同一个 roomId 两场：statDate 相同，必须靠 startAt 精确到点开的那一场。
+
+    注意：fact_live_room_session_metrics 的唯一键是 (advertiser_id, room_id, stat_date)，
+    同日同 roomId 只有一行指标（平台按天给），所以这里只给第一场写指标，
+    同日多场的区分看 dim 表的 startAt / 时间窗，不改指标存储口径。
+    """
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-y", datetime(2026, 12, 18, 9, 0), datetime(2026, 12, 18, 10, 0), cost=5)
+    _session(db, "1001", "room-y", datetime(2026, 12, 18, 20, 0), datetime(2026, 12, 18, 22, 0))
+    api_app.dependency_overrides[get_current_user] = lambda: _user()
+
+    # 只有 statDate：同一天多场，仍取该天最新一场
+    status, body = _asgi_get(
+        api_app, "/api/v1/live-analysis/sessions/room-y", "advertiserId=1001&statDate=2026-12-18"
+    )
+    assert status == 200
+    assert body["startAt"] == "2026-12-18 20:00:00"
+    assert body["durationMinutes"] == 120
+
+    # statDate + startAt：回到上午那场
+    status, body = _asgi_get(
+        api_app,
+        "/api/v1/live-analysis/sessions/room-y",
+        "advertiserId=1001&statDate=2026-12-18&startAt=2026-12-18%2009%3A00%3A00",
+    )
+    assert status == 200
+    assert body["startAt"] == "2026-12-18 09:00:00"
+    assert body["durationMinutes"] == 60
+    assert body["metrics"]["available"] is True
+
+    # 只带 startAt 不带 statDate 也能定位
+    status, body = _asgi_get(
+        api_app,
+        "/api/v1/live-analysis/sessions/room-y",
+        "advertiserId=1001&startAt=2026-12-18%2009%3A00%3A00",
+    )
+    assert status == 200
+    assert body["startAt"] == "2026-12-18 09:00:00"
+
+
+def test_api_detail_404_and_400_for_detail_key(db, api_app):
+    """带定位参数但不匹配 → 404；startAt 格式非法 → 400，不静默退回最新一场。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-z", datetime(2026, 12, 18, 20, 0), datetime(2026, 12, 18, 22, 0), cost=30)
+    api_app.dependency_overrides[get_current_user] = lambda: _user()
+
+    status, _ = _asgi_get(
+        api_app, "/api/v1/live-analysis/sessions/room-z", "advertiserId=1001&statDate=2026-12-17"
+    )
+    assert status == 404
+    status, _ = _asgi_get(
+        api_app,
+        "/api/v1/live-analysis/sessions/room-z",
+        "advertiserId=1001&startAt=2026-12-17%2020%3A00%3A00",
+    )
+    assert status == 404
+    status, body = _asgi_get(
+        api_app, "/api/v1/live-analysis/sessions/room-z", "advertiserId=1001&startAt=not-a-time"
+    )
+    assert status == 400
+    assert "startAt" in body["detail"]
