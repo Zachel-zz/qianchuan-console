@@ -63,6 +63,145 @@
       </el-button>
     </div>
 
+    <!-- 今日场次：由 today_live/room/get 落库，只补展示，不改历史日期上限与小时桶归因 -->
+    <section class="panel la__today" data-testid="live-analysis-today">
+      <div class="panel__head">
+        <h2 class="panel__title">
+          今日在播 / 今日场次
+          <span class="tag-soft">today_live</span>
+        </h2>
+        <div class="la__today-meta">
+          <span v-if="todayLiveCount" class="la__live-tag">
+            <i class="led" />
+            在播 {{ todayLiveCount }}
+          </span>
+          <span class="la__hint">{{ todayTotal }} 场</span>
+          <el-button size="small" :loading="todayLoading" @click="loadToday">刷新今日</el-button>
+        </div>
+      </div>
+
+      <p class="la__today-hint">
+        今日场次由 today_live/room/get 写入，实际开播时间取场次详情；
+        今日平台接口未给可用消耗 / GMV / ROI，本区不做金额展示，避免用 0 冒充。
+      </p>
+
+      <el-alert
+        v-if="todayError"
+        class="la__alert"
+        type="error"
+        :closable="false"
+        show-icon
+        title="今日场次加载失败"
+        data-testid="live-analysis-today-error"
+      >
+        <div class="la__alert-body">
+          <span class="la__alert-text">{{ todayError }}</span>
+          <el-button size="small" type="primary" plain @click="loadToday">重试</el-button>
+        </div>
+      </el-alert>
+
+      <el-alert
+        v-else-if="todayNotice"
+        class="la__alert"
+        :type="todayNotice.type"
+        :closable="false"
+        show-icon
+        :title="todayNotice.title"
+        data-testid="live-analysis-today-notice"
+      >
+        <div class="la__alert-body">
+          <span class="la__alert-text">{{ todayNotice.desc }}</span>
+          <el-button v-if="todayNotice.retry" size="small" type="primary" plain @click="loadToday">
+            重试
+          </el-button>
+        </div>
+      </el-alert>
+
+      <el-table
+        v-loading="todayLoading"
+        :data="todayRows"
+        class="la__table"
+        data-testid="live-analysis-today-table"
+        size="small"
+        row-key="rowKey"
+        @row-click="openDetail"
+      >
+        <el-table-column label="账户" min-width="118">
+          <template #default="{ row }">
+            <div class="la__account-cell">
+              <span class="la__account-name">{{ row.advertiserName || row.advertiserId }}</span>
+              <span class="la__sub mono">{{ row.advertiserId }}</span>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="room_id" min-width="200">
+          <template #default="{ row }">
+            <div class="la__room-text">
+              <span class="la__room-title" :title="row.roomTitle || row.roomId">
+                {{ row.roomTitle || '未命名直播间' }}
+              </span>
+              <span class="la__sub mono">roomId {{ row.roomId }}</span>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="实际开播时间（北京）" min-width="158">
+          <template #default="{ row }">
+            <div class="la__time">
+              <span class="num">{{ fullDateTime(row.startAt) }}</span>
+              <span class="la__sub">取场次详情实际开播</span>
+            </div>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="状态" min-width="96">
+          <template #default="{ row }">
+            <span class="la__status">
+              <i class="led" :class="statusDotClass(row.status)" />
+              {{ row.statusLabel || row.status || '未知' }}
+            </span>
+          </template>
+        </el-table-column>
+
+        <el-table-column label="在投计划数" min-width="116" align="right">
+          <template #header>
+            <el-tooltip
+              content="账户维度在投计划数（与账户汇总同源 activePlanCount）；今日场次接口不返回场次级计划数"
+              placement="top"
+              :show-after="120"
+            >
+              <span class="la__th-help">在投计划数</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <QcUnavailable
+              :value="planCountOf(row)"
+              :reason="planCountReason"
+              kind="pending"
+              format="number"
+            />
+          </template>
+        </el-table-column>
+
+        <template #empty>
+          <el-empty
+            class="la__empty"
+            :description="todayLoading ? '正在读取今日场次…' : '今日暂无 today_live 场次'"
+            :image-size="64"
+          >
+            <p v-if="!todayLoading" class="la__empty-hint">{{ todayEmptyHint }}</p>
+            <el-button v-if="!todayLoading" size="small" @click="loadToday">重新加载</el-button>
+          </el-empty>
+        </template>
+      </el-table>
+
+      <p v-if="todayTotal > todayRows.length" class="la__today-more">
+        共 {{ todayTotal }} 场，本区展示最近 {{ todayRows.length }} 场
+      </p>
+    </section>
+
+    <!-- 历史场次：昨日及之前 -->
     <el-alert
       v-if="error"
       class="la__alert"
@@ -73,7 +212,22 @@
       data-testid="live-analysis-error"
     >
       <div class="la__alert-body">
-        <span>{{ error }}</span>
+        <span class="la__alert-text">{{ error }}</span>
+        <el-button size="small" type="primary" plain @click="reload">重试</el-button>
+      </div>
+    </el-alert>
+
+    <el-alert
+      v-else-if="historyAlert"
+      class="la__alert"
+      :type="historyAlert.type"
+      :closable="false"
+      show-icon
+      :title="historyAlert.title"
+      data-testid="live-analysis-status-alert"
+    >
+      <div class="la__alert-body">
+        <span class="la__alert-text">{{ historyAlert.desc }}</span>
         <el-button size="small" type="primary" plain @click="reload">重试</el-button>
       </div>
     </el-alert>
@@ -92,7 +246,68 @@
         <h2 class="panel__title">直播场次</h2>
         <span class="tag-soft">{{ total }} 场</span>
       </div>
+
+      <!-- 40002 无权限不是「没有场次」：给明确空态 + 平台原文 + 重试，不留空白表格 -->
+      <div
+        v-if="historyEmptyState === 'permission'"
+        class="la__denied"
+        data-testid="live-analysis-permission-empty"
+      >
+        <el-icon class="la__denied-icon"><Lock /></el-icon>
+        <h3 class="la__denied-title">缺少直播场次报表权限</h3>
+        <p class="la__denied-desc">
+          千川 report/live_room/analysis/get 对所选账户返回无权限，昨日及之前的历史场次暂时取不到。
+          这不代表没有场次，也不代表消耗为 0；今日场次可在上方「今日在播 / 今日场次」查看。
+        </p>
+        <dl class="la__denied-meta">
+          <div>
+            <dt>平台返回</dt>
+            <dd class="mono">{{ platformCodeText }}</dd>
+          </div>
+          <div>
+            <dt>平台原文</dt>
+            <dd class="mono la__denied-message">{{ platformMessageText }}</dd>
+          </div>
+          <div>
+            <dt>处理建议</dt>
+            <dd>{{ permissionHintText }}</dd>
+          </div>
+        </dl>
+        <ul v-if="deniedAccounts.length > 1" class="la__denied-list">
+          <li v-for="item in deniedAccounts" :key="item.advertiserId">
+            <span class="mono">{{ accountLabel(item.advertiserId) }}</span>
+            <span>{{ item.message || '平台未返回错误原文' }}</span>
+          </li>
+        </ul>
+        <el-button type="primary" plain @click="reload">重试</el-button>
+      </div>
+
+      <div
+        v-else-if="historyEmptyState === 'partial'"
+        class="la__denied la__denied--partial"
+        data-testid="live-analysis-partial-empty"
+      >
+        <el-icon class="la__denied-icon"><WarningFilled /></el-icon>
+        <h3 class="la__denied-title">部分账户缺少直播场次报表权限</h3>
+        <p class="la__denied-desc">
+          {{ deniedAccounts.length }} / {{ historyAccountCount }} 个账户返回平台无权限（code=40002），
+          其余账户在所选范围内也没有已同步场次，因此列表为空；不代表消耗为 0。
+        </p>
+        <dl class="la__denied-meta">
+          <div>
+            <dt>平台原文</dt>
+            <dd class="mono la__denied-message">{{ platformMessageText }}</dd>
+          </div>
+          <div>
+            <dt>处理建议</dt>
+            <dd>{{ permissionHintText }}</dd>
+          </div>
+        </dl>
+        <el-button type="primary" plain @click="reload">重试</el-button>
+      </div>
+
       <el-table
+        v-else
         v-loading="loading"
         :data="rows"
         class="la__table"
@@ -201,12 +416,10 @@
           <el-empty
             v-if="!error"
             class="la__empty"
-            :description="loading ? '正在加载场次…' : '所选范围内没有场次'"
+            :description="historyEmptyDescription"
             :image-size="64"
           >
-            <p v-if="!loading" class="la__empty-hint">
-              场次由后台定时同步写入；接口正常返回但无数据不代表消耗为 0。可调整日期或账户后重试。
-            </p>
+            <p v-if="!loading" class="la__empty-hint">{{ historyEmptyHint }}</p>
             <el-button v-if="!loading" size="small" @click="reload">重新加载</el-button>
           </el-empty>
         </template>
@@ -239,15 +452,16 @@
 import { computed, onMounted, ref } from 'vue'
 
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
 import LiveSessionDrawer from '@/components/dashboard/LiveSessionDrawer.vue'
-import { fetchLiveAnalysisSessions } from '@/api/modules/ops'
+import { fetchLiveAnalysisSessions, fetchOverview } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import { PERIOD_OPTIONS } from '@/constants'
 import { useAccountStore } from '@/stores/account'
 import { addDays, formatDate, resolvePresetRange, todayOf } from '@/utils/dateRange'
 import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
-import { WarningFilled } from '@element-plus/icons-vue'
+import { Lock, WarningFilled } from '@element-plus/icons-vue'
 
 const accountStore = useAccountStore()
 
@@ -294,11 +508,241 @@ const pageSize = ref(10)
 const loading = ref(false)
 const error = ref('')
 const note = ref('')
+const dataStatus = ref(null)
+
+// 今日场次独立取数：列表接口本身支持 startDate=endDate=今天，
+// 但历史区仍固定只到昨天，两者互不影响
+const todayText = () => formatDate(todayOf())
+const todayRows = ref([])
+const todayTotal = ref(0)
+const todayLoading = ref(false)
+const todayError = ref('')
+const todayDataStatus = ref(null)
+const planCounts = ref({})
+const planCountError = ref('')
 
 const detailVisible = ref(false)
 const activeRow = ref(null)
 
 let loadSeq = 0
+let todaySeq = 0
+
+// ---------------- 历史场次的数据状态（含 40002 无权限） ----------------
+
+const historyStatus = computed(() => dataStatus.value?.status || '')
+const historyAccounts = computed(() => dataStatus.value?.accounts || [])
+const historyAccountCount = computed(() => historyAccounts.value.length)
+const deniedAccounts = computed(() =>
+  historyAccounts.value.filter((item) => item.status === 'permission_denied'),
+)
+const historyEmptyState = computed(() => {
+  if (rows.value.length) return 'none'
+  if (historyStatus.value === 'permission_denied') return 'permission'
+  if (historyStatus.value === 'partial') return 'partial'
+  return 'none'
+})
+
+const platformCodeText = computed(() =>
+  dataStatus.value?.platformCode ? `code=${dataStatus.value.platformCode}` : '平台未返回错误码',
+)
+const platformMessageText = computed(
+  () => dataStatus.value?.platformMessage || '平台未返回错误原文',
+)
+const permissionHintText = computed(
+  () =>
+    dataStatus.value?.hint ||
+    '需在千川开放平台为该应用申请直播场次报表接口权限后重试',
+)
+
+const accountLabel = (advertiserId) => {
+  const account = accountStore.accounts.find((item) => item.advertiserId === advertiserId)
+  return account?.name ? `${account.name}（${advertiserId}）` : advertiserId
+}
+
+// 有历史行时只给警示条；没有行时由专门的空态块/空态文案说明，避免重复
+const historyAlert = computed(() => {
+  const status = historyStatus.value
+  if (!dataStatus.value || !rows.value.length) return null
+  if (status === 'permission_denied') {
+    return {
+      type: 'warning',
+      title: '缺少直播场次报表权限',
+      desc: `以上 ${rows.value.length} 场来自此前成功同步，可能不完整。${platformMessageText.value}；${permissionHintText.value}`,
+    }
+  }
+  if (status === 'partial') {
+    return {
+      type: 'warning',
+      title: `部分账户缺少直播场次报表权限（${deniedAccounts.value.length}/${historyAccountCount.value}）`,
+      desc: `${deniedAccounts.value.map((item) => item.advertiserId).join('、')} 无权限：${platformMessageText.value}；${permissionHintText.value}`,
+    }
+  }
+  if (status === 'error') {
+    return {
+      type: 'error',
+      title: '场次同步失败',
+      desc: platformMessageText.value,
+    }
+  }
+  return null
+})
+
+const historyEmptyDescription = computed(() => {
+  if (loading.value) return '正在加载场次…'
+  const status = historyStatus.value
+  if (status === 'error') return '场次同步失败，暂无可展示场次'
+  if (status === 'partial') return '部分账户无权限，其余账户没有已同步场次'
+  if (status === 'unknown') return '尚无场次同步记录'
+  return '所选范围内没有场次'
+})
+
+const historyEmptyHint = computed(() => {
+  const status = historyStatus.value
+  if (status === 'error') {
+    return `平台原文：${platformMessageText.value}；空列表不代表消耗为 0。`
+  }
+  if (status === 'partial') {
+    return `无权限账户不会返回场次：${platformMessageText.value}`
+  }
+  if (status === 'unknown') return '场次由后台定时同步写入；尚无同步记录时列表为空。'
+  return '场次由后台定时同步写入；接口正常返回但无数据不代表消耗为 0。可调整日期或账户后重试。'
+})
+
+// ---------------- 今日场次 ----------------
+
+const todayStatus = computed(() => todayDataStatus.value?.status || '')
+const todayLiveCount = computed(
+  () => todayRows.value.filter((row) => String(row.status || '').toUpperCase() === 'LIVING').length,
+)
+
+const todayNotice = computed(() => {
+  const meta = todayDataStatus.value
+  if (!meta) return null
+  const status = meta.status || ''
+  if (status === 'permission_denied') {
+    const desc = [meta.hint, meta.platformMessage && `平台原文：${meta.platformMessage}`]
+      .filter(Boolean)
+      .join('；')
+    return {
+      type: 'warning',
+      title: todayRows.value.length
+        ? '场次报表无权限，今日场次来自 today_live'
+        : '缺少直播场次报表权限，今日场次依赖 today_live',
+      desc:
+        desc ||
+        '千川 report/live_room/analysis/get 返回 code=40002 无权限；今日场次改由 today_live/room/get 补充。',
+      retry: true,
+    }
+  }
+  if (status === 'partial') {
+    return {
+      type: 'warning',
+      title: '部分账户缺少直播场次报表权限',
+      desc: `${deniedAccounts.value.map((item) => item.advertiserId).join('、')} 无权限；今日场次仍由 today_live/room/get 补充。`,
+      retry: true,
+    }
+  }
+  if (status === 'error') {
+    return {
+      type: 'error',
+      title: '今日场次同步失败',
+      desc: meta.platformMessage || '今日场次同步异常，见后台同步日志。',
+      retry: true,
+    }
+  }
+  return null
+})
+
+const todayEmptyHint = computed(() => {
+  const status = todayStatus.value
+  if (status === 'permission_denied') {
+    return '场次报表无权限时今日场次改由 today_live/room/get 补充，调度每 30 分钟刷新一次；账户今日未开播或抖音号未授权时这里会为空，不代表消耗为 0。'
+  }
+  if (status === 'error') {
+    return '今日场次同步失败，见上方平台原文；可点击重试。'
+  }
+  return '今日场次由 today_live/room/get 定时写入；今日平台接口不返回可用消耗 / GMV / ROI，因此不展示金额。空列表不代表消耗为 0。'
+})
+
+const planCountOf = (row) => {
+  const value = planCounts.value[row.advertiserId]
+  return value === undefined ? null : value
+}
+
+const planCountReason = computed(() =>
+  planCountError.value
+    ? `在投计划数读取失败：${planCountError.value}`
+    : '账户在投计划数接口（/dashboard/overview）未返回该账户数值',
+)
+
+// 在投计划数取账户汇总同源字段 activePlanCount；今日场次接口没有场次级计划数，不自行推算
+const loadPlanCounts = async (items, seq) => {
+  const advertiserIds = [...new Set(items.map((item) => item.advertiserId).filter(Boolean))]
+  if (!advertiserIds.length) {
+    planCounts.value = {}
+    planCountError.value = ''
+    return
+  }
+  try {
+    const data = await fetchOverview(
+      {
+        advertiserIds: advertiserIds.join(','),
+        promotionScope: 'live',
+        period: 'today',
+      },
+      { silent: true },
+    )
+    if (seq !== todaySeq) return
+    const counts = {}
+    for (const account of data.accounts || []) {
+      const value = account.activePlanCount
+      if (value !== null && value !== undefined && Number.isFinite(Number(value))) {
+        counts[account.advertiserId] = Number(value)
+      }
+    }
+    planCounts.value = counts
+    planCountError.value = ''
+  } catch (err) {
+    if (seq !== todaySeq) return
+    planCounts.value = {}
+    planCountError.value = describeApiError(err)
+  }
+}
+
+const loadToday = async () => {
+  const seq = ++todaySeq
+  todayLoading.value = true
+  todayError.value = ''
+  try {
+    const data = await fetchLiveAnalysisSessions(
+      {
+        advertiserId: advertiserId.value || undefined,
+        startDate: todayText(),
+        endDate: todayText(),
+        page: 1,
+        pageSize: 50,
+      },
+      { silent: true },
+    )
+    if (seq !== todaySeq) return
+    todayRows.value = (data.items || []).map((item) => ({
+      ...item,
+      rowKey: `today-${item.advertiserId}-${item.roomId}-${item.startAt || ''}`,
+    }))
+    todayTotal.value = Number(data.total || 0)
+    todayDataStatus.value = data.dataStatus || null
+    loadPlanCounts(todayRows.value, seq)
+  } catch (err) {
+    if (seq !== todaySeq) return
+    todayRows.value = []
+    todayTotal.value = 0
+    todayDataStatus.value = null
+    planCounts.value = {}
+    todayError.value = describeApiError(err)
+  } finally {
+    if (seq === todaySeq) todayLoading.value = false
+  }
+}
 
 const dateParams = computed(() => {
   let range = null
@@ -338,22 +782,29 @@ const load = async () => {
     total.value = Number(data.total || 0)
     if (data.page) page.value = Number(data.page)
     if (data.pageSize) pageSize.value = Number(data.pageSize)
-    note.value = data.notes || ''
+    note.value = Array.isArray(data.notes) ? data.notes.join('；') : data.notes || ''
+    dataStatus.value = data.dataStatus || null
   } catch (err) {
     if (seq !== loadSeq) return
     rows.value = []
     total.value = 0
+    dataStatus.value = null
     error.value = describeApiError(err)
   } finally {
     if (seq === loadSeq) loading.value = false
   }
 }
 
-const reload = () => load()
+// 刷新同时更新今日与历史：今日场次是独立分区，不能因为历史日期上限而漏刷
+const reload = () => {
+  load()
+  loadToday()
+}
 
 const handleAccountChange = () => {
   page.value = 1
   load()
+  loadToday()
 }
 
 const handleDateChange = ({ period: nextPeriod, startDate, endDate }) => {
@@ -408,6 +859,11 @@ const shortDateTime = (text) => {
   return raw.length >= 16 ? `${raw.slice(5, 10)} ${raw.slice(11, 16)}` : raw
 }
 
+const fullDateTime = (text) => {
+  const raw = String(text || '')
+  return raw.length >= 16 ? raw.slice(0, 16) : raw || '-'
+}
+
 const isShort = (minutes) => Number(minutes) < 10
 
 const formatDuration = (minutes) => {
@@ -431,7 +887,10 @@ const STATUS_DOT = {
 }
 const statusDotClass = (status) => STATUS_DOT[status] || 'led--off'
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadToday()
+})
 </script>
 
 <style scoped>
@@ -623,6 +1082,147 @@ onMounted(load)
   display: flex;
   justify-content: flex-end;
   padding: 10px 12px;
+}
+
+/* ---------------- 今日在播 / 今日场次 ---------------- */
+
+.la__today {
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+
+.la__today-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.la__live-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid rgba(31, 138, 92, 0.35);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-success-soft);
+  color: var(--qc-success);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 19px;
+  white-space: nowrap;
+}
+
+.la__today-hint {
+  margin: 0;
+  padding: 8px 12px 0;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--qc-ink-3);
+}
+
+.la__today-more {
+  margin: 0;
+  padding: 8px 12px 10px;
+  font-size: 11.5px;
+  color: var(--qc-ink-3);
+}
+
+.la__th-help {
+  border-bottom: 1px dashed var(--qc-ink-3);
+  cursor: help;
+}
+
+.la__alert-text {
+  flex: 1;
+  min-width: 200px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+/* ---------------- 无权限 / 部分无权限空态 ---------------- */
+
+.la__denied {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 22px 24px 24px;
+  border-top: 1px solid var(--qc-line);
+  background: var(--qc-inset);
+}
+
+.la__denied--partial {
+  background: var(--qc-warning-soft);
+}
+
+.la__denied-icon {
+  font-size: 22px;
+  color: var(--qc-danger);
+}
+
+.la__denied--partial .la__denied-icon {
+  color: var(--qc-warning);
+}
+
+.la__denied-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--qc-ink);
+}
+
+.la__denied-desc {
+  max-width: 760px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--qc-ink-2);
+}
+
+.la__denied-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 860px;
+  margin: 2px 0;
+  font-size: 12px;
+}
+
+.la__denied-meta div {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+}
+
+.la__denied-meta dt {
+  flex: none;
+  width: 56px;
+  color: var(--qc-ink-3);
+}
+
+.la__denied-meta dd {
+  margin: 0;
+  color: var(--qc-ink-2);
+}
+
+.la__denied-message {
+  word-break: break-all;
+}
+
+.la__denied-list {
+  max-width: 860px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  line-height: 1.8;
+  color: var(--qc-ink-3);
+}
+
+.la__denied-list li {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 1100px) {

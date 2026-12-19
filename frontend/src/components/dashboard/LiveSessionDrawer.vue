@@ -24,6 +24,52 @@
       </el-alert>
 
       <template v-else-if="detail">
+        <!-- 场次同步数据状态：40002 无权限时详情也有 dataStatus，必须说清不是「没数据」 -->
+        <el-alert
+          v-if="detailDenied"
+          class="lsd__alert"
+          type="error"
+          :closable="false"
+          show-icon
+          title="缺少直播场次报表权限"
+          data-testid="live-session-permission-alert"
+        >
+          <div class="lsd__alert-body">
+            <span class="lsd__alert-text">{{ detailPermissionText }}</span>
+            <el-button size="small" type="primary" plain @click="load">重试</el-button>
+          </div>
+        </el-alert>
+
+        <el-alert
+          v-else-if="detailPartial"
+          class="lsd__alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="部分账户缺少直播场次报表权限"
+          data-testid="live-session-partial-alert"
+        >
+          <div class="lsd__alert-body">
+            <span class="lsd__alert-text">{{ detailPermissionText }}</span>
+            <el-button size="small" type="primary" plain @click="load">重试</el-button>
+          </div>
+        </el-alert>
+
+        <el-alert
+          v-else-if="detailError"
+          class="lsd__alert"
+          type="error"
+          :closable="false"
+          show-icon
+          title="场次同步失败"
+          data-testid="live-session-status-alert"
+        >
+          <div class="lsd__alert-body">
+            <span class="lsd__alert-text">{{ detailPermissionText }}</span>
+            <el-button size="small" type="primary" plain @click="load">重试</el-button>
+          </div>
+        </el-alert>
+
         <!-- 口径提示常驻：素材估算 / 场次平台口径 / token 校准前待校准 -->
         <div class="lsd__caliber" data-testid="live-session-caliber">
           <el-icon class="lsd__caliber-icon"><WarningFilled /></el-icon>
@@ -329,6 +375,7 @@ const PULL_STATUS_LABEL = {
   empty: '接口返回空',
   error: '拉取失败',
   missing: '尚未拉取',
+  permission_denied: '无权限（平台 40002）',
 }
 
 const STATUS_DOT = {
@@ -346,6 +393,21 @@ const drawerTitle = computed(() => {
 const statusDotClass = (status) => STATUS_DOT[status] || 'led--off'
 const isNumericId = (id) => /^\d+$/.test(String(id || ''))
 const metricsReady = computed(() => detail.value?.metrics?.available === true)
+
+// 详情数据状态：permission_denied / partial / error 都要单独说明，不能只留空白指标
+const detailDataStatus = computed(() => detail.value?.dataStatus || null)
+const detailDenied = computed(() => detailDataStatus.value?.status === 'permission_denied')
+const detailPartial = computed(() => detailDataStatus.value?.status === 'partial')
+const detailError = computed(() => detailDataStatus.value?.status === 'error')
+const detailPermissionText = computed(() => {
+  const meta = detailDataStatus.value
+  if (!meta) return ''
+  const parts = []
+  if (meta.platformCode) parts.push(`平台码 code=${meta.platformCode}`)
+  if (meta.platformMessage) parts.push(`平台原文：${meta.platformMessage}`)
+  if (meta.hint) parts.push(meta.hint)
+  return parts.join('；') || '平台未返回错误原文；指标显示「-」不代表 0。'
+})
 
 // 素材归因合计：最终契约用 attributedCost，materialCostSum 保留为别名
 const attributedCost = computed(
@@ -385,6 +447,8 @@ const materialCostDisplay = computed(() => {
 const platformCostDisplay = computed(() => {
   const data = detail.value
   if (!data) return '-'
+  // 平台场次值缺失、小时桶也没有可用消耗时显示「-」，不用 ¥0.00 冒充
+  if (hourBucketSum.value && !(Number(attributedCost.value) > 0)) return '-'
   return yuan(data.sessionCost)
 })
 
@@ -570,6 +634,13 @@ const load = async () => {
   gap: 12px;
   flex-wrap: wrap;
   font-size: 12px;
+}
+
+.lsd__alert-text {
+  flex: 1;
+  min-width: 200px;
+  line-height: 1.7;
+  word-break: break-word;
 }
 
 .lsd__caliber {
