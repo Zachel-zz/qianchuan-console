@@ -707,7 +707,7 @@ def test_unknown_join_materials_reason_codes_and_pagination(db):
     assert live_board_service.unknown_join_materials(db, [], page=1, page_size=10)["total"] == 0
 
 
-# ---------------- 40 个在投任务上限：按抖音号（账户）聚合 ----------------
+# ---------------- 40 个在投任务本地阈值：客户端按抖音号下的计划集合逐条求和（ad_id 必填） ----------------
 
 
 class _ControlTaskSource(qc.QianchuanSource):
@@ -800,7 +800,7 @@ def test_active_task_count_adapter_error_blocks_instead_of_passing(db, monkeypat
     assert result["activeTaskCount"] is None
     assert result["activeTaskCountState"] == "unavailable"
     assert "ACTIVE_TASK_COUNT_UNKNOWN" in result["blockerCodes"]
-    assert any("无法确认同抖音号在投任务数" in item for item in result["blockers"])
+    assert any("无法确认本账户（同一抖音号）在投任务数" in item for item in result["blockers"])
 
 
 def test_active_task_count_adapter_exception_also_blocks(db, monkeypatch):
@@ -819,7 +819,7 @@ def test_active_task_count_adapter_exception_also_blocks(db, monkeypatch):
     )
 
     assert "ACTIVE_TASK_COUNT_UNKNOWN" in result["blockerCodes"]
-    assert any("无法确认同抖音号在投任务数" in item for item in result["blockers"])
+    assert any("无法确认本账户（同一抖音号）在投任务数" in item for item in result["blockers"])
 
 
 def test_count_active_control_tasks_sums_scenes_per_plan():

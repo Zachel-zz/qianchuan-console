@@ -400,9 +400,9 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
     }
     if not _real_source() or not plan_id:
         if not _real_source():
-            ctx["activeTaskCountError"] = "当前为 mock 数据源，未统计同抖音号在投任务数"
+            ctx["activeTaskCountError"] = "当前为 mock 数据源，未统计本账户（同一抖音号）在投任务数"
         else:
-            ctx["activeTaskCountError"] = "未取到计划 ID，未统计同抖音号在投任务数"
+            ctx["activeTaskCountError"] = "未取到计划 ID，未统计本账户（同一抖音号）在投任务数"
         return ctx
     source = get_metrics_source(db)
     try:
@@ -453,7 +453,7 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
                 # 有计数但明确不完整 → degraded；完全没有计数 → unavailable。
                 ctx["activeTaskCountState"] = "degraded" if count is not None else "unavailable"
                 ctx["activeTaskCount"] = None if count is None else int(count)
-                ctx["activeTaskCountError"] = count_message or "同抖音号在投任务数取数失败"
+                ctx["activeTaskCountError"] = count_message or "本账户（同一抖音号）在投任务数取数失败"
             else:
                 ctx["activeTaskCount"] = int(count)
                 ctx["activeTaskCountState"] = "ok"
@@ -614,7 +614,7 @@ def build_preview(
         if ctx["activeTaskCountState"] == "unavailable":
             # 取数失败/不完整不能当成「0 个」放行：宁可拦一次让用户重试
             _block(
-                f"无法确认同抖音号在投任务数，请稍后重试（{ctx['activeTaskCountError']}）",
+                f"无法确认本账户（同一抖音号）在投任务数，请稍后重试（{ctx['activeTaskCountError']}）",
                 ACTIVE_TASK_STATE_BLOCKERS["unavailable"],
             )
         elif ctx["activeTaskCountState"] == "degraded":
