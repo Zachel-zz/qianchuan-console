@@ -10,6 +10,7 @@ from app.api.v1 import (
     creatives,
     dashboard,
     live,
+    live_analysis,
     m0,
     refresh,
     system,
@@ -21,6 +22,7 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(live.router)
+api_router.include_router(live_analysis.router)
 api_router.include_router(creatives.router)
 api_router.include_router(catalog_library.router)
 api_router.include_router(refresh.router)
