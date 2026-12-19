@@ -17,6 +17,7 @@ from app.db.session import get_db
 from app.models.rbac import User
 from app.schemas import SyncRequest
 from app.services.audit_service import write_audit
+from app.services.contract_service import fetch_contract
 from app.services.feishu_bot_service import snapshot as feishu_bot_snapshot
 from app.services.sync_service import sync_date, sync_recent_days
 
@@ -225,6 +226,8 @@ def system_meta():
         "maxBatchSize": settings.max_batch_size,
         "hourlyCallLimit": settings.account_hourly_call_limit,
         "cooldownSeconds": settings.plan_cooldown_seconds,
+        # 报表分区：乘方期间 OVER_ALL_DATA / 全域期间 UNI_DATA / 合并 ALL_DATA
+        "reportDataPeriod": settings.report_data_period,
         # 千川回源闸门实时状态：熔断时前端顶部提示
         "qcGate": limiter.snapshot(),
         # 账户余额 / 日预算 / ROI 目标：三个不同来源，缺失时前端显示「— 不可用」
@@ -279,6 +282,19 @@ def system_meta():
             },
         },
     }
+
+
+@router.get("/system/contract")
+def report_contract(
+    force: bool = Query(default=False, description="忽略进程内缓存，强制回源"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """乘方报表契约自检：4 个 topic 的 metrics / dimensions / query_limit.max_day。
+
+    只读；上游失败时返回 status=error + reason，不猜测字段、不造假数据。
+    """
+    return fetch_contract(db, force=force)
 
 
 @router.get("/meta/permissions")

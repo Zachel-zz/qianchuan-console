@@ -35,6 +35,8 @@ from app.datasource.base import MetricRow, MetricsSource, SourceResult, SourceSt
 from app.models.advertising import Advertiser
 
 UNI_PROMOTION_DATA_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/data/get/"
+# 报表字段声明：按 data_topic 返回 metrics / dimensions / query_limit（只读自检用）
+UNI_PROMOTION_CONFIG_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/config/get/"
 # 全域计划列表：必须传 adlab_scene=OVERALL_PROJECT（默认只查 UNI_PROJECT）与今日时间窗
 UNI_PROMOTION_LIST_PATH = "/open_api/v1.0/qianchuan/uni_promotion/list/"
 ROOM_MATERIAL_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/material/get/"
@@ -47,6 +49,9 @@ CONTROL_TASK_DURATION_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_
 CONTROL_TASK_STATUS_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_task/status/update/"
 # 新建商品全域推广计划（VIDEO_PROM_GOODS）：uni_aweme/ad/create，product_ids 一次 1~30 个商品
 PRODUCT_PLAN_CREATE_PATH = "/open_api/v1.0/qianchuan/uni_aweme/ad/create/"
+# 乘方主线新建商品计划：overall_video/create。请求体为契约 v1.1 §2.3
+# （product_ids + delivery_setting.overall_cost_items + multi_product_creative_list）
+PRODUCT_OVERALL_VIDEO_CREATE_PATH = "/open_api/v1.0/qianchuan/overall_video/create/"
 # 千川账户下授权抖音号列表（本店 + 达人），新建计划选择投放抖音号
 AWEME_AUTHORIZED_PATH = "/open_api/v1.0/qianchuan/aweme/authorized/get/"
 # 一键控量：创建 / 暂停。只读查询接口（smart_control/list|get|detail）实测全部 404，
@@ -348,6 +353,7 @@ class QianchuanSource(MetricsSource):
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
+            "data_period": settings.report_data_period,
             "dimensions": json.dumps([HOURLY_DIMENSION]),
             "metrics": json.dumps([cost_field]),
             "filters": json.dumps([]),
@@ -495,6 +501,7 @@ class QianchuanSource(MetricsSource):
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
+            "data_period": settings.report_data_period,
             "dimensions": json.dumps([]),
             "metrics": json.dumps([cost_field] + COMMON_METRICS),
             "filters": json.dumps([]),
@@ -552,6 +559,23 @@ class QianchuanSource(MetricsSource):
                 limiter.sleep_backoff(attempt + 1, base=1.0, cap=8.0)
 
         return {"status": SourceStatus.ERROR, "code": None, "message": last_error}
+
+    # ---------- 报表契约自检（config/get） ----------
+    def fetch_report_config(self, advertiser_id: str, data_topic: str) -> dict:
+        """按 data_topic 读取官方字段声明（metrics / dimensions / query_limit）。
+
+        只做自检：原样返回上游声明，不做字段猜测、不造假数据；
+        无 token / 无 advertiser_id / 接口报错一律归一化成 SourceStatus，
+        由调用方决定展示为「不可用」，不抛异常。
+        """
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少千川 access_token"}
+        if not advertiser_id:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少 advertiser_id"}
+        return self._get_api(
+            UNI_PROMOTION_CONFIG_PATH,
+            {"advertiser_id": advertiser_id, "data_topic": data_topic},
+        )
 
     # ---------- 品牌投放消耗 ----------
     def fetch_brand_cost(self, advertiser_id: str, start_date: date, end_date: date) -> dict:
@@ -878,7 +902,7 @@ class QianchuanSource(MetricsSource):
     def fetch_control_tasks(
         self,
         advertiser_id: str,
-        plan_id: str,
+        plan_id: str | None,
         marketing_goal: str,
         scene: str = "",
         include_inactive: bool = False,
@@ -889,7 +913,8 @@ class QianchuanSource(MetricsSource):
         """拉取某条全域计划下的调控任务。
 
         scene 官方仅支持 MATERIAL_ADD_BUDGET（素材追投）/ SMART_BOOST（一键起量）；
-        不传则两者都查。
+        不传则两者都查。plan_id 传 None/空串时不带 ad_id，按账户（=同一抖音号）
+        维度统计，用于「同一抖音号 40 个在投任务」的上限判定。
 
         默认口径：只返回当前调控中（task_status=PROCESSING）的任务，不限创建时间。
         控成本追投的 duration 是 87672 这类长期占位值，创建时间可能很早，按创建时间
@@ -921,11 +946,13 @@ class QianchuanSource(MetricsSource):
             base = {
                 "advertiser_id": advertiser_id,
                 "marketing_goal": marketing_goal,
-                "ad_id": plan_id,
                 "scene": item_scene,
                 "start_time": f"{today.isoformat()} 00:00:00",
                 "end_time": f"{today.isoformat()} 23:59:59",
             }
+            # plan_id 为空 = 账户（同一抖音号）维度：官方 ad_id 为可选筛选，不传即全账户
+            if plan_id:
+                base["ad_id"] = plan_id
             rows: list[dict] = []
             if include_inactive:
                 if not only_disabled:
@@ -988,6 +1015,53 @@ class QianchuanSource(MetricsSource):
                 "messages": messages,
             },
         }
+
+    def count_active_control_tasks(
+        self, advertiser_id: str, marketing_goal: str, max_wait: float | None = None
+    ) -> tuple[int | None, bool, str]:
+        """统计账户（=同一抖音号）下在投（PROCESSING）的调控任务数。
+
+        一个千川投放账户只对应一个抖音号，因此「同一抖音号 40 个在投任务」上限
+        必须按账户聚合，不能只数单条计划。
+
+        返回 (count, partial, message)：
+        - 成功：(任务数, False, "")；
+        - 失败或结果不完整：(None, True, 原因)，调用方不得当作 0 放行。
+        """
+        if not self.access_token:
+            return None, True, "缺少千川 access_token"
+        if marketing_goal not in ("LIVE_PROM_GOODS", "VIDEO_PROM_GOODS"):
+            return None, True, "marketing_goal 需为 LIVE_PROM_GOODS 或 VIDEO_PROM_GOODS"
+        today = date.today()
+        deadline = time.monotonic() + max_wait if max_wait is not None else None
+        task_keys: set[str] = set()
+        messages: list[str] = []
+        for item_scene in CONTROL_SCENES:
+            page_wait = None
+            if deadline is not None:
+                page_wait = max(0.0, deadline - time.monotonic())
+            # strict=True：翻页超过上限视为结果不完整，宁可报错也不能少算
+            result = self._fetch_task_pages(
+                {
+                    "advertiser_id": advertiser_id,
+                    "marketing_goal": marketing_goal,
+                    "scene": item_scene,
+                    "start_time": f"{today.isoformat()} 00:00:00",
+                    "end_time": f"{today.isoformat()} 23:59:59",
+                },
+                {"task_status": CONTROL_TASK_ACTIVE},
+                strict=True,
+                max_wait=page_wait,
+            )
+            if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
+                messages.append(result.get("message") or f"{item_scene} 在投任务拉取失败")
+                continue
+            for index, task in enumerate(result.get("rows") or []):
+                task_key = str(task.get("id") or task.get("task_id") or "")
+                task_keys.add(task_key or f"{item_scene}:{index}")
+        if messages:
+            return None, True, "；".join(messages)
+        return len(task_keys), False, ""
 
     def fetch_control_tasks_with_metrics(
         self,
@@ -1219,6 +1293,27 @@ class QianchuanSource(MetricsSource):
         return self._get_api("/open_api/2/tools/aweme_category_top_author/get/", params)
 
     # ---------- 调控任务写入 ----------
+    def create_overall_video_plan(self, advertiser_id: str, payload: dict) -> dict:
+        """新建乘方商品计划（overall_video/create）。
+
+        payload 为契约 v1.1 §2.3 的请求体（不含 advertiser_id，由本方法统一补）。
+        失败原样返回平台 code/message，不伪造成功；成功时归一化出 adId。
+        """
+        result = self._post_api(
+            PRODUCT_OVERALL_VIDEO_CREATE_PATH,
+            {"advertiser_id": int(advertiser_id), **payload},
+        )
+        if result["status"] != SourceStatus.OK:
+            return result
+        data = result.get("data") or {}
+        ad_id = data.get("ad_id") or data.get("id")
+        return {
+            "status": SourceStatus.OK,
+            "code": 0,
+            "data": {**data, "adId": str(ad_id) if ad_id else ""},
+            "requestId": result.get("requestId", ""),
+        }
+
     def create_product_plan(self, payload: dict) -> dict:
         """新建商品全域推广计划。payload 为官方 uni_aweme/ad/create 的原始 JSON 字段。
 
@@ -1886,6 +1981,7 @@ class QianchuanSource(MetricsSource):
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
+            "data_period": settings.report_data_period,
             "dimensions": json.dumps([]),
             "metrics": json.dumps([cost_field] + COMMON_METRICS),
             "filters": json.dumps([]),

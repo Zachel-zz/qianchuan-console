@@ -437,6 +437,7 @@ def _fetch_source_rows(
             {
                 "advertiser_id": advertiser_id,
                 "data_topic": source["topic"],
+                "data_period": settings.report_data_period,
                 "dimensions": json.dumps(source["dimensions"]),
                 "metrics": json.dumps(metric_fields),
                 "filters": json.dumps(filters),
@@ -503,6 +504,7 @@ def _report_rows_with_filters(
             {
                 "advertiser_id": advertiser_id,
                 "data_topic": topic,
+                "data_period": settings.report_data_period,
                 "dimensions": json.dumps(dimensions),
                 "metrics": json.dumps(metrics),
                 "filters": json.dumps(filters or []),

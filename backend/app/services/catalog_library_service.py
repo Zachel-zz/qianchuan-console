@@ -29,6 +29,7 @@ from app.models.catalog import (
     FactMaterialDaily,
     FactPlanProductDaily,
 )
+from app.core.config import settings
 from app.core.metric_fields import (
     NET_SETTLE_ROI_FIELD,
     NET_SETTLE_ROI_LABEL,
@@ -74,6 +75,7 @@ def _report_range_totals(
                 {
                     "advertiser_id": str(advertiser_id),
                     "data_topic": "OVERALL_ROI_PRODUCT_PROJECT",
+                    "data_period": settings.report_data_period,
                     "dimensions": "[]",
                     "metrics": json.dumps(_REPORT_GAP_FIELDS),
                     "filters": "[]",
@@ -2228,6 +2230,118 @@ def _match_plan_type(row: dict, plan_type: str) -> bool:
     return True
 
 
+# 乘方商品计划（overall_video/create）的成本项枚举：契约 v1.1 §2.3 的
+# delivery_setting.overall_cost_items，每项 = 一个成本项 + 取值；按现有创编输入映射。
+OVERALL_COST_ITEM_BUDGET = "BUDGET"
+OVERALL_COST_ITEM_ROI2 = "ROI2_GOAL"
+
+
+def _overall_creative_list(
+    product_ids: list[str], creative_list: list[dict] | None
+) -> list[dict]:
+    """把前端选中的素材/视频映射成 multi_product_creative_list。
+
+    只接受已有输入能表达的形状：每条创意归属一个商品，带视频/标题素材 ID。
+    纯 ID 列表（字符串/数字）在多品场景无法归属，直接拒绝而不是猜。
+    """
+    entries: list[dict] = []
+    for raw in creative_list or []:
+        if isinstance(raw, (str, int)):
+            if len(product_ids) != 1:
+                raise ValueError(
+                    "多商品场景下创意素材需按商品归属提交（creativeList 每项需带 productId）"
+                )
+            entries.append(
+                {
+                    "product_id": int(product_ids[0]),
+                    "video_material_ids": [int(raw)],
+                    "title_material_ids": [],
+                }
+            )
+            continue
+        if not isinstance(raw, dict):
+            continue
+        product_id = raw.get("productId") or raw.get("product_id") or ""
+        if not product_id and len(product_ids) == 1:
+            product_id = product_ids[0]
+        video_ids = (
+            raw.get("videoMaterialIds")
+            or raw.get("video_material_ids")
+            or raw.get("materialIds")
+            or raw.get("material_ids")
+            or []
+        )
+        title_ids = raw.get("titleMaterialIds") or raw.get("title_material_ids") or []
+        if not product_id or not video_ids:
+            continue
+        entries.append(
+            {
+                "product_id": int(product_id),
+                "video_material_ids": [int(item) for item in video_ids],
+                "title_material_ids": [int(item) for item in title_ids],
+            }
+        )
+    return entries
+
+
+def _overall_video_payload(
+    product_ids: list[str],
+    *,
+    aweme_id: str,
+    name: str,
+    delivery_setting: dict,
+    creative_list: list[dict] | None,
+) -> dict:
+    """契约 v1.1 §2.3 请求体：现有创编输入 → overall_video/create。
+
+    只映射已有输入；必填项没有来源时抛 ValueError 列出缺哪一项，绝不下发空值。
+    创意列表允许为空：当前创编页走智能优选，不强制选素材；空值时不传该字段，
+    由平台按商品自动匹配（需真实环境验证一次）。
+    """
+    missing: list[str] = []
+    if not aweme_id:
+        missing.append("投放抖音号（awemeId）")
+    roi2_goal = delivery_setting.get("roi2_goal")
+    if roi2_goal is None:
+        missing.append("支付ROI目标（deliverySetting.roi2_goal）")
+    creatives = _overall_creative_list(product_ids, creative_list)
+    if missing:
+        raise ValueError("新建乘方商品计划缺少必要输入：请补充 " + "、".join(missing))
+
+    bid_type = str(delivery_setting.get("smart_bid_type") or "").strip()
+    if bid_type and bid_type != "SMART_BID_CUSTOM":
+        # 放量投放无法用乘方商品创编表达，前置拒绝而不是静默降级
+        raise ValueError(
+            f"乘方商品计划不支持放量投放（smart_bid_type={bid_type}），请改为控成本投放"
+        )
+
+    overall_cost_items = [
+        {"cost_item": OVERALL_COST_ITEM_ROI2, "roi2_goal": float(roi2_goal)}
+    ]
+    budget = delivery_setting.get("budget")
+    if budget is not None:
+        overall_cost_items.insert(
+            0, {"cost_item": OVERALL_COST_ITEM_BUDGET, "budget": float(budget)}
+        )
+    new_delivery: dict = {"overall_cost_items": overall_cost_items}
+    # 以下都是现有表单已有的开关/排期，字段名与旧接口一致，原样带上
+    for key in ("qcpx_mode", "video_schedule_type", "start_time", "end_time"):
+        if delivery_setting.get(key) not in (None, ""):
+            new_delivery[key] = delivery_setting[key]
+
+    payload: dict = {
+        "marketing_goal": "VIDEO_PROM_GOODS",
+        "aweme_id": int(aweme_id),
+        "product_ids": [int(pid) for pid in product_ids],
+        "delivery_setting": new_delivery,
+    }
+    if creatives:
+        payload["multi_product_creative_list"] = creatives
+    if name:
+        payload["name"] = name
+    return payload
+
+
 def create_product_plan(
     db: Session,
     user,
@@ -2237,11 +2351,13 @@ def create_product_plan(
     aweme_id: str = "",
     name: str = "",
     delivery_setting: dict | None = None,
+    creative_list: list[dict] | None = None,
 ) -> dict:
     """创建商品全域推广计划（预留批量：product_ids 一次 1~30 个）。
 
-    直接透传千川 uni_aweme/ad/create，业务层只做商品数与权限的最小校验，
-    后续版本基于数据反馈 / AI 判断批量选品后复用同一入口。
+    写接口按 settings.product_plan_create_api 切换：
+    - overall_video（默认，乘方主线）：契约 v1.1 §2.3 请求体；
+    - uni_aweme（回滚/本地验证）：旧全域创编，delivery_setting 原样透传。
     """
     from app.datasource.base import SourceStatus
     from app.datasource.factory import get_metrics_source
@@ -2252,19 +2368,38 @@ def create_product_plan(
     if not product_ids or len(product_ids) > 30:
         raise ValueError("商品数量需在 1~30 之间")
     source = get_metrics_source(db)
-    if not hasattr(source, "create_product_plan"):
-        raise RuntimeError("当前数据源（mock）不支持创建商品计划")
-    payload: dict = {
-        "advertiser_id": int(advertiser_id),
-        "marketing_goal": "VIDEO_PROM_GOODS",
-        "product_ids": [int(pid) for pid in product_ids],
-        "delivery_setting": delivery_setting or {},
-    }
-    if aweme_id:
-        payload["aweme_id"] = int(aweme_id)
-    if name:
-        payload["name"] = name
-    result = source.create_product_plan(payload)
+    api = (settings.product_plan_create_api or "").strip().lower()
+    if api == "uni_aweme":
+        if not hasattr(source, "create_product_plan"):
+            raise RuntimeError("当前数据源（mock）不支持创建商品计划")
+        payload: dict = {
+            "advertiser_id": int(advertiser_id),
+            "marketing_goal": "VIDEO_PROM_GOODS",
+            "product_ids": [int(pid) for pid in product_ids],
+            "delivery_setting": delivery_setting or {},
+        }
+        if aweme_id:
+            payload["aweme_id"] = int(aweme_id)
+        if name:
+            payload["name"] = name
+        result = source.create_product_plan(payload)
+        message = "已创建商品推广计划"
+    elif api == "overall_video":
+        if not hasattr(source, "create_overall_video_plan"):
+            raise RuntimeError("当前数据源（mock）不支持创建乘方商品计划")
+        payload = _overall_video_payload(
+            product_ids,
+            aweme_id=aweme_id,
+            name=name,
+            delivery_setting=delivery_setting or {},
+            creative_list=creative_list,
+        )
+        result = source.create_overall_video_plan(advertiser_id, payload)
+        message = "已创建乘方商品推广计划"
+    else:
+        raise RuntimeError(
+            f"PRODUCT_PLAN_CREATE_API 取值不支持：{api}（可选 overall_video / uni_aweme）"
+        )
     if result.get("status") != SourceStatus.OK:
         raise RuntimeError(result.get("message") or "创建商品计划失败")
     data = result.get("data") or {}
@@ -2272,7 +2407,7 @@ def create_product_plan(
         "advertiserId": advertiser_id,
         "adId": data.get("adId") or "",
         "requestId": result.get("requestId", ""),
-        "message": "已创建商品推广计划",
+        "message": message,
     }
 
 

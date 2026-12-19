@@ -1,0 +1,1778 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>千川自动化产品规划与现状评估 · qianchuan-console</title>
+<style>
+  :root{
+    --ink:#17232b; --ink2:#46565f; --ink3:#72838c;
+    --line:#dde5e7; --line2:#eef2f3; --bg:#f5f7f7; --card:#fff;
+    --primary:#17415e; --primary-soft:#e8eef3;
+    --ok:#1f7a4d; --ok-soft:#e6f3ec;
+    --warn:#8a6100; --warn-soft:#fbf1dc;
+    --danger:#b3261e; --danger-soft:#fbeae8;
+    --miss:#6b4c7a; --miss-soft:#f0e9f3;
+    --radius:8px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:14px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  a{color:var(--primary);text-decoration:none}
+  code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:11.5px; background:#eef2f4; color:#2c3e48;
+    padding:1px 5px; border-radius:4px; word-break:break-word; overflow-wrap:anywhere;
+  }
+  .wrap{max-width:1180px;margin:0 auto;padding:0 28px 80px}
+  /* ---------- header ---------- */
+  header.hero{
+    background:linear-gradient(180deg,#ffffff 0%,#f2f6f7 100%);
+    border-bottom:1px solid var(--line);
+    padding:52px 0 36px; margin-bottom:34px;
+  }
+  .hero__inner{max-width:1180px;margin:0 auto;padding:0 28px}
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:8px;
+    font-size:11px;letter-spacing:.16em;color:var(--ink3);
+    text-transform:uppercase;margin-bottom:14px;
+  }
+  .eyebrow::before{content:"";width:22px;height:1px;background:var(--ink3)}
+  h1{font-size:32px;line-height:1.28;margin:0 0 10px;letter-spacing:-.02em;font-weight:700}
+  .sub{font-size:15px;color:var(--ink2);margin:0 0 22px;max-width:820px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:12px;color:var(--ink3)}
+  .meta b{color:var(--ink2);font-weight:600}
+  /* ---------- layout ---------- */
+  .grid{display:grid;grid-template-columns:196px minmax(0,1fr);gap:36px;align-items:start}
+  nav.toc{position:sticky;top:20px;font-size:12.5px}
+  nav.toc p{margin:0 0 8px;font-size:10.5px;letter-spacing:.14em;color:var(--ink3)}
+  nav.toc a{display:block;padding:4px 0 4px 10px;border-left:2px solid transparent;color:var(--ink2)}
+  nav.toc a:hover{color:var(--primary);border-left-color:var(--line)}
+  nav.toc a.sub2{padding-left:22px;font-size:12px;color:var(--ink3)}
+  /* ---------- sections ---------- */
+  section{margin:0 0 46px;scroll-margin-top:20px}
+  h2{
+    font-size:21px;margin:0 0 6px;letter-spacing:-.01em;
+    padding-bottom:10px;border-bottom:1px solid var(--line);
+  }
+  h2 .num{color:var(--ink3);font-weight:500;margin-right:8px;font-size:16px}
+  h3{font-size:15.5px;margin:26px 0 8px}
+  h4{font-size:13.5px;margin:18px 0 6px;color:var(--ink2)}
+  p{margin:0 0 10px}
+  .lead{color:var(--ink2);font-size:13.5px;margin:8px 0 16px}
+  ul,ol{margin:0 0 12px;padding-left:20px}
+  li{margin:3px 0}
+  /* ---------- callouts ---------- */
+  .callout{
+    background:var(--card);border:1px solid var(--line);border-left:3px solid var(--primary);
+    border-radius:var(--radius);padding:14px 18px;margin:14px 0;font-size:13.5px;color:var(--ink2);
+  }
+  .callout strong{color:var(--ink)}
+  .callout.warn{border-left-color:#c99a2e;background:#fffdf7}
+  .callout.danger{border-left-color:var(--danger);background:#fffaf9}
+  /* ---------- KPI ---------- */
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:16px 0 8px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+  .kpi .v{font-size:24px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums}
+  .kpi .l{font-size:11.5px;color:var(--ink3);margin-top:4px}
+  .kpi.ok .v{color:var(--ok)} .kpi.part .v{color:var(--warn)} .kpi.miss .v{color:var(--miss)}
+  /* ---------- tables ---------- */
+  .tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);margin:12px 0 6px}
+  table{border-collapse:collapse;width:100%;font-size:12.5px;min-width:720px}
+  th{
+    text-align:left;font-weight:600;font-size:11.5px;color:var(--ink3);
+    background:#f7f9f9;border-bottom:1px solid var(--line);padding:9px 12px;white-space:nowrap;
+  }
+  td{padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:#fafcfc}
+  td.c,th.c{text-align:center}
+  .small{font-size:11.5px;color:var(--ink3)}
+  /* ---------- pills ---------- */
+  .pill{
+    display:inline-block;font-size:10.5px;line-height:1.6;padding:1px 8px;border-radius:20px;
+    white-space:nowrap;font-weight:600;letter-spacing:.02em;
+  }
+  .p-done{background:var(--ok-soft);color:var(--ok)}
+  .p-part{background:var(--warn-soft);color:var(--warn)}
+  .p-miss{background:var(--miss-soft);color:var(--miss)}
+  .p-na{background:#edf0f1;color:var(--ink3)}
+  /* ---------- flywheel ---------- */
+  .flow{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin:18px 0 6px}
+  .flow__step{
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:12px 10px;position:relative;
+  }
+  .flow__step .n{font-size:10.5px;color:var(--ink3);font-variant-numeric:tabular-nums}
+  .flow__step .t{font-size:12.5px;font-weight:700;margin-top:2px;line-height:1.4}
+  .flow__step .s{font-size:10.5px;color:var(--ink3);margin-top:6px}
+  .flow__step.now{border-color:var(--primary);background:var(--primary-soft)}
+  .flow__step.now::after{
+    content:"当前主战场";position:absolute;top:-9px;right:8px;background:var(--primary);color:#fff;
+    font-size:9.5px;padding:1px 7px;border-radius:10px;letter-spacing:.04em;
+  }
+  .flow__step.gap{border-style:dashed}
+  /* ---------- maturity ---------- */
+  .mat{display:grid;grid-template-columns:120px 1fr 44px;gap:10px 14px;align-items:center;margin:14px 0}
+  .mat__l{font-size:12.5px;color:var(--ink2)}
+  .mat__bar{display:flex;gap:3px}
+  .mat__bar i{height:7px;flex:1;background:#e9eef0;border-radius:2px;display:block}
+  .mat__bar i.on{background:var(--primary)}
+  .mat__bar i.on.warn{background:#c99a2e}
+  .mat__n{font-size:11.5px;color:var(--ink3);text-align:right;font-variant-numeric:tabular-nums}
+  /* ---------- cards ---------- */
+  .cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:14px 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .card h4{margin:0 0 6px;color:var(--ink);font-size:13.5px;display:flex;justify-content:space-between;gap:8px}
+  .card p{font-size:12.5px;color:var(--ink2);margin:0 0 8px}
+  .card .kv{font-size:11.5px;color:var(--ink3)}
+  .card .kv b{color:var(--ink2);font-weight:600}
+  .tag{font-size:10px;letter-spacing:.06em;padding:1px 7px;border-radius:3px;background:#eef2f4;color:var(--ink2);font-weight:600}
+  .tag.p0{background:var(--danger-soft);color:var(--danger)}
+  .tag.p1{background:var(--warn-soft);color:var(--warn)}
+  .tag.p2{background:#eaf0f4;color:var(--primary)}
+  /* ---------- wireframe ---------- */
+  pre.wire{
+    background:#0f1a21;color:#c9d6dd;border-radius:var(--radius);
+    padding:16px 18px;overflow-x:auto;font-size:11.5px;line-height:1.75;margin:12px 0;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  pre.wire b{color:#eaf2f6}
+  pre.wire u{color:#8fd0a9;text-decoration:none}
+  /* ---------- misc ---------- */
+  .quote{
+    border-left:2px solid var(--line);padding:4px 0 4px 14px;color:var(--ink2);
+    font-size:12.5px;margin:10px 0;
+  }
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .ev{font-size:11.5px;color:var(--ink3);line-height:1.8}
+  .ev code{font-size:11px}
+  hr{border:0;border-top:1px solid var(--line);margin:28px 0}
+  footer{border-top:1px solid var(--line);padding-top:18px;font-size:11.5px;color:var(--ink3)}
+  @media (max-width:980px){
+    .grid{grid-template-columns:1fr}
+    nav.toc{display:none}
+    .kpis{grid-template-columns:repeat(2,1fr)}
+    .flow{grid-template-columns:repeat(3,1fr)}
+    .cards{grid-template-columns:1fr}
+    .grid2{grid-template-columns:1fr}
+  }
+  @media print{
+    body{background:#fff}
+    nav.toc{display:none}
+    .grid{grid-template-columns:1fr}
+    section{page-break-inside:auto}
+    h2{page-break-after:avoid}
+  }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero__inner">
+    <div class="eyebrow">Product Planning &amp; Current-state Assessment</div>
+    <h1>千川自动化产品规划与现状评估</h1>
+    <p class="sub">
+      以《AI 电商改造地图》的六层飞轮为参照，把「电商增长自动化」转译成千川投手可执行的投放工作流，
+      再对照 <b>qianchuan-console</b> 仓库实际代码与文档，逐项判断落地程度，给出缺失能力的优先级、页面结构与交互方案、业务口径与验收要点。
+    </p>
+    <div class="meta">
+      <span><b>产品</b> qianchuan-console（千川盯盘台）</span>
+      <span><b>版本</b> v1.3（契约对齐 · 2026-12-19）</span>
+      <span><b>日期</b> 2026-12-19</span>
+      <span><b>角色</b> 业务产品设计师</span>
+      <span><b>核实基线</b> origin/master @ <code>de6ca3e</code> ＋《千川接口与口径契约》v1.1（621 行）</span>
+      <span><b>依据</b> 飞书文章 + 仓库代码 + docs/ + 数据口径契约</span>
+      <span><b>口径截止</b> 2026-12-19</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+<div class="grid">
+
+  <nav class="toc">
+    <p>目录</p>
+    <a href="#s0">结论速览</a>
+    <a href="#s1">1 当前走到哪一步</a>
+    <a href="#s2">2 文章依据与转译口径</a>
+    <a href="#s3">3 千川能力地图</a>
+    <a href="#s4">4 现状逐项核对</a>
+    <a href="#s4-1" class="sub2">4.1 报表底座</a>
+    <a href="#s4-2" class="sub2">4.2 盯盘与异动</a>
+    <a href="#s4-3" class="sub2">4.3 批量调控</a>
+    <a href="#s4-4" class="sub2">4.4 素材</a>
+    <a href="#s4-5" class="sub2">4.5 商品与计划</a>
+    <a href="#s4-6" class="sub2">4.6 直播承接</a>
+    <a href="#s4-7" class="sub2">4.7 自动化规则</a>
+    <a href="#s4-8" class="sub2">4.8 飞书</a>
+    <a href="#s4-9" class="sub2">4.9 复盘与归因</a>
+    <a href="#s4-10" class="sub2">4.10 治理</a>
+    <a href="#s4-11" class="sub2">4.11 关键发现</a>
+    <a href="#s5">5 产品设计方案</a>
+    <a href="#s5-2" class="sub2">5.2 优先级</a>
+    <a href="#s5-3" class="sub2">5.3 信息架构</a>
+    <a href="#s5-4" class="sub2">5.4 关键页面交互</a>
+    <a href="#s6">6 口径与验收</a>
+    <a href="#s6-3" class="sub2">6.3 误操作风险</a>
+    <a href="#s7">7 待确认与依据核对</a>
+    <a href="#s7-1" class="sub2">7.1 依据原文</a>
+    <a href="#s7-2" class="sub2">7.2 业务已确认</a>
+    <a href="#s7-3" class="sub2">7.3 仍未确认</a>
+    <a href="#s8c">8 乘方契约对照</a>
+    <a href="#s8c" class="sub2">8.1 判定规则</a>
+    <a href="#s8c" class="sub2">8.2 接口总表</a>
+    <a href="#s8c" class="sub2">8.4 迁移项</a>
+    <a href="#s8c" class="sub2">8.6 P0/P1 待确认</a>
+    <a href="#s8">9 附录 依据索引</a>
+  </nav>
+
+  <main>
+
+  <!-- ============ 0 ============ -->
+  <section id="s0">
+    <h2><span class="num">00</span>结论速览</h2>
+    <div class="kpis">
+      <div class="kpi part"><div class="v">L3</div><div class="l">整体成熟度：执行自动化（局部）</div></div>
+      <div class="kpi ok"><div class="v">1</div><div class="l">文章能力项·已实现</div></div>
+      <div class="kpi part"><div class="v">17</div><div class="l">文章能力项·部分实现</div></div>
+      <div class="kpi miss"><div class="v">9</div><div class="l">文章能力项·缺失</div></div>
+    </div>
+    <p class="small" style="margin-top:-2px">统计口径：把文章六层拆成 29 项能力（含治理 4 项），其中 2 项明确不属于本产品边界。模块级功能点另有 24 项清单，见第 3、4 节。</p>
+
+    <div class="callout">
+      <strong>核实基线：</strong>代码 origin/master <code>de6ca3e763db0b5e66670a8d40173fe94afcccea</code>（2026-12-18 23:58 +0800）；
+      口径以数据口径工程师《千川接口与口径契约》v1.1（乘方主线，621 行，2026-12-19）为准。复核日期 2026-12-19。
+    </div>
+
+    <div class="callout warn">
+      <strong>本次新增的关键前提：</strong>所有千川账户<strong>已切乘方</strong>，全域后续下线。因此「全域」在本产品里是<strong>兼容项</strong>，主线是乘方：
+      报表用 <code>OVERALL_ROI_*</code> 主题（不是全域主题）、写计划应走 <code>overall_video/create</code>、报表必须显式 <code>data_period</code>、列表必须显式 <code>adlab_scene=OVERALL_PROJECT</code>。
+      详见第 08 节。
+    </div>
+
+    <h4>相对上一版的主要修正</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:150px">位置</th><th style="width:300px">上一版写法</th><th>本次更正（依据）</th></tr></thead>
+        <tbody>
+          <tr><td>4.1 计划/素材维度</td>
+            <td>「素材、商品已接，计划维度仍未接」</td>
+            <td>素材三主题、商品、<strong>商品计划 ad_id 维度</strong>均已接（<code>product_catalog_service.py:1072</code>）；缺口改为通用适配层 <code>DIMENSION_PATHS["plan"]</code> 未启用（契约 §2.1 / D5）</td></tr>
+          <tr><td>6.1 小时粒度</td>
+            <td>「真实全域报表无小时粒度」</td>
+            <td>改为「通用同步不支持小时；专用取数可按小时取，跨度 ≤7 天」（契约 D7；<code>qianchuan.py:281-316</code>）</td></tr>
+          <tr><td>6.1 ROI 口径</td>
+            <td>「<code>roi</code> = 净成交 / 消耗」</td>
+            <td>分母是「消耗」还是「综合成本（含佣金）」存在冲突，标 P0-3 待确认，确认前不对外写公式（契约 D6 / P0-3）</td></tr>
+          <tr><td>4.2 / 4.6 直播大屏</td>
+            <td>多直播间 + 素材排行</td>
+            <td>补：画面/素材分维、超时回退快照并标时间、失败保卡标「本轮未更新」（对齐 de6ca3e）</td></tr>
+          <tr><td>新增第 08 节</td>
+            <td>无</td>
+            <td>按契约 §2 接口总表与 §2.8 下线清单做「已支持 / 缺口 / 不可获取」三档对照，并单列 P0/P1 待确认</td></tr>
+          <tr><td>结论</td>
+            <td>L3；1 已实现 / 17 部分 / 9 缺失 / 2 非边界</td>
+            <td><strong>不变</strong>；但补一条前置约束：乘方写路径未迁移前，新建计划能力会在全域下线后失效</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <strong>一句话定位：</strong>qianchuan-console 已经不是「看数后台」，而是一台<strong>受控执行台</strong>——盯盘、追投、批量改价、直播调控、自动规则、飞书卡片都能跑；
+      但在《AI 电商改造地图》的飞轮里，它只覆盖了<strong>「④ 持续喂料」的执行段</strong>，而上游的「② 筑基」和下游的「⑥ 复盘」基本是空的。
+      所以现在的形态是<strong>「人力飞轮的加速器」，不是「AI 自动化飞轮」</strong>。
+    </div>
+
+    <h3>五条核心判断</h3>
+    <ol>
+      <li><strong>能力结构是哑铃形。</strong>执行端（预算/出价/追投/调速/自动规则）厚度最高，认知端（洞察、筑基、卖货内容）最薄，闭环端（复盘回写）断开。这决定了「再加执行功能」的边际收益已经很低。</li>
+      <li><strong>数据底座「接口已真、口径半真、归因未真」。</strong>核心报表已切乘方主题 <code>OVERALL_ROI_*</code>（<code>uni_promotion/data/get</code>）并完成 7 天对账；素材、商品与商品计划 <code>ad_id</code> 维度已接真，缺口是通用计划路径（<code>datasource/qianchuan.py:178-182</code>）与 <code>data_period</code> 未显式化；文档仍把「计划/素材维度」整体标为待确认（<code>docs/implementation.md:30,109</code>）——属于文档滞后。M0 口径服务只有后端、没有前端入口，场次-小时-商品维度表没有数据管道（<b>SKU 级无字段，不做</b>）。</li>
+      <li><strong>闭环断点不在「看」，在「写回」。</strong>系统能产出告警、周报诊断、AI 拉片结论，但没有一张「结论 → 动作 → 责任人 → 结果」的台账，结论看完就散，下一轮无法复用。</li>
+      <li><strong>最该先补的不是新功能，是「可信度」。</strong>顺序应是：口径状态可见 → 素材生命周期可判 → 结论可回写。没有这三件，后面所有 AI 结论都不能投手拿来下决策。</li>
+      <li><strong>最大的误操作风险不在批量页，而在批量页之外。</strong>计划本体编辑（日预算/ROI 目标/开关）直连数据源真实写入，<em>不经过</em>批量预览的条数上限、冷却、回滚与「原值→新值」确认（详见 4.11 R1）。</li>
+    </ol>
+  </section>
+
+  <!-- ============ 1 ============ -->
+  <section id="s1">
+    <h2><span class="num">01</span>当前走到哪一步</h2>
+    <p class="lead">用六级成熟度衡量，产品已经越过「看数」和「可执行」，在「规则自动化」上拿到局部成果，但「归因闭环」尚未开始。</p>
+
+    <div class="mat">
+      <span class="mat__l">L0 手工后台</span>
+      <span class="mat__bar"><i class="on"></i><i class="on"></i><i class="on"></i></span><span class="mat__n">3/3</span>
+      <span class="mat__l">L1 多账户看数</span>
+      <span class="mat__bar"><i class="on"></i><i class="on"></i><i class="on"></i></span><span class="mat__n">3/3</span>
+      <span class="mat__l">L2 受控执行</span>
+      <span class="mat__bar"><i class="on"></i><i class="on"></i><i class="on"></i></span><span class="mat__n">3/3</span>
+      <span class="mat__l">L3 规则自动化</span>
+      <span class="mat__bar"><i class="on warn"></i><i class="on warn"></i><i></i></span><span class="mat__n">2/3</span>
+      <span class="mat__l">L4 归因闭环</span>
+      <span class="mat__bar"><i></i><i></i><i></i></span><span class="mat__n">0/3</span>
+      <span class="mat__l">L5 飞轮自优化</span>
+      <span class="mat__bar"><i></i><i></i><i></i></span><span class="mat__n">0/3</span>
+    </div>
+
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:96px">层级</th><th>判定依据</th><th style="width:88px" class="c">结论</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><b>L0–L1</b></td>
+            <td>多账户三视图（直播/商品/合计）汇总、账户→计划→计划详情下钻、素材排行与单素材趋势、日/小时趋势、异常提示。前端 <code>DashboardView.vue</code>、<code>AccountTable.vue</code>、<code>PlanDetailDialog.vue</code>；后端 <code>dashboard_service.py</code>。</td>
+            <td class="c"><span class="pill p-done">达成</span></td>
+          </tr>
+          <tr>
+            <td><b>L2</b></td>
+            <td>批量改预算/出价/状态走「预览 → 二次确认（原值→新值）→ 逐条执行 → 审计 → 回滚/中止」，含条数上限、单账户每小时配额、同计划冷却、全店托管只读、待执行批次互斥。见 <code>BatchPreviewDialog.vue</code>、<code>batch_service.py</code>。</td>
+            <td class="c"><span class="pill p-done">达成</span></td>
+          </tr>
+          <tr>
+            <td><b>L3</b></td>
+            <td>自动追投（新素材/刚开播存量素材）、自动停投、大场活动窗口、飞书群卡片与指令、每日预算提醒均已实现；但默认「沙盘」且真实执行需两个开关同时打开，规则命中后仍主要是「建任务/停任务」，没有把规则结论沉淀为可复盘的判断。见 <code>AutoAutomation.vue</code>、<code>auto_boost_service.py</code>、<code>feishu_bot_service.py</code>。</td>
+            <td class="c"><span class="pill p-part">局部</span></td>
+          </tr>
+          <tr>
+            <td><b>L4</b></td>
+            <td>无「单素材生命周期」、无「GMV 归因桥」、无「场次-小时-商品」数据（SKU 级无字段，已置灰）、无「结论/动作台账」。<code>fact_attribution</code>、<code>dim_session_hour</code> 等表只有模型与计数，没有写入管道（<code>m0_service.py</code> 仅统计）。</td>
+            <td class="c"><span class="pill p-miss">未开始</span></td>
+          </tr>
+          <tr>
+            <td><b>L5</b></td>
+            <td>素材资产卡、版本树、可比组、Brief 反哺均未落地；<code>diagnosis_service.py</code> 有周维度规则化诊断与 AI 拉片，但结论不写回素材资产，也不进入下一轮生产。</td>
+            <td class="c"><span class="pill p-miss">未开始</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <strong>为什么说「不是飞轮」：</strong>飞轮的判据不是「有多少看板」，而是<strong>每一轮是否让下一轮更省</strong>。
+      现在每轮复盘产出的是一份 HTML 周报和一个飞书卡片，下一轮投放仍从零开始判断，素材、话术、人群都没有被沉淀成可复用资产——这就是「转」不起来的根本原因。
+    </div>
+    <div class="callout danger">
+      <strong>乘方迁移的前置影响（v1.3 新增）：</strong>当前「新建商品计划」仍走全域写接口 <code>uni_aweme/ad/create</code>，报表未显式 <code>data_period</code>。
+      这意味着<strong>执行能力在乘方主线下有两处隐患</strong>：全域下线后新建入口失效；跨升级计划的数据可能把两阶段合并。
+      因此第 5.2 节把迁移项排在能力补齐之前，详见第 08 节。
+    </div>
+  </section>
+
+  <!-- ============ 2 ============ -->
+  <section id="s2">
+    <h2><span class="num">02</span>文章依据与转译口径</h2>
+
+    <h3>2.1 读取说明（先说清依据，再谈结论）</h3>
+    <p>
+      文章可正常读取：飞书 wiki 页面在浏览器渲染后可完整取到正文，但普通抓取单次返回会在「③ AI 卖货」中段被截断，因此本文的章节条目是<strong>分次读取 + 滚动补全</strong>后整理的。
+      文章本身是<strong>能力地图式清单</strong>，不含千川接口、字段、阈值等实现细节；本文的「千川转译」属于产品侧判断，不是原文内容，已在 2.3 明确边界。
+    </p>
+
+    <h3>2.2 原文主线（引述）</h3>
+    <div class="quote">
+      怎么用：对着每一步问自己两个问题——这步我做了吗？做对了吗？<br />
+      主线：<b>看懂需求 → 搭好底座 → 讲清卖点 → 持续喂料 → 接住成交 → 越盘越准</b>（外加：守住底线）
+    </div>
+    <p class="small">以下六层与条目为文章原文章节标题与要点，保留原表述，未做改写：</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:150px">层</th><th>文章要点</th></tr></thead>
+        <tbody>
+          <tr><td><b>① AI 洞察｜看懂需求</b><div class="small">先搞清市场往哪走、用户要什么、对手怎么打</div></td>
+            <td>趋势 / 赛道洞察；竞品监测与爆款拆解；用户与评论洞察（作为输入，喂给底座）；选品与需求预测；定价、促销与货盘规划（测算与建议）</td></tr>
+          <tr><td><b>② AI 筑基｜搭好底座</b><div class="small">最多人跳过、又最致命</div></td>
+            <td>商品价值底座：价值分级、商品坐标、卖点节点；素材与资产中台：五类资产、元数据标签、复用；数据归因口径统一</td></tr>
+          <tr><td><b>③ AI 卖货｜讲清卖点</b><div class="small">不管搜来的还是刷到的，把同一个好处说明白</div></td>
+            <td>货架面（人找货）：标题/关键词/类目 SEO、详情页生成 + AB 测、主图/卖点图/场景图生成、商品卡/SKU 信息一致。<br />内容面（货找人）：选题/脚本生成（基于底座）、短视频素材批量生产 + 单条诊断、达人/KOC 匹配 + Brief 生成、小红书种草 + 内容 SEO、直播内容（实时辅助/切片/复盘）、外部爆款拆解与本品化</td></tr>
+          <tr><td><b>④ AI 喂料｜持续喂料</b><div class="small">不停给算法供素材，让它替你找人</div></td>
+            <td>投放素材供给与衰减管理（够多、够多样、够新鲜）；出价与预算策略</td></tr>
+          <tr><td><b>⑤ AI 承接｜接住成交</b><div class="small">别「前面承诺、后面没接住」</div></td>
+            <td>短视频 → 直播间 → 商品卡 → 详情页 承接一致；直播间运营辅助；大促节奏编排；AI 客服/售前导购；售后与退款分析；评价管理与差评归因（反哺底座）</td></tr>
+          <tr><td><b>⑥ AI 复盘｜越盘越准</b><div class="small">让「爆款靠运气」变成「资产靠沉淀」</div></td>
+            <td>内容资产飞轮复盘；投放周期复盘；全域数据看板与归因；资产回写与更新</td></tr>
+          <tr><td><b>贯穿全程·AI 治理｜守住底线</b></td>
+            <td>合规与风险边界；资产纪律（标签、已验证资产锁定）；AI 工作流 SOP + 人/agent 分工；验收标准与 KPI 体系</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>2.3 转译规则与边界</h3>
+    <ul>
+      <li><strong>只转译投手可控段。</strong>文章是「电商全链路」，本产品是「千川投放 + 直播盯盘」。凡由内容生产、货架运营、客服系统承担的环节，标为「非本产品边界」，不硬凑成需求。</li>
+      <li><strong>能力项按「能否落到页面/接口/规则」判定。</strong>只有文档、只有设计稿、只有后端接口而没有页面入口的，一律记「部分实现」，不记「已实现」。</li>
+      <li><strong>口径必须可追溯。</strong>凡涉及指标定义、窗口、限额的判断，均引用仓库文档或代码行；仓库未写明的标「待确认」，不按行业惯例补齐。</li>
+      <li><strong>不把「能改」当「闭环」。</strong>能批量改预算属于「执行」，只有当结论被记录、被验证、被回写，才算「复盘」。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 3 ============ -->
+  <section id="s3">
+    <h2><span class="num">03</span>千川投放工作流下的产品能力地图</h2>
+    <p class="lead">把文章的六层飞轮，转译成投手一天真正会走的路径：选品与素材 → 计划与预算 → 盯盘与异动 → 直播承接 → 数据回流 → 自动化闭环。</p>
+
+    <div class="flow">
+      <div class="flow__step gap"><div class="n">① 洞察</div><div class="t">选品与素材</div><div class="s">看需求、拆竞品、定货盘</div></div>
+      <div class="flow__step gap"><div class="n">② 筑基</div><div class="t">底座与口径</div><div class="s">商品价值、资产中台、归因口径</div></div>
+      <div class="flow__step"><div class="n">③ 卖货</div><div class="t">计划与创意</div><div class="s">建计划、上素材、达人匹配</div></div>
+      <div class="flow__step now"><div class="n">④ 喂料</div><div class="t">预算与调控</div><div class="s">改预算/出价、追投、调速</div></div>
+      <div class="flow__step"><div class="n">⑤ 承接</div><div class="t">直播承接</div><div class="s">大屏盯场、接住成交</div></div>
+      <div class="flow__step gap"><div class="n">⑥ 复盘</div><div class="t">回流与闭环</div><div class="s">归因、资产沉淀、反哺</div></div>
+    </div>
+    <p class="small">实线框＝本产品已有页面或服务承载；虚线框＝能力缺口。按投手工作流顺序排列，与原文章六层一一对应。</p>
+
+    <h3>3.1 能力对照表</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:120px">文章层</th>
+            <th style="width:180px">千川工作流能力</th>
+            <th>对应产品形态（页面 / 服务）</th>
+            <th style="width:86px" class="c">现状</th>
+            <th style="width:270px">依据</th>
+          </tr>
+        </thead>
+        <tbody>
+          <!-- ① -->
+          <tr>
+            <td rowspan="5"><b>① 洞察</b><div class="small">看懂需求</div></td>
+            <td>趋势 / 赛道洞察</td>
+            <td>无。系统内无行业大盘、赛道趋势数据源。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev"><code>frontend/src/views</code> 下无对应页面；<code>backend/app/services</code> 无赛道数据服务</td>
+          </tr>
+          <tr>
+            <td>竞品监测与爆款拆解</td>
+            <td>部分：素材池抓取账户全域素材、AI 拉片对<em>自有</em>素材做结构拆解；无竞品素材库。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev"><code>material_pool_service.py</code>（账户内）；<code>llm_video_insight_service.py</code>（自有素材）</td>
+          </tr>
+          <tr>
+            <td>用户与评论洞察</td>
+            <td>无评论抓取、无评价归因。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev">仓库无评论/评价相关模型与服务</td>
+          </tr>
+          <tr>
+            <td>选品与需求预测</td>
+            <td>部分：商品库已覆盖该千川账号下唯一抖音号的推商品可选商品全量（业务确认；实测 294 个商品 / 245 个有效），可按消耗/成交/ROI 排序，有商品标签与「可投/跑量优选」筛选；仍无需求预测与选品建议。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>ProductLibraryView.vue</code>；<code>product_catalog_service.py:4-14</code>；<code>docs/商品计划新建接口与选品梳理.md</code></td>
+          </tr>
+          <tr>
+            <td>定价 / 促销 / 货盘规划</td>
+            <td>部分：大场活动窗口（按自然日生效）＋ 新建计划可开「智能优惠券」；无价格带测算、无货盘组合建议。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>BigEventWindows.vue</code>；<code>ProductBoostPanel.vue</code> 权益开关</td>
+          </tr>
+
+          <!-- ② -->
+          <tr>
+            <td rowspan="3"><b>② 筑基</b><div class="small">搭好底座</div></td>
+            <td>商品价值底座（价值分级 / 商品坐标 / 卖点节点）</td>
+            <td>无。仅有商品基础信息与投放表现，没有价值分级与卖点结构。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev"><code>models/catalog.py:34</code> <code>DimProduct</code> 仅基础字段</td>
+          </tr>
+          <tr>
+            <td>素材与资产中台（五类资产 / 标签 / 复用）</td>
+            <td>部分：素材库（挂车/非挂车、素材→计划→商品/直播间）、本地标签库、素材池、诊断标签；缺资产卡、版本树、复用率。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>MaterialLibraryView.vue</code>；<code>material_tag_service.py</code>；<code>material_pool_service.py</code></td>
+          </tr>
+          <tr>
+            <td>数据归因口径统一</td>
+            <td>部分：口径文档 + 三视图 + ROI 三口径 + 缺失不补零已落地；M0 口径契约/绑定率只有后端接口，前端无入口。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>docs/implementation.md:21,127-135</code>；<code>api/v1/m0.py</code>；前端全仓无 m0 调用</td>
+          </tr>
+
+          <!-- ③ -->
+          <tr>
+            <td rowspan="6"><b>③ 卖货</b><div class="small">讲清卖点</div></td>
+            <td>选题 / 脚本生成（基于底座）</td>
+            <td>无。拉片有结论，但不生成脚本与选题。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev"><code>llm_video_insight_service.py</code> 只输出结构化结论</td>
+          </tr>
+          <tr>
+            <td>短视频素材批量生产 + 单条诊断</td>
+            <td>部分：单条诊断有（周维度规则诊断 + AI 拉片 TOP10 + 周报/月报导出），批量生产无；素材供给靠「自动加抖音主页视频」。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>DiagnosisPanel.vue</code>；<code>diagnosis_service.py</code>；<code>material_add_service.py</code></td>
+          </tr>
+          <tr>
+            <td>达人 / KOC 匹配 + Brief</td>
+            <td>部分：有授权达人列表、达人类目树、达人搜索/推荐、含达人佣金开关；无匹配度评分、无 Brief 生成。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>audience_option_service.py</code>；<code>api/v1/audience.py:63-92</code></td>
+          </tr>
+          <tr>
+            <td>直播内容：实时辅助 / 切片 / 复盘</td>
+            <td>部分：直播大屏实时指标与场次级数据、画面/视频素材分维、调控任务、快照回退；无切片、无话术复盘、无主播维度对比。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>LiveBoardPanel.vue</code>；<code>LiveSessionBoards.vue</code>；<code>live_board_service.py</code></td>
+          </tr>
+          <tr>
+            <td>外部爆款拆解与本品化</td>
+            <td>无竞品素材入库与拆解，只有自有素材拉片。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev">同 ① 竞品监测；无外部素材源</td>
+          </tr>
+          <tr>
+            <td>货架面：标题/详情页/主图/商品卡</td>
+            <td>非本产品边界。仅商品主图代理与商品卡信息展示，不做详情页生成与 SEO。</td>
+            <td class="c"><span class="pill p-na">非边界</span></td>
+            <td class="ev"><code>product_cover_service.py</code>（仅图片代理）</td>
+          </tr>
+
+          <!-- ④ -->
+          <tr>
+            <td rowspan="2"><b>④ 喂料</b><div class="small">持续喂料</div></td>
+            <td>投放素材供给与衰减管理</td>
+            <td>部分：素材池（含当天新增「已加入投放 / 未加入投放」分档）+ 自动加素材 + 追投可延长优质素材；但无生命周期状态，无法识别「疑似疲劳/商业衰减」，衰减判断仍靠人看。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>material_pool_service.py</code>；<code>material_add_service.py</code>；全仓无「生命周期」实现</td>
+          </tr>
+          <tr>
+            <td>出价与预算策略</td>
+            <td>已实现：批量改预算/出价/开关、直播主计划改日预算/ROI、商品计划改日预算/ROI/开关、一键调速（起量/控量）、素材追投、自动规则、大场窗口。</td>
+            <td class="c"><span class="pill p-done">已实现</span></td>
+            <td class="ev"><code>BatchView.vue</code>；<code>batch_service.py</code>；<code>live_speed_service.py</code>；<code>boost_service.py</code></td>
+          </tr>
+
+          <!-- ⑤ -->
+          <tr>
+            <td rowspan="5"><b>⑤ 承接</b><div class="small">接住成交</div></td>
+            <td>短视频→直播→商品卡→详情页 承接一致</td>
+            <td>无承接检查表、无素材承诺 vs 直播话术对齐；SKU 级无字段，「SKU 版本时间线」只能置灰（契约 D8/§2.7）。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev">无对应页面/模型；<code>dim_sku_version</code> 仅有表结构</td>
+          </tr>
+          <tr>
+            <td>直播间运营辅助</td>
+            <td>部分：多直播间大屏（状态 60s、素材快照 5min）、预算/余额预警、场次指标、调控中任务与素材明细。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>LiveRoomView.vue</code>；<code>live_scheduler.py</code>；<code>utils/budgetWarning.js</code></td>
+          </tr>
+          <tr>
+            <td>大促节奏编排</td>
+            <td>部分：只有「大场活动窗口」的增删改查（按自然日生效、支持分页与全账户生效），规则配置区明确「暂未开放」。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>AutoAutomation.vue:49</code>；<code>BigEventWindows.vue:22</code></td>
+          </tr>
+          <tr>
+            <td>售后与退款分析</td>
+            <td>部分：1h 退款率在账户/场次/素材三处展示；抖店周报可导入；无退款归因与差评反哺。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>doudian_import_service.py</code>；<code>MaterialLibraryView.vue</code> 导入入口</td>
+          </tr>
+          <tr>
+            <td>AI 客服 / 评价管理</td>
+            <td>非本产品边界。</td>
+            <td class="c"><span class="pill p-na">非边界</span></td>
+            <td class="ev">仓库无相关模块</td>
+          </tr>
+
+          <!-- ⑥ -->
+          <tr>
+            <td rowspan="4"><b>⑥ 复盘</b><div class="small">越盘越准</div></td>
+            <td>内容资产飞轮复盘</td>
+            <td>无资产卡、无「保留/降级/淘汰」清单、无复用率。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev">无对应表与服务</td>
+          </tr>
+          <tr>
+            <td>投放周期复盘</td>
+            <td>部分：素材诊断周报/月报（HTML 单文件）、趋势图、素材排行、商品库基线差额与冻结；结论不沉淀。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>diagnosis_report_service.py</code>；<code>baseline_monitor_service.py</code></td>
+          </tr>
+          <tr>
+            <td>全域数据看板与归因</td>
+            <td>部分：三视图看板与四级下钻齐全；无 GMV 归因桥、无流量端/承接端拆分、无结论强度分级。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev">全仓检索无「归因桥 / LMDI / gmv_bridge」实现</td>
+          </tr>
+          <tr>
+            <td>资产回写与更新</td>
+            <td>无。诊断结论不写回素材标签/资产卡，下一轮不引用。</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+            <td class="ev"><code>diagnosis_service.py</code> 只读聚合</td>
+          </tr>
+
+          <!-- 治理 -->
+          <tr>
+            <td rowspan="4"><b>治理</b><div class="small">守住底线</div></td>
+            <td>合规与风险边界</td>
+            <td>部分：口径提示条、缺失不补零、写操作开关、飞书卡片降级；无素材合规词库与绝对化用语检测。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>DefaultLayout.vue:78-89</code>；<code>docs/implementation.md:51</code></td>
+          </tr>
+          <tr>
+            <td>资产纪律：标签 / 已验证锁定</td>
+            <td>部分：本地素材标签库可增删绑定；无「已验证/锁定」状态。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>material_tag_service.py</code>；<code>models/live.py:390</code></td>
+          </tr>
+          <tr>
+            <td>SOP + 人 / agent 分工</td>
+            <td>部分：批量二次确认、审计留痕、飞书卡片确认/驳回按钮；无「谁在什么时候该做什么」的流程编排。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>audit_service.py</code>；<code>feishu_bot_service.py:353</code></td>
+          </tr>
+          <tr>
+            <td>验收标准与 KPI 体系</td>
+            <td>部分：文档有完整验收标准（状态一致率、绑定率、采纳率、闭环率）；系统内无质量看板与指标口径登记表前台。</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+            <td class="ev"><code>docs/千川盯盘台AI升级_第一批落地实施方案.md:193-199,498-503</code></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>3.2 分层结论</h3>
+    <ul>
+      <li><strong>① 洞察：几乎空白。</strong>没有外部数据源（大盘、竞品、评论），所以「选品/定价建议」只能基于自有投放结果做事后排序，不能做事前判断。</li>
+      <li><strong>② 筑基：有零件，没装配。</strong>素材、商品、指标三类主数据都有，但缺「价值底座」和「资产卡」这一层抽象，导致后面的诊断结论无处挂靠。</li>
+      <li><strong>③ 卖货：单点能力强，链路不连通。</strong>单条诊断、达人筛选都能用，但「诊断结论 → 脚本/Brief → 新素材」这条链没有。</li>
+      <li><strong>④ 喂料：唯一接近成熟的一层。</strong>执行手段齐全且有安全护栏，是当前产品真正的护城河，也是唯一可以直接对外讲「自动化」的部分。</li>
+      <li><strong>⑤ 承接：看得见场，看不见「接没接住」。</strong>大屏解决「现在怎么样」，但没有承接一致性检查与场次复盘，无法回答「为什么没接住」。</li>
+      <li><strong>⑥ 复盘：有报告，没资产。</strong>周报/月报是「一次性交付物」，不是「可检索、可引用、可复用的资产」。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 4 ============ -->
+  <section id="s4">
+    <h2><span class="num">04</span>现状逐项核对（含依据）</h2>
+    <p class="lead">本节按域核对「已实现 / 部分实现 / 缺失」，每条给出可验证的代码或文档位置。区分「能看」「能改」「能自动」三种状态，避免把「有接口」当成「已交付」。</p>
+
+    <!-- 4.1 -->
+    <h3 id="s4-1">4.1 账户与报表底座</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>5 账户授权与切换</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>全部账户汇总 / 单账户切换不刷新页面；无权限账户灰显并注明「无接口权限（code=40002）」。<code>DefaultLayout.vue:47-74</code>、<code>DashboardView.vue:93-100</code>。</td></tr>
+          <tr><td>全域报表取数</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>统一走 <code>report/uni_promotion/data/get</code>，直播/商品两个 <code>data_topic</code> 分别请求；商品全域消耗字段为 <code>stat_cost_for_roi2</code>；<code>order_by</code> 必填。<code>docs/implementation.md:42-51</code>、<code>datasource/qianchuan.py:37-70</code>。</td></tr>
+          <tr><td>三视图（直播 / 商品 / 合计）</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>互斥可加，合计在查询期相加不落库；账户综合成本含品牌投放，取不到时显示「—」并提示。<code>docs/implementation.md:21</code>、<code>SummaryCards.vue</code>、<code>AccountTable.vue:173-202</code>。</td></tr>
+          <tr><td>下钻：账户 → 计划 → 详情 / 素材</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td><code>AccountPlansDrawer.vue</code>、<code>PlanDetailDialog.vue</code>、<code>MaterialRankDrawer.vue</code>；计划详情含今日分时趋势。</td></tr>
+          <tr><td>数据新鲜度与轮询</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>顶栏显示「数据截至」，超过 15 分钟标黄；在播账户 5 分钟均分轮询、手动高密度 1 分钟；限流退避。 <code>DashboardView.vue:210-240</code>、<code>polling_service.py</code>、<code>read_contract.py</code>。</td></tr>
+          <tr><td>三种「没数」区分</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td><code>PERMISSION_DENIED</code> / <code>EMPTY</code> / <code>ZERO_COST</code> 在数据源层归一，上层不自行判 code。<code>docs/implementation.md:19,50</code>。直播大屏另有 <code>hasSnapshot</code> 语义：从未成功取数时显示「暂无可用快照，请稍后重试」，不显示 0、不冒充上次数据；本轮失败则保留上轮卡片并标「本轮未更新」。<code>LiveBoardPanel.vue:63,136</code>、<code>live_board_snapshot_service.py</code>。</td></tr>
+          <tr><td>180 天窗口</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>单次跨度上限 180 天、汇总最早回溯 180 天，超限截断并回传提示。<code>datasource/qianchuan.py:132-141</code>、<code>product_catalog_service.py:58,64-66</code>、<code>dashboard_service.py:42</code>（含首尾 181 天）。</td></tr>
+          <tr><td>计划 / 素材维度真实报表</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td><strong>素材、商品、商品计划 ad_id 三个维度均已接真</strong>：素材日消耗走 <code>report/uni_promotion/data/get</code>（<code>OVERALL_ROI_LIVE_MATERIAL_VIDEO</code> / <code>OVERALL_ROI_PRODUCT_MATERIAL</code>），商品走 <code>uni_promotion/ad/product/get</code> 与 <code>promshop/product/get</code>，商品报表按 <code>dimensions=["ad_id"]</code> 取计划维度（<code>product_catalog_service.py:1072</code>、<code>qianchuan.py:155-163</code>）。<strong>缺口</strong>：通用适配层 <code>DIMENSION_PATHS["plan"]</code> 仍为 <code>None</code>（<code>datasource/qianchuan.py:178-182</code>），直播计划级指标需单独确认来源。文档整体标「待确认」属过期（<code>docs/implementation.md:30,109</code>；契约 D5）。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.2 -->
+    <h3 id="s4-2">4.2 盯盘与异动响应</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>汇总卡与趋势</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>综合成本、成交、净成交、ROI、退款率；日/小时趋势（真实源无小时粒度时置灰）。<code>SummaryCards.vue</code>、<code>TrendChart.vue</code>、<code>docs/implementation.md:141</code>。</td></tr>
+          <tr><td>异常提示</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>固定告警类型：<code>roi_low</code>、<code>overspend</code>、<code>underpace</code>、<code>budget_low</code>、<code>plan_rejected</code>、<code>no_permission</code>、<code>no_data</code>、<code>zero_cost</code>；「消耗偏慢」与账户自身近 N 天同时段比较。<code>dashboard_service.build_alerts</code>、<code>AlertPanel.vue</code>、<code>pacing_service.py</code>。</td></tr>
+          <tr><td>单账户实时大屏</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>多直播间切换；本场净 ROI / 综合订单成本 / 1h 退款率、预算仪表、调控中素材数、素材排行（按消耗/ROI，含「无净成交」「消耗不足 ¥1」排序保护）；直播画面与视频素材分维展示，可直接「追投画面」。取数超时/失败时回退上一次成功快照并在横幅写明快照时间，明细入口保留。<code>LiveBoardPanel.vue:28-34,230-251,63,136</code>、<code>LiveSessionBoards.vue</code>、<code>live_board_snapshot_service.py</code>。</td></tr>
+          <tr><td>异动 → 动作的建议</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>告警只陈述事实，不生成「下一步做什么」的建议对象，也没有采纳/驳回与效果回看。</td></tr>
+          <tr><td>AI 解读</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td><code>docs/ai-analyst-design.md</code> 是完整设计稿（含触发、去重、Schema、降级、案例记忆），但明确「未落代码」；<code>backend/app/analyst</code> 不存在。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.3 -->
+    <h3 id="s4-3">4.3 批量调控与执行安全</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>批量改预算 / 出价 / 开关</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>多选计划后统一改值；预览页显示账户、操作、共 N 条、可执行/阻断/跳过、限额与执行器类型。<code>BatchView.vue</code>、<code>BatchPreviewDialog.vue:10-64</code>。</td></tr>
+          <tr><td>原值 → 新值 二次确认</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>预览表固定列「原值 → 新值」，旧值带删除线、新值高亮，并可选「失败时自动回滚本批次已生效的计划」。<code>BatchPreviewDialog.vue:45-51,66-68</code>。</td></tr>
+          <tr><td>执行保护</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>单次条数上限、单账户每小时调用配额、同计划冷却、待执行批次互斥、全店托管只读、非商品自选不可调控、原值相同跳过。<code>batch_service.py:183-260</code>、<code>config.py:37-39</code>。</td></tr>
+          <tr><td>批次可中止 / 可回滚</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>逐条执行、支持整批中止、失败回查、幂等处理、结果状态记录。<code>batch_service.py:433-520</code>、<code>BatchJobPanel.vue</code>。</td></tr>
+          <tr><td>审计留痕</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>登录、员工变更、批量预览/执行/回滚、同步均写 <code>audit_logs</code>；非管理员只看自己。<code>audit_service.py</code>、<code>AuditView.vue</code>。</td></tr>
+          <tr><td>计划本体编辑</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>直播主计划改日预算/ROI（<code>live_plan_edit_service.py:150-174</code>）、商品计划改日预算/ROI/开关（<code>product_control_service.py:497-517</code>）直接走数据源写入，<strong>不经过</strong>批量预览、条数上限与回滚；仅普通确认提示。真实环境属高危写操作。</td></tr>
+          <tr><td>执行器真实性</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>批量改计划默认 <code>EXECUTOR=mock</code> 只改本地库；调控任务/追投受 <code>boost_real_execute</code> 控制（默认 false）；商品计划新建/编辑由数据源适配器决定。<code>config.py:25-33</code>、<code>batch_service.py:462,596</code>。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.4 -->
+    <h3 id="s4-4">4.4 素材与内容</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>素材库</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>仅统计视频素材；可切换挂车/非挂车；按消耗/成交/净成交/ROI/eCPM 排序；「高点击低转化」一键筛选；素材 → 计划 → 商品/直播间归因链路。<code>MaterialLibraryView.vue:6-90</code>、<code>catalog_library_service.py</code>。</td></tr>
+          <tr><td>素材排行与单素材趋势</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>经营分析内 <code>CreativeRankPanel</code>（TOP N）与 <code>MaterialRankDrawer</code>；直播大屏另有场次素材排行。</td></tr>
+          <tr><td>素材标签</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>本地标签库 + 素材绑定/解绑；标签关键字映射可来自飞书在线表格、本地 xlsx 兜底。<code>material_tag_service.py</code>、<code>tag_keyword_service.py</code>。</td></tr>
+          <tr><td>素材池（入池时间 / 当天新增分档）</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>素材池记录入池时间与部署基线；「当天新增素材」按「已加入投放 / 未加入投放」分档；可从素材报表回写创建时间（<code>material_create_time_v2</code>）并统计缺口。这是「供给是否够新鲜」的可见化基础，但还不是生命周期判断。<code>material_pool_service.py</code>（<code>deploy_baseline</code>、<code>sync_material_create_times</code>、<code>missing_create_time_count</code>）。</td></tr>
+          <tr><td>素材诊断（周 / 月）</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>自然周口径、分板块、担忧素材、环比、新素材、类型占比、人群；支持导出 HTML 周报/月报。 <code>DiagnosisPanel.vue</code>、<code>diagnosis_service.py</code>、<code>diagnosis_report_service.py</code>。</td></tr>
+          <tr><td>AI 拉片（单条）</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>整段原片或抽帧 → 多模态 LLM → 结构化结论；需配置 <code>MATERIAL_LLM_API_KEY</code>，未配置时按钮置灰并说明原因。<code>llm_video_insight_service.py</code>、<code>DiagnosisPanel.vue:27-43</code>。</td></tr>
+          <tr><td>素材生命周期 / 衰减识别</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>全仓检索「生命周期」无实现；无法自动回答「这条素材现在处在什么阶段、第一个断点在哪」。</td></tr>
+          <tr><td>素材资产卡 / 版本树 / 可比组</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>无资产卡模型；无可比组榜单；无「母版 → 变体」版本关系。</td></tr>
+          <tr><td>脚本 / Brief 生成</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>拉片结论不转成可执行的 Brief，素材生产端（人工/外部工具）拿不到结构化输入。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.5 -->
+    <h3 id="s4-5">4.5 商品与计划</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>商品库（商品视图 / 计划视图）</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>收起行为「计划商品整体」口径（<code>ad/product/get</code>，含视频与非视频素材）；展开行可看计划来源、挂车短视频投放与整体口径；支持「只看有投放数据」。商品列表来自该账号唯一抖音号下推商品可选商品全量（<code>product/available/get</code> 为店铺商品全量），实测 294 个商品 / 245 个有效。<code>ProductLibraryView.vue:6-70</code>、<code>product_catalog_service.py:4-14</code>。</td></tr>
+          <tr><td>新建商品自选计划</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>五步：选品（≤30）→ 素材创意（智能优选取素材、AIGC 开关）→ 营销目标与预算 → 增值权益 → 计划名称；后端透传 <code>uni_aweme/ad/create</code>，仅校验商品数与权限。<code>ProductBoostPanel.vue:490-637</code>、<code>catalog_library_service.py:2231-2252</code>。</td></tr>
+          <tr><td>商品计划互斥提示</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>前端用 <code>existing-plan-products</code> 算出冲突商品并禁止选择（「该商品已存在计划内，无法选择投放」）。<strong>业务前提已确认</strong>：千川账号关联抖音号唯一、无授权达人号投放，故「同一商品 × 抖音号」等价于「同一商品」，现有前端拦截即可覆盖唯一性。<strong>保留代码观察</strong>：后端创建接口仍未强校验（只校验商品数 1~30），未来接入达人号/多抖音号需补齐。<code>ProductBoostPanel.vue:1015,1149</code>、<code>catalog_library_service.py:2252</code>。</td></tr>
+          <tr><td>计划编辑 / 删除</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td><code>/batch/product-plans/update</code>、<code>/delete</code>；全店托管计划同样支持编辑（<code>api/v1/batch.py:172-197</code>）。</td></tr>
+          <tr><td>全店托管</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>只读查看 + 计划本体编辑；<strong>不提供任何调控入口</strong>（接口层兜底拒绝创建商品调控任务）。<code>batch_service.py:187-189</code>、<code>boost_service.py:228</code>。无「托管商品屏蔽/解除」管理页。</td></tr>
+          <tr><td>选品建议 / 需求预测</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>商品库已提供账号下全量商品（294 个）与事后表现排序，可作为自有商品选品的基础；但没有基于趋势/竞品/评论的选品建议与需求预测。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.6 -->
+    <h3 id="s4-6">4.6 直播承接</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>多直播间大屏</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>只列在播账号；状态 60s 探测、素材快照 300s；单次有展示上限并显式提示跳过的直播间；空态区分「无直播间 / 已下播 / 读取失败 / 跳过账户」；取数超时或失败时回退上一次成功快照并标注时间，从未成功则明确「暂无可用快照」；账户级失败不误判为「全部下播」，保留卡片标「本轮未更新」。<code>LiveRoomView.vue:18-22</code>、<code>live_scheduler.py:1</code>、<code>LiveBoardPanel.vue:63,136</code>、<code>live_board_snapshot_service.py</code>。</td></tr>
+          <tr><td>场次级指标口径</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>「本场」= 开播所在整点 → 现在，跨天累计；明确不含未投放时段与其他品牌 GMV；素材排行只含直播视频素材与直播间画面；画面与视频素材分维展示，可单独追投画面。<code>LiveBoardPanel.vue:28-34</code>、<code>LiveSessionBoards.vue</code>。</td></tr>
+          <tr><td>预算 / 余额预警</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>日预算使用率 ≥90% 预警，预算「不限」不参与判断；余额阈值按店铺配置，导航项红闪；账户选择器上直接标出预警账户。<code>utils/budgetWarning.js</code>、<code>utils/balanceWarning.js</code>、<code>LiveRoomView.vue:18-22,40-51</code>。</td></tr>
+          <tr><td>调控任务可视与编辑</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>调控中任务、可恢复任务、调控日志；行内可改预算/时长/出价/ROI/状态；与平台 <code>control_task/list</code> 对账。<code>ControlTaskInlineTable.vue</code>、<code>control_task_edit_service.py</code>、<code>control_task_reconcile_service.py</code>。</td></tr>
+          <tr><td>承接一致性检查</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>无「素材承诺 vs 直播话术/商品卡」对齐表，无 11 项承接检查表。</td></tr>
+          <tr><td>场次复盘</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>无场次结论、无「下一场只改一个变量」的记录机制。</td></tr>
+          <tr><td>场次-小时-商品维度数据</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>表结构已建（<code>models/m0.py:61</code>，其中 <code>dim_sku_version</code> 因 SKU 无字段恒为 0 行）；无导入管道、无页面；<code>m0_service.py</code> 只统计行数。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.7 -->
+    <h3 id="s4-7">4.7 自动化规则</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>新素材自动追投</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>每 5 分钟一轮，素材加入成功后按本场 ROI 判定是否追投；沙盘优先；每轮会逐条对照「当轮可调控集合」，把不在集合内的素材单独剔除并在原因里写明条数与 ID，避免整批失败。<code>auto_boost_service.py</code>（<code>_split_controllable</code>）、<code>AutoAutomation.vue:69-73</code>、<code>backend/tests/test_live_auto_boost_guard.py</code>。</td></tr>
+          <tr><td>刚开播存量素材追投</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>开播后按近 3 天素材表现筛选，本场只判定一次；按「账户+计划+本场起点」幂等。<code>stock_boost_service.py</code>。</td></tr>
+          <tr><td>自动停投</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>按「规则条目」组织而非写死 if；超过起判时长判第一次，之后每 30 分钟判一次；命中后无成交任务结束、有成交任务暂停。<code>auto_stop_service.py</code>、<code>AutoAutomation.vue:79-83</code>。</td></tr>
+          <tr><td>大场活动窗口</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>窗口按自然日生效、可增删改、支持分页与按时间区间取交集；广告主留空表示全账户生效；规则区明确「暂未开放」。<code>AutoAutomation.vue:49</code>、<code>BigEventWindows.vue:22,29,75</code>。</td></tr>
+          <tr><td>执行沙盘与安全边界</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>默认只判断不建任务；真实执行需 <code>auto_boost_real_execute</code> 与 <code>boost_real_execute</code> 同时为真；批量执行另有额度与冷却。<code>config.py:28-35</code>、<code>auto_boost_service.py:97</code>。</td></tr>
+          <tr><td>规则命中 → 结论沉淀</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>有判定流水与日志，但没有「为什么命中、后续效果如何」的结论对象与效果回看。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.8 -->
+    <h3 id="s4-8">4.8 飞书</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>群机器人 / 大屏卡</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>WebSocket 长连接、消息去重、群白名单、实例锁；支持「发送大屏」类指令。<code>feishu_bot_service.py:190-272,533-639,883-899</code>。</td></tr>
+          <tr><td>群指令执行</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>「店铺关键字 + 动作 + 预算 + 时长」解析 + 真实执行；卡片动作走 <code>_take_confirm</code> 二次确认。<code>feishu_command_service.py:73-130</code>、<code>feishu_bot_service.py:353</code>。</td></tr>
+          <tr><td>每日预算提醒</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>每日 07:30（Asia/Shanghai）发送渠道预算提醒卡，带状态去重。<code>daily_report_service.py:203-254</code>。</td></tr>
+          <tr><td>卡片元素上限治理</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>单卡 ≤200 元素、拆卡后每张 ≤190；有回归测试锁定「4 间房 + 11 条任务 = 191 可发、12 条必超」。<code>backend/tests/test_feishu_card2.py:19,106</code>、<code>README.md:76</code>。</td></tr>
+          <tr><td>决策简报 + 确认回流</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>有卡片与确认动作，但没有 L1/L2/L3 三层结构、没有证据 ID 与结论强度，也没有「驳回原因 → 下次参考」的案例记忆。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.9 -->
+    <h3 id="s4-9">4.9 复盘与归因</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>指标幂等落库与同步</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>唯一键 + 方言 upsert，重复拉取不产生重复行；同步状态回写账户。<code>docs/implementation.md:16</code>、<code>sync_service.py</code>。</td></tr>
+          <tr><td>后台导出基准对账</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>商品级/计划级基线导入、差额动态监控、第 50 天冻结；商品库有「差额提醒」入口与明细弹窗。<code>baseline_service.py</code>、<code>baseline_monitor_service.py</code>、<code>ProductLibraryView.vue:92-130</code>。</td></tr>
+          <tr><td>人工核对入口</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>千川后台「整体成交金额」可人工录入并与接口对账。<code>manual_backend_service.py</code>、<code>api/v1/catalog_library.py:587-647</code>。</td></tr>
+          <tr><td>口径契约（M0）</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>指标登记表、四要素绑定率、就绪度、混合口径统计的后端服务与接口已具备（<code>api/v1/m0.py</code>、<code>m0_service.py:1463</code>）；<strong>前端无任何调用</strong>，投手看不到口径状态横幅。</td></tr>
+          <tr><td>GMV 归因桥</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>全仓无「归因桥 / LMDI / gmv_bridge」实现；无法回答「涨跌是流量端没进来，还是承接端没接住」。</td></tr>
+          <tr><td>结论强度（J 级 / 证据 ID）</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td>诊断结果不带证据编号、可比性、待验证项。</td></tr>
+          <tr><td>动作台账（fact_action）</td><td class="c"><span class="pill p-miss">缺失</span></td>
+            <td><code>fact_attribution</code> 表存在但无写入；无「结论 → 动作 → 责任人 → 结果」闭环表。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.10 -->
+    <h3 id="s4-10">4.10 权限、审计与治理</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:200px">能力</th><th style="width:86px" class="c">状态</th><th>说明与依据</th></tr></thead>
+        <tbody>
+          <tr><td>登录 / JWT / 改密</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>PBKDF2-HMAC-SHA256、HS256、Bearer；首次登录强制改密。<code>docs/implementation.md:11</code>、<code>api/v1/auth.py</code>。</td></tr>
+          <tr><td>接口级权限</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td><code>require_permission(code)</code> 依赖注入，非管理员越权 403；前端隐藏入口只是体验。<code>docs/implementation.md:12</code>、<code>core/permissions.py</code>。</td></tr>
+          <tr><td>行级数据范围</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td><code>data_scope=all/bound</code> + <code>user_account_scope</code>，所有查询经 <code>get_visible_advertiser_ids</code> 过滤。<code>docs/implementation.md:13</code>、<code>scope_service.py</code>。</td></tr>
+          <tr><td>审计</td><td class="c"><span class="pill p-done">已实现</span></td>
+            <td>只追加不改写；非管理员只能看自己。<code>audit_service.py</code>、<code>AuditView.vue</code>。</td></tr>
+          <tr><td>不可用数据展示</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>已定义统一文案常量 <code>UNAVAILABLE_LABEL='接口未返回，不可用'</code>，但<strong>全仓未被引用</strong>；各页面自行写「— / 不可用 + tooltip」，文案与交互不统一。直播大屏已形成较好的事实范式（<code>hasSnapshot</code>、回退快照标时间、失败保卡标「本轮未更新」），建议直接抽成全局组件而非另起一套。<code>utils/format.js:57-58</code>、<code>AccountTable.vue:548-586</code>、<code>LiveBoardPanel.vue:63,136</code>。</td></tr>
+          <tr><td>角色占位</td><td class="c"><span class="pill p-part">部分</span></td>
+            <td>运营/剪辑角色为占位：<code>live:view</code>、<code>live:review</code>、<code>script:diagnose</code> 权限码已定义但无页面。<code>docs/implementation.md:143</code>。</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 4.11 -->
+    <h3 id="s4-11">4.11 关键发现（按影响排序）</h3>
+    <div class="callout danger">
+      <strong>R1 写链路安全语义不一致（最高优先级）。</strong>
+      批量改预算/出价走「预览 → 原值→新值 → 限额 → 回滚」，而<strong>计划本体编辑</strong>（直播主计划、商品计划的日预算/ROI/开关）
+      直接调用数据源写入，不经过这些护栏（<code>live_plan_edit_service.py:150-174</code>、<code>product_control_service.py:497-517</code>）。
+      投手很容易把「单条编辑」当成比「批量」更安全，实际上它才是无护栏的路径。
+    </div>
+    <div class="callout warn">
+      <strong>R2 三个开关分散，界面只暴露两个。</strong>
+      <code>DATA_SOURCE</code>、<code>EXECUTOR</code>、<code>boost_real_execute</code>、<code>auto_boost_real_execute</code> 共同决定「这次点下去到底改没改千川」；
+      顶栏只显示「模拟数据源 / 模拟执行器 / 调控真实执行已开启」三态（<code>DefaultLayout.vue:78-89</code>），
+      自动追投还需要两个开关同时为真，界面没有对应标签。
+    </div>
+    <div class="callout warn">
+      <strong>R3 口径状态没有前台。</strong>
+      M0 服务已能算「就绪 / 部分待核 / 未就绪」与绑定率，但前端没有入口；
+      投手看到的仍是「有数就是准的」，无法判断某条结论是不是建立在未绑定数据上。
+    </div>
+    <div class="callout warn">
+      <strong>R4 计划维度不是「没接」，缺的是通用路径。</strong>
+      素材三主题（小时）、商品（<code>ad/product/get</code>、<code>promshop/product/get</code>）与<strong>商品计划 ad_id 维度</strong>（<code>product_catalog_service.py:1072</code>）都已按乘方主题取数；
+      但通用适配层的 <code>DIMENSION_PATHS["plan"]</code> 仍是 <code>None</code>（<code>datasource/qianchuan.py:178-182</code>），直播计划级指标来源需按第 08 节复核。
+      文档把「计划/素材维度」整体标为待确认属过期（<code>docs/implementation.md:30,109</code>；契约差异 D5）。
+    </div>
+    <div class="callout">
+      <strong>R5 互斥规则：业务前提已确认，风险降级。</strong>
+      「同一商品 × 抖音号只能存在于一条计划」在前端做冲突拦截（<code>ProductBoostPanel.vue:1015</code>）。
+      业务已确认：<strong>千川账号关联的抖音号唯一、没有授权达人号投放</strong>，因此「商品 × 抖音号」等价于「商品」，现有前端拦截即可覆盖唯一性。
+      <strong>保留代码观察</strong>：后端创建接口只校验商品数 1~30（<code>catalog_library_service.py:2252</code>），未强校验冲突；若未来接入达人号或多抖音号，必须在后端补齐。
+    </div>
+  </section>
+
+  <!-- ============ 5 ============ -->
+  <section id="s5">
+    <h2><span class="num">05</span>产品设计方案</h2>
+
+    <h3>5.1 设计原则</h3>
+    <ol>
+      <li><strong>先可信，再多能。</strong>任何结论必须能回答「数据哪来的、口径是什么、置信度多少」。无依据的结论宁可不出。</li>
+      <li><strong>结论必须带出口。</strong>每条结论要么生成一个动作，要么明确「仅观察」。不做纯展示型 AI。</li>
+      <li><strong>执行不可跳过确认。</strong>AI 只能「生成预览」，人工二次确认不可省略；单条编辑与批量执行使用同一套护栏。</li>
+      <li><strong>缺数就说缺。</strong>「— 不可用」「待数」「样本不足」是正式状态，不是异常；禁止用 0 或估算值填充。</li>
+      <li><strong>不新增投手不需要的入口。</strong>优先改造现有 7 个页面，把新能力挂到投手已经在走的路径上。</li>
+    </ol>
+
+    <h3 id="s5-2">5.2 缺失功能优先级</h3>
+    <p class="lead">排序依据：<strong>是否阻塞其他能力</strong> × <strong>是否依赖新数据</strong> × <strong>是否能直接降低误判/误操作</strong>。不列时间，只列先后与依赖。乘方迁移（A 组）排在能力补齐（B 组）之前——迁移未完成前，新建计划与跨期报表都存在失效/混算风险。</p>
+
+    <h4>A. 前置：乘方迁移（阻塞项，详见 8.4）</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:56px" class="c">优先级</th><th style="width:170px">迁移项</th><th>为什么必须先做</th><th style="width:200px">验收要点</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>报表显式 <code>data_period</code></b></td>
+            <td>不传默认 <code>ALL_DATA</code>，会把乘方期间与全域期间合并；手册明确合并 ROI 无意义。这是比「全域下线」更早发生的口径风险。</td>
+            <td>请求参数可见 <code>data_period</code>；界面标注当前分区；三组数值可与后台分区分对上</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>新建商品计划迁 <code>overall_video/create</code></b></td>
+            <td>现用 <code>uni_aweme/ad/create</code> 是全域写接口，全域下线后入口失效；且乘方创编字段结构不同（成本项开关、多品创意）。</td>
+            <td>新建成功且后台为乘方计划；成本项开关正确落库；<code>200000064</code> 权限缺失时报错可读</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>乘方净成交主指标</b></td>
+            <td>乘方只支持净成交出价；界面若把整体支付 ROI 与净成交 ROI 并列，会让投手按错误目标调价。</td>
+            <td>主指标只认净成交族；<code>pay_roi</code> 降为参考并标注「非乘方出价目标」</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p1">P1</span></td>
+            <td><b>口径命名改名</b></td>
+            <td><code>OVERALL_ROI_*</code> 是乘方主题，不是全域；对外仍写「直播全域/商品全域」会误导投手判断数据来源。</td>
+            <td>页面/导出/飞书统一为「乘方直播间 / 乘方商品」</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p1">P1</span></td>
+            <td><b><code>adlab_scene</code> 门禁</b></td>
+            <td>已显式传，但默认值是 <code>UNI_PROJECT</code>，新增调用漏传会静默只拿到全域计划。</td>
+            <td>测试或 lint 拦截缺参调用</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4>B. 能力补齐（迁移完成前后都可推进）</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:56px" class="c">优先级</th><th style="width:190px">功能</th><th>解决什么问题</th><th style="width:200px">页面落点</th><th style="width:190px">依赖</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>口径状态前台化</b><div class="small">M0 接入</div></td>
+            <td>让投手在任何一个看板顶部就能看到「就绪 / 部分待核 / 未就绪」、绑定率与首要缺口；未就绪时相关卡片降级并标注原因。</td>
+            <td>经营分析 / 素材库 / 商品库 / 直播盯盘顶部统一横幅；素材与商品行内「待核」标签</td>
+            <td>后端 <code>/m0/status</code> 已就绪，只需前端接入</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>单素材生命周期</b><div class="small">状态机 + 首个断点</div></td>
+            <td>回答「这条素材现在处在什么阶段、要不要动、先看什么」，替代现在靠人扫指标。</td>
+            <td>素材库新增「生命周期」列 + 行内展开卡；素材排行加「生命周期 / 可比组 / 小样本」三列</td>
+            <td>现有素材日指标已足够；无需新接口</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>结论—动作台账</b><div class="small">最小闭环</div></td>
+            <td>把诊断结论、告警、追投建议统一成「对象 / 动作 / 责任人 / 截止 / 停止条件 / 结果」，避免看完就散。</td>
+            <td>批量调控新增「动作台账」tab；飞书卡片同步展示</td>
+            <td>需新增 <code>fact_action</code> 落地与状态流转；权限沿用现有角色</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>写操作护栏统一</b></td>
+            <td>计划本体编辑纳入预览与「原值→新值」确认，补齐限额、冷却、审计与可回滚，消除 R1。</td>
+            <td>直播盯盘 / 批量调控的行内编辑弹窗</td>
+            <td>复用 <code>batch_service</code> 校验与审计；无新数据依赖</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p0">P0</span></td>
+            <td><b>不可用展示规范统一</b></td>
+            <td>统一「— 不可用（原因）」组件与 tooltip，避免同一含义三种写法；补齐 <code>UNAVAILABLE_LABEL</code> 的实际使用。</td>
+            <td>全局组件，作用于所有表格/卡片</td>
+            <td>纯前端改造</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p1">P1</span></td>
+            <td><b>场次-小时-商品维度对齐 + 承接检查表</b></td>
+            <td>让「接没接住」可判断：场次级 GPM 拆解、11 项承接检查、不一致清单。</td>
+            <td>直播盯盘新增「本场复盘」抽屉；经营分析「承接」tab</td>
+            <td><b>需补数</b>：场次-小时表、商品维度（<b>SKU 无字段</b>）、话术版本（人工补录）</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p1">P1</span></td>
+            <td><b>GMV 归因桥（流量端先行）</b></td>
+            <td>把 ΔGMV 拆成流量端 + 承接端，定位「没进来」还是「没接住」；承接缺数时明确标「待数」。</td>
+            <td>经营分析新增「归因」tab；场次抽屉内嵌同一张桥</td>
+            <td>依赖场次对齐；流量端用现有素材日指标即可</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p1">P1</span></td>
+            <td><b>可比组与素材资产卡</b></td>
+            <td>让「这条素材好」变成「在这组里好、可复用、边界是什么」；沉淀母版与变体。</td>
+            <td>素材库「资产卡」视图；素材排行可比组筛选</td>
+            <td>需要稳定标签体系与样本量门槛</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p1">P1</span></td>
+            <td><b>规则 → 建议 → 采纳回流</b></td>
+            <td>自动规则命中后不仅建任务，还生成带证据的建议卡，记录采纳/驳回与 24h 后效果。</td>
+            <td>批量调控「自动规则」板块；飞书 L2 卡</td>
+            <td>依赖动作台账；规则引擎已有</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p2">P2</span></td>
+            <td><b>Brief / 脚本生成</b></td>
+            <td>把资产卡 TopN + 商品卖点 + 唯一变量变成可拍摄的 Brief，接上素材生产。</td>
+            <td>素材库资产卡详情「生成 Brief」；导出/飞书</td>
+            <td>依赖资产卡与商品价值底座</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p2">P2</span></td>
+            <td><b>选品与需求预测</b></td>
+            <td>从「事后看哪个卖得好」走到「事前选什么」。</td>
+            <td>商品库新增「选品建议」视图</td>
+            <td>自有商品选品可基于现有全量商品（实测 294 个）做表现分层，<b>不依赖外部数据</b>，可提前；需求预测仍需大盘/竞品/评论</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="tag p2">P2</span></td>
+            <td><b>评论 / 评价洞察</b></td>
+            <td>把差评与评论作为卖点与素材的输入，反哺底座。</td>
+            <td>商品库商品详情内嵌</td>
+            <td>需抖店/罗盘评论数据</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <strong>为什么把「口径状态」排在第一位：</strong>它是所有后续能力的<em>准入门槛</em>。
+      没有它，生命周期状态、归因结论、资产卡都只是「看起来专业」，投手一旦发现某条结论建立在未绑定数据上，就会整体不信任系统——这比缺功能更难修复。
+    </div>
+
+    <h3 id="s5-3">5.3 信息架构与页面结构</h3>
+    <h4>现状（7 个一级入口）</h4>
+    <p class="small">直播间盯盘 · 批量调控 · 经营分析 · 素材库 · 商品库 · 操作审计 · 员工管理（<code>layouts/DefaultLayout.vue:166-174</code>）</p>
+
+    <h4>建议（不新增大菜单，改造 4 处）</h4>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:130px">页面</th><th style="width:86px" class="c">动作</th><th>改造内容</th></tr></thead>
+        <tbody>
+          <tr><td>经营分析</td><td class="c">改造</td>
+            <td>顶部加「口径状态横幅」；把现有「素材诊断」升级为三 tab：<b>诊断</b>（现有周/月报）｜<b>归因</b>（GMV 桥，缺数显示「待数」）｜<b>建议</b>（带责任人的动作列表）。</td></tr>
+          <tr><td>素材库</td><td class="c">改造</td>
+            <td>视图切换：<b>素材明细</b>（现有）｜<b>生命周期</b>（状态看板 + 迁移流水）｜<b>资产卡</b>（可比组、母版/变体、复用）。列表新增「生命周期 / 可比组 / 小样本」三列。</td></tr>
+          <tr><td>批量调控</td><td class="c">改造</td>
+            <td>新增 tab「动作台账」：待处理 / 进行中 / 已验证 / 已驳回；每条带对象、动作、责任人、截止、停止条件、结果。原「最近批次」保留作为执行记录。</td></tr>
+          <tr><td>直播间盯盘</td><td class="c">改造</td>
+            <td>大屏卡片增加「本场复盘」入口（抽屉）：GMV 桥摘要 + 承接检查表 + 断点 Top3 + 「下一场只改一个变量」。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small">原则：投手的路径是「看板 → 定位 → 调整 → 复盘」，四个动作分别落在经营分析 / 素材库 / 批量调控 / 直播间盯盘，因此把新能力挂到这四个已有入口，而不是再开一个「AI 中心」。</p>
+
+    <h3 id="s5-4">5.4 关键页面交互建议</h3>
+
+    <h4>① 单素材生命周期卡（素材库 · 行内展开）</h4>
+    <pre class="wire">┌──────────────────────────────────────────────────────────────────────┐
+│ <b>M-1024</b>  女装·秋冬大衣                     <u>状态：质量承压</u>  置信度 中 │
+│ 迁移理由：消耗 ≥ P50，CTR 环比 -23%（连续 2 天），ROI 环比 -12%        │
+│ 首个断点：<b>点击率</b> → 查首帧 / 标题 / 人群匹配                        │
+│ 四层并列：前端 <u>中</u> ｜ 进房 <b>待数</b> ｜ 商业 <u>弱</u> ｜ 放量 <u>中</u>      │
+│ 小样本：否（消耗 ¥8,420 / 订单 63）      操作：只改一个变量 → 生成测试卡 │
+│ [查看证据] [生成批量预览] [仅观察] [加入动作台账]                        │
+└──────────────────────────────────────────────────────────────────────┘</pre>
+    <ul>
+      <li>四层<strong>并列展示、禁止合成健康分</strong>；缺失层显示「待数」，不推断。</li>
+      <li>状态迁移需连续 2 天满足（断流/暂停除外），避免抖动；单日异常只进「观察」。</li>
+      <li>小样本（消耗 &lt; P25 或订单 &lt; 5）只展示、不排名、不结论。</li>
+      <li>按钮顺序固定：先「看证据」，再「生成预览」，最后才是「仅观察」——避免手快直接执行。</li>
+    </ul>
+
+    <h4>② GMV 归因桥（经营分析 · 归因 tab）</h4>
+    <pre class="wire">本场 S-88 ｜ ΔGMV <b>-18,400</b>（较上周同日）        残差 2.1%（可接受）
+────────────────────────────────────────────────────────────────
+流量端贡献   <u>-12,900</u>  ████████████░░░░  70%
+  ├ 直播时长   -1,200   （少播 22 分钟）
+  ├ 单小时曝光 -9,800   （竞争加剧 / 预算未加）
+  └ 进入率     -1,900   （素材 CTR 下滑）
+承接端贡献   <b>— 待数</b>    ░░░░░░░░░░░░░░░░  —
+  原因：场次-小时-商品未对齐（绑定率 62% &lt; 95%）；SKU 级无字段
+────────────────────────────────────────────────────────────────
+结论：本期以流量端为主；承接端暂不下结论。
+      [查看证据] [生成动作] [标记待补数]</pre>
+    <ul>
+      <li>残差 &gt; 5% 时整卡标「口径待核」，不输出结论。</li>
+      <li>承接数据缺失时，右侧贡献区显示「— 待数」并给出缺失原因，<strong>不允许出现「承接端为 0」</strong>。</li>
+      <li>同一张卡固定一种分解方法（LMDI 或链式），并显示方法名，避免同一问题两种口径。</li>
+    </ul>
+
+    <h4>③ 动作台账（批量调控 · 动作台账 tab）</h4>
+    <pre class="wire">待处理 7 ｜ 进行中 3 ｜ 待验证 4 ｜ 已验证 12 ｜ 已驳回 2
+┌────────────────────────────────────────────────────────────────────┐
+│ P1  M-1024  降预算 20%（9,000→7,200）   责任人 李四  截止 今日 18:00 │
+│     来源：生命周期·质量承压   停止条件：ROI 回到 1.5 以上              │
+│     [生成批量预览] [指派他人] [驳回▾ 需选原因] [标记仅观察]            │
+├────────────────────────────────────────────────────────────────────┤
+│ P0  S-88    修「买 2 送 3」到手量话术     责任人 王五  截止 下场开播前 │
+│     来源：承接一致性·价格/到手量不一致                                │
+│     [查看证据] [上传话术版本] [完成]                                  │
+└────────────────────────────────────────────────────────────────────┘</pre>
+    <ul>
+      <li>每条动作必须有<strong>对象、动作、责任人、截止时间、停止条件</strong>五要素，缺一不可创建。</li>
+      <li>「生成批量预览」只跳转并预填，最终仍需在预览页确认；不提供「一键执行」。</li>
+      <li>驳回必须选原因码（数据不对 / 动作太激进 / 时机不对 / 已人工处理），进入负样本。</li>
+      <li>完成 24h（退款类 72h）后自动比对基线，打「有效 / 无效 / 无法判断」标签。</li>
+    </ul>
+
+    <h4>④ 飞书卡片（与页面同源）</h4>
+    <ul>
+      <li>L1 事实卡：只写「发生了什么 + 证据 ID + 变更」，不带推断；分钟级。</li>
+      <li>L2 归因卡：观察 / 推断 / 待验证三段式，带证据、可比性、结论强度；小时/日级。</li>
+      <li>L3 决策卡：每日最多 3 件事，每件带责任人、截止、停止条件。</li>
+      <li>所有卡片沿用现有 <strong>≤190 元素/卡</strong> 的拆卡预算，不在卡片里堆指标。</li>
+    </ul>
+
+    <h3>5.5 展示与文案规范</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:170px">场景</th><th style="width:210px">统一写法</th><th>禁止</th></tr></thead>
+        <tbody>
+          <tr><td>接口未返回字段</td><td><code>— 不可用</code> + 悬浮说明原因</td><td>显示 0、显示空、显示「-」但不解释</td></tr>
+          <tr><td>数据未对齐/未绑定</td><td><code>— 待核（原因）</code>，整卡降级为观察</td><td>仍按正常结论展示</td></tr>
+          <tr><td>样本不足</td><td><code>小样本·不排名</code></td><td>把小样本高 ROI 排到第一</td></tr>
+          <tr><td>AI 与规则冲突</td><td>并列展示，标「AI / 规则 / 冲突」</td><td>静默采用其中一个</td></tr>
+          <tr><td>多计划 ROI 目标不一致</td><td>显示区间或「不一致」，按计划列出</td><td>伪造单一聚合值</td></tr>
+          <tr><td>预算类型「不限」</td><td>显示「不限」</td><td>显示 ¥0</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 6 ============ -->
+  <section id="s6">
+    <h2><span class="num">06</span>关键业务口径与验收要点</h2>
+
+    <h3>6.1 口径清单（含依据与代码是否强制）</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:150px">口径</th><th style="width:250px">定义</th><th>依据</th><th style="width:110px" class="c">代码是否强制</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>核心报表窗口</td>
+            <td>不是全局常量：由 <code>report/uni_promotion/config/get</code> 的 <code>query_limit.max_day / max_day_by_day / max_day_by_hour</code> 按 topic 声明（当前文档口径 180 天）。仓库按 180 天写死并截断提示；<b>场次为本地派生，不存在「场次 180 天」</b>。</td>
+            <td><code>datasource/qianchuan.py:132-141</code>；<code>product_catalog_service.py:58,64-66</code>；契约 C9 / D10</td>
+            <td class="c"><span class="pill p-part">部分（写死 180）</span></td>
+          </tr>
+          <tr>
+            <td>报表时效 / 小时粒度</td>
+            <td>通用同步不支持小时；<b>专用取数可按小时取</b>（<code>range_stat_time_hour</code>，跨度 ≤7 天）。页面默认落「最新可取数日」，不默认当天。</td>
+            <td><code>docs/implementation.md:141-142</code>；<code>qianchuan.py:281-316</code>；契约 D7 / D8</td>
+            <td class="c"><span class="pill p-part">部分（文档矛盾）</span></td>
+          </tr>
+          <tr>
+            <td><code>data_period</code> 分区</td>
+            <td>乘方主题必须显式声明 <code>ALL_DATA</code> / <code>OVER_ALL_DATA</code> / <code>UNI_DATA</code>；仓库当前不传＝默认整体数据，跨升级计划会混算两阶段。</td>
+            <td>契约 B7 / §3.6 / P0-2；<code>qianchuan.py:1884-1895</code></td>
+            <td class="c"><span class="pill p-miss">否（缺口）</span></td>
+          </tr>
+          <tr>
+            <td>主题命名口径</td>
+            <td><code>OVERALL_ROI_*</code> 官方中文名是「乘方」，<code>SITE_PROMOTION_*</code> 才是全域；界面仍写「直播全域 / 商品全域」。</td>
+            <td>契约 B5 / D1；<code>qianchuan.py:155-163</code></td>
+            <td class="c"><span class="pill p-part">部分（文案待改）</span></td>
+          </tr>
+          <tr>
+            <td>「消耗」是否含佣金</td>
+            <td>乘方消耗取 <code>stat_cost_for_overall_roi2</code>（综合成本含达人佣金）；开启佣金优化后与纯投放消耗不等，展示须标明口径。</td>
+            <td>契约 A7 / P0-5；<code>qianchuan.py:155-163</code></td>
+            <td class="c"><span class="pill p-part">部分（标注缺失）</span></td>
+          </tr>
+          <tr>
+            <td>三视图口径</td>
+            <td><code>live</code>（乘方直播间）与 <code>product</code>（乘方商品）互斥、可相加；合计在查询期相加不落库。界面旧文案「直播全域 / 商品全域」需改为「乘方」。</td>
+            <td><code>docs/implementation.md:21</code>；<code>qianchuan.py:155-163</code>；契约 B5 / D1</td>
+            <td class="c"><span class="pill p-part">是（文案待改）</span></td>
+          </tr>
+          <tr>
+            <td>ROI 三口径</td>
+            <td><code>roi</code>=净成交综合 ROI（<code>*_overall_roi2_1h</code>）、<code>pay_roi</code>=整体支付 ROI、<code>refund_rate</code>=退款/整体成交；不可互换、不可互推。<strong>注意</strong>：<code>roi</code> 分母是「消耗」还是「综合成本（含达人佣金）」两处文档冲突，属 <b>P0-3 待确认</b>，确认前不对外写公式；<code>pay_roi</code> 只能作参考，<b>不是乘方出价目标</b>。</td>
+            <td><code>docs/implementation.md:127-135</code>；契约 E18 / D6 / D20</td>
+            <td class="c"><span class="pill p-part">部分（分母待确认）</span></td>
+          </tr>
+          <tr>
+            <td>日预算「不限」</td>
+            <td>接口返回 0，需用 <code>budget_unlimited</code> 标记，界面显示「不限」；预算预警不参与判断。</td>
+            <td><code>docs/implementation.md:98</code>；<code>utils/budgetWarning.js</code>；<code>LiveRoomView.vue:18-22</code></td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+          </tr>
+          <tr>
+            <td>飞书卡片上限</td>
+            <td>单卡 ≤200 元素；拆卡后每张 ≤190 元素，版式不降级。</td>
+            <td><code>backend/tests/test_feishu_card2.py:19,106</code>；<code>README.md:76</code></td>
+            <td class="c"><span class="pill p-done">是（有测试）</span></td>
+          </tr>
+          <tr>
+            <td>商品 × 抖音号唯一</td>
+            <td>同一商品 × 抖音号只能存在于一条计划；自选优先，系统会把商品从托管移除。<strong>业务已确认：千川账号关联抖音号唯一、无授权达人号投放，故等价于「同一商品」唯一。</strong></td>
+            <td><code>docs/千川乘方与全店托管业务规则.md:15,54</code>；业务确认（2026-12-18）</td>
+            <td class="c"><span class="pill p-part">前端 + 平台</span></td>
+          </tr>
+          <tr>
+            <td>全店托管只读</td>
+            <td>全店托管计划不提供调控入口，仅支持只读查看与计划本体编辑。</td>
+            <td><code>batch_service.py:186-188</code>；<code>boost_service.py:222</code></td>
+            <td class="c"><span class="pill p-done">是</span></td>
+          </tr>
+          <tr>
+            <td>缺失不补零</td>
+            <td>接口未返回的字段一律 <code>NULL</code>，界面「— 不可用」并注明原因，禁止 0 顶替。</td>
+            <td><code>docs/implementation.md:51,135</code>；<code>utils/format.js:57-58</code></td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+          </tr>
+          <tr>
+            <td>追投参数边界</td>
+            <td>单次素材 1~20 个且仅视频；时长 0.5~24 小时、步进 0.5；控成本 0.01~10000 元；控 ROI 0.01~100。服务端强制校验。</td>
+            <td><code>docs/implementation.md:102</code>；<code>boost_service.py:54-61,298-313</code></td>
+            <td class="c"><span class="pill p-done">是</span></td>
+          </tr>
+          <tr>
+            <td>调控任务上限</td>
+            <td>同一计划在投调控任务 ≤40 个；≥36 个提前提示；暂停超 30 天自动删除。<b>注意</b>：计数键实际是 <code>plan_id</code> 而非抖音号——请求体带 <code>ad_id=plan_id</code>（<code>qianchuan.py:922-929</code>），<code>activeCount</code> 只汇总该计划在投任务（<code>qianchuan.py:986</code>），与平台「同一抖音号 40 个」不一致，属口径待确认；另 <code>partial=True</code>（分页/场景失败）未参与判定，可能低估。</td>
+            <td><code>boost_service.py:60-61,411-413,568-575</code>；<code>qianchuan.py:922-929,986</code>；<code>BatchView.vue:308</code></td>
+            <td class="c"><span class="pill p-part">是（按计划）</span></td>
+          </tr>
+          <tr>
+            <td>ROI 目标调整风险</td>
+            <td>1 小时内调整 ROI 目标会导致成本保障失效；建议单次调整幅度不超过 5%。</td>
+            <td><code>docs/千川乘方与全店托管业务规则.md:216-217</code></td>
+            <td class="c"><span class="pill p-miss">否</span></td>
+          </tr>
+          <tr>
+            <td>四要素绑定率门槛</td>
+            <td>绑定率 &lt;95% 时顶部红色横幅「口径未就绪」，归因卡降级为观察；&lt;80% 持续两周则停止归因。</td>
+            <td><code>docs/千川盯盘台AI升级_第一批落地实施方案.md:84,188</code></td>
+            <td class="c"><span class="pill p-miss">否（仅后端计算）</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small">说明：「代码是否强制」指是否在服务端或构建期强制约束；仅写在文档或只在前端提示的，标「部分 / 仅前端 / 否」。</p>
+
+    <h3>6.2 验收要点</h3>
+    <h4>P0 验收（不依赖新数据）</h4>
+    <ul>
+      <li><strong>口径横幅</strong>：4 个看板页均展示就绪度与绑定率；未就绪时相关卡片 100% 降级并给出原因；点击可查看缺口明细。</li>
+      <li><strong>生命周期</strong>：每日自动生成全部在投素材状态；抽 20 条人工复核，状态一致率 ≥85%；100% 迁移有可读理由；四层 100% 并列、无综合分。</li>
+      <li><strong>动作台账</strong>：每条动作五要素齐全率 100%；驳回必填原因率 100%；动作完成 24h 后自动生成效果标签。</li>
+      <li><strong>写操作护栏</strong>：计划本体编辑与批量执行使用同一预览组件，均展示原值→新值、条数上限、冷却、执行器类型；审计记录字段一致。</li>
+      <li><strong>不可用规范</strong>：全站无「0 冒充缺失」；同一含义仅一种文案；悬浮 100% 有原因。</li>
+    </ul>
+    <h4>P1 验收（依赖补数）</h4>
+    <ul>
+      <li><strong>场次对齐</strong>：绑定率 ≥95% 才允许输出承接结论；&lt;95% 时承接区显示「待数」并给出缺失项。</li>
+      <li><strong>归因桥</strong>：10 个场次与人工复盘方向一致 ≥8/10；分解残差 ≤5%，超出 100% 标「口径待核」。</li>
+      <li><strong>资产卡</strong>：跨组混排 0；小样本标记 100%；Top10 人工认可 ≥8 条；J2 以上结论才允许进入资产卡。</li>
+      <li><strong>规则回流</strong>：建议卡 9 字段完整率 100%；采纳率 ≥30% 作为有效性门槛，低于阈值先修规则而非加推送。</li>
+    </ul>
+
+    <h3 id="s6-3">6.3 误操作风险清单（投手视角）</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:190px">风险</th><th style="width:200px">触发场景</th><th style="width:170px">后果</th><th>防护设计</th><th style="width:96px" class="c">现状</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>计划本体编辑无护栏</td>
+            <td>在直播盯盘/批量页直接改日预算、ROI 目标、投放开关</td>
+            <td>一次点错直接改到千川，无法回滚，可能触发成本保障失效</td>
+            <td>统一走预览 + 原值→新值 + 限额 + 冷却 + 审计；ROI 目标 1 小时内二次修改需强提示</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+          </tr>
+          <tr>
+            <td>开关误判</td>
+            <td>以为在真实执行，实际是 mock；或反之</td>
+            <td>该改的没改 / 不该改的改了</td>
+            <td>顶栏常驻四态（数据源、批量执行器、调控执行、自动追投执行），并在预览页显式写出「本次将调用真实接口 / 仅改本地」</td>
+            <td class="c"><span class="pill p-part">部分</span></td>
+          </tr>
+          <tr>
+            <td>预算「不限」误读</td>
+            <td>接口返回 0，页面显示 ¥0</td>
+            <td>误判预算耗尽，盲目加预算</td>
+            <td>用 <code>budget_unlimited</code> 标记并显示「不限」；预警逻辑排除</td>
+            <td class="c"><span class="pill p-done">已处理</span></td>
+          </tr>
+          <tr>
+            <td>全店托管误调控</td>
+            <td>对托管计划发起商品追投</td>
+            <td>平台拒绝或产生无效任务</td>
+            <td>接口层兜底拒绝，界面不给入口</td>
+            <td class="c"><span class="pill p-done">已处理</span></td>
+          </tr>
+          <tr>
+            <td>调控任务超限</td>
+            <td>批量追投时未计算在投任务数</td>
+            <td>批量部分失败，产生半成品批次</td>
+            <td>预览期计算在投任务数，≥40 阻断，≥36 提示</td>
+            <td class="c"><span class="pill p-done">已处理</span></td>
+          </tr>
+          <tr>
+            <td>小样本误判爆款</td>
+            <td>低消耗高 ROI 素材被排到第一</td>
+            <td>错误放大，浪费预算</td>
+            <td>小样本单独标记、不参与排名、不结论；排序时置底</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+          </tr>
+          <tr>
+            <td>AI 建议越权/过期</td>
+            <td>建议指向已不可见账户或已过期动作</td>
+            <td>误执行到别的账户</td>
+            <td>服务端二次校验权限、账户范围、建议有效期；AI 只生成预览参数</td>
+            <td class="c"><span class="pill p-miss">未涉及</span></td>
+          </tr>
+          <tr>
+            <td>飞书群指令误触</td>
+            <td>群内发「店铺+动作+预算」被直接执行</td>
+            <td>非授权人员改动投放</td>
+            <td>群白名单 + 卡片二次确认 + 操作人审计</td>
+            <td class="c"><span class="pill p-done">已处理</span></td>
+          </tr>
+          <tr>
+            <td>承接缺数仍给结论</td>
+            <td>场次数据缺失时输出「承接没问题」</td>
+            <td>把流量问题误判为承接问题，改错方向</td>
+            <td>缺数即「— 待数」，整卡降级为观察，禁止推断</td>
+            <td class="c"><span class="pill p-miss">缺失</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 7 ============ -->
+  <section id="s7">
+    <h2><span class="num">07</span>待确认与依据核对</h2>
+    <p class="lead">先回答「这条待确认出自哪里」，再列业务已确认项与仍未确认项。所有引用都可直接打开文件或代码核对。</p>
+
+    <h3 id="s7-1">7.1 「计划 / 素材维度真实报表待确认」的依据原文</h3>
+    <p>该结论<strong>不是《AI 电商改造地图》原文内容</strong>——文章是能力清单，不含千川接口与字段细节。它出自仓库文档 <code>docs/implementation.md</code> 的两处，原话如下（可直接按行号核对）：</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:190px">位置</th><th>原话（逐字引用）</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><code>docs/implementation.md</code><br />§3「哪些是模拟」<br />表格行「千川取数」<br /><strong>第 30 行</strong></td>
+            <td>「已实现 <code>report/uni_promotion/data/get</code> 调用（含成交/净成交/退款/ROI 全部字段）、429 退避重试、状态归一；<strong>计划/素材维度接口待确认（当前返回 <code>EMPTY</code> 并说明）</strong>」</td>
+          </tr>
+          <tr>
+            <td><code>docs/implementation.md</code><br />§5「还缺什么才能接真数据」<br /><strong>第 109 行</strong></td>
+            <td>「全域推广下<strong>计划/素材维度</strong>的报表接口与字段待确认（当前适配层返回 <code>EMPTY</code> 并提示，不会伪造数据）。」</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h4>核对结论：这句话要拆成「素材」与「计划」两半，不能整体引用</h4>
+    <ul>
+      <li><strong>素材维度：已接真，文档滞后。</strong>素材日消耗已走 <code>report/uni_promotion/data/get</code>，两个主题分别是 <code>OVERALL_ROI_LIVE_MATERIAL_VIDEO</code>（推直播）与 <code>OVERALL_ROI_PRODUCT_MATERIAL</code>（推商品），模块注释还记录了实测样本量（单日 412 / 72 条，仅返回有消耗素材是平台行为）——<code>product_catalog_service.py:10-13</code>。</li>
+      <li><strong>商品维度：已接真。</strong><code>uni_promotion/ad/product/get</code>（须带 <code>ad_id</code> + <code>marketing_goal</code> + <code>fields</code>）与 <code>product/available/get</code>（店铺商品全量）已用于商品库——<code>product_catalog_service.py:5-13</code>。</li>
+      <li><strong>计划维度：通用路径未接，但商品报表已按 <code>ad_id</code> 取。</strong>适配层 <code>"plan": None</code>（<code>datasource/qianchuan.py:178-182</code>）；同时商品库已用 <code>dimensions=["ad_id"]</code> 取计划维度（<code>product_catalog_service.py:1072</code>）。因此缺口是「通用计划报表路径」，不是「计划维度全无数据」。</li>
+    </ul>
+    <div class="callout">
+      <strong>对全文的影响：</strong>素材级结论（素材排行、素材诊断、生命周期、追投）可按「已实现」处理；
+      计划级指标结论仍需保留「待验证」，并在页面标注数据来源与口径。
+    </div>
+
+    <h3 id="s7-2">7.2 本次修订：业务已确认的事项</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:150px">事项</th><th>业务确认内容</th><th style="width:230px">对本文的修改</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>抖音号唯一</td>
+            <td>每个千川账号关联的抖音号唯一；<strong>没有授权达人号投放</strong>。</td>
+            <td>「商品 × 抖音号」简化为「商品」；3.1、4.5、4.11、6.1 同步改写</td>
+          </tr>
+          <tr>
+            <td>商品来源与商品库</td>
+            <td>推商品计划可拉取该抖音号下的<strong>唯一商品列表</strong>；商品库已建成并覆盖全量（实测 294 个商品 / 245 个有效，见 2026-12-18 商品库截图）。</td>
+            <td>3.1 选品能力补充「全量商品」；4.5 商品库补充数量与来源</td>
+          </tr>
+          <tr>
+            <td>唯一性校验前提</td>
+            <td>单账号单抖音号场景下，前端冲突拦截即可覆盖唯一性；后端未强校验保留为技术债观察，不作为阻塞项。</td>
+            <td>4.5 互斥行由「部分」改为「已实现」；4.11 R5 风险降级；原待确认项从 7.3 移除</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 id="s7-3">7.3 仍未确认的事项</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:44px" class="c">#</th><th style="width:190px">事项</th><th>现状与疑点</th><th style="width:110px" class="c">状态</th><th style="width:130px">需要谁确认</th></tr></thead>
+        <tbody>
+          <tr><td class="c">1</td><td>「核心报表统一 180 天」的确切范围</td>
+            <td>代码里 180 天出现在品牌报表、汇总回溯、推商品报表、素材/商品库窗口；但账户看板允许「含首尾 181 天」，且不同接口的截断策略不同（拒绝 vs 截断提示）。对外表述需统一。</td>
+            <td class="c"><span class="pill p-part">待确认</span></td>
+            <td>数据口径 + 后端</td></tr>
+          <tr><td class="c">2</td><td>计划维度报表路径</td>
+            <td><code>DIMENSION_PATHS["plan"] = None</code>，计划级指标未验证；商品/素材维度已接。是否本期补齐需决定。</td>
+            <td class="c"><span class="pill p-part">待确认</span></td>
+            <td>后端 + 数据口径</td></tr>
+          <tr><td class="c">3</td><td>M0 是否属于本期范围</td>
+            <td>后端服务与接口已完整，前端无入口；不清楚是「待接前端」还是「暂不交付」。</td>
+            <td class="c"><span class="pill p-part">待产品决定</span></td>
+            <td>产品负责人</td></tr>
+          <tr><td class="c">4</td><td>自动追投真实执行的开关组合</td>
+            <td>需 <code>auto_boost_real_execute</code> 与 <code>boost_real_execute</code> 同时为真，但顶栏只显示后者，运维与投手容易误判。</td>
+            <td class="c"><span class="pill p-part">待确认</span></td>
+            <td>后端 + 运维</td></tr>
+          <tr><td class="c">5</td><td>「统一 180 天」与「抖店周报」的口径关系</td>
+            <td>抖店数据为周汇总人工导入，与千川 T+1 日粒度不同源，仓库明确不做跨口径 ROI 混算。后续若做承接归因，需先定义两者如何对齐。</td>
+            <td class="c"><span class="pill p-part">待确认</span></td>
+            <td>数据口径</td></tr>
+          <tr><td class="c">6</td><td>文章条目的细化标准</td>
+            <td>文章为清单式地图，未给阈值、字段、验收标准；本文的生命周期规则、归因方法来源于仓库既有方案文档（<code>docs/千川盯盘台AI升级_第一批落地实施方案.md</code>），<strong>不是文章原文</strong>。</td>
+            <td class="c"><span class="pill p-na">说明</span></td>
+            <td>产品 + 数据</td></tr>
+          <tr><td class="c">7</td><td>评论 / 评价 / 竞品数据来源</td>
+            <td>文章要求「用户与评论洞察」「竞品监测」，但仓库无对应数据源，抖店/罗盘是否可导出未确认。</td>
+            <td class="c"><span class="pill p-part">待确认</span></td>
+            <td>业务 + 数据</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 8 ============ -->
+  <section id="s8c">
+    <h2><span class="num">08</span>乘方主线契约对照（契约 v1.1）</h2>
+    <p class="lead">对照《千川接口与口径契约》v1.1 的 §2 接口总表与 §2.8 全域下线影响清单，逐条给出三档判定。判定以<b>代码是否真实调用并能产出可用数据</b>为准，不以文档声称或推断为准。</p>
+
+    <h3>8.1 判定规则与使用约束</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:120px">档位</th><th>判定标准</th><th>产品侧动作</th></tr></thead>
+        <tbody>
+          <tr><td><span class="pill p-done">已支持</span></td>
+            <td>代码已调用该接口/主题，且有实测或对账记录（【实】或【官】+ 代码路径）</td>
+            <td>可进需求验收；界面标注口径来源与时间窗</td></tr>
+          <tr><td><span class="pill p-part">缺口</span></td>
+            <td>接口可用但仓库未接入、参数未显式化，或写路径仍指向待下线接口</td>
+            <td>列为迁移/开发项；未完成前对应页面标「待迁移」，不承诺能力</td></tr>
+          <tr><td><span class="pill p-miss">不可获取</span></td>
+            <td>契约标【不】或明确无字段/无开放接口</td>
+            <td><b>直接置灰或降级</b>，写明原因，不留「以后再说」</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout danger">
+      <strong>三条硬约束（写进需求评审）：</strong>
+      ① 契约里的【推】条目不等于结论，<b>不得写进需求验收标准</b>；要升级为结论，必须先补契约要求的那份证据。
+      ② 契约标【不】的条目<b>直接置灰</b>，不做「先放个入口以后再接」。
+      ③ 本文只把【官】/【实】支撑的内容作为现状判断；【推】一律留在第 8.6 节待确认里。
+    </div>
+
+    <h3>8.2 契约 §2 接口总表对照</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:230px">契约条目（§2）</th><th style="width:130px">用途</th><th style="width:190px">当前实现</th><th style="width:82px" class="c">档位</th><th>代码依据</th></tr></thead>
+        <tbody>
+          <tr><td><code>report/uni_promotion/data/get</code> + <code>OVERALL_ROI_LIVE_AWEME</code> / <code>OVERALL_ROI_PRODUCT_PROJECT</code></td>
+            <td>账户级直播/商品汇总</td><td>三视图账户汇总、趋势、下钻全部走该路径；消耗统一用 <code>stat_cost_for_overall_roi2</code></td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>qianchuan.py:155-163</code>、<code>dashboard_service.py</code></td></tr>
+          <tr><td><code>data/get</code> + <code>OVERALL_ROI_LIVE_MATERIAL_VIDEO</code> / <code>_LIVE</code> / <code>OVERALL_ROI_PRODUCT_MATERIAL</code></td>
+            <td>素材小时 / 直播间画面</td><td>素材榜、素材诊断、大屏素材排行走该路径；画面单位陷阱已处理</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>material_board_service.py:20-26,53-55</code></td></tr>
+          <tr><td><code>data/get</code> + <code>dimensions=["ad_id"]</code></td>
+            <td>商品计划维度</td><td>商品库按计划取数，展开行给计划来源</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>product_catalog_service.py:1072</code></td></tr>
+          <tr><td><code>data_period</code>（<code>ALL_DATA</code>/<code>OVER_ALL_DATA</code>/<code>UNI_DATA</code>）</td>
+            <td>乘方/全域分区</td><td><b>全仓未传</b>，等于默认 <code>ALL_DATA</code>，跨升级计划会把两阶段合并</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td><code>qianchuan.py:1884-1895</code>（全仓 grep 无 <code>data_period</code>）</td></tr>
+          <tr><td><code>report/uni_promotion/config/get</code></td>
+            <td>可用维度/指标自检闸门</td><td>未接入；没有「字段存在性」前置校验</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td>全仓无 <code>config/get</code> 调用</td></tr>
+          <tr><td><code>uni_promotion/list</code> + <code>adlab_scene=OVERALL_PROJECT</code></td>
+            <td>计划列表/开播状态/ROI 目标</td><td>已<b>显式</b>传 <code>OVERALL_PROJECT</code>，未依赖默认值</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>qianchuan.py:667,744</code></td></tr>
+          <tr><td><code>uni_promotion/ad/detail|status|budget|roi2_goal</code></td>
+            <td>计划详情/改状态/改预算/改 ROI</td><td>直播与商品计划本体编辑均走该组接口</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>qianchuan.py</code> 常量区；<code>live_plan_edit_service.py</code>、<code>product_control_service.py</code></td></tr>
+          <tr><td><code>uni_promotion/ad/control_task/*</code></td>
+            <td>素材追投/一键起量</td><td>追投、一键调速、任务对账已用</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>boost_service.py</code>、<code>control_task_reconcile_service.py</code></td></tr>
+          <tr><td><code>control_task/smart_control/list|get|detail</code></td>
+            <td>一键控量只读查询</td><td>实测全 404，状态只能本地记账</td>
+            <td class="c"><span class="pill p-miss">不可获取</span></td>
+            <td><code>qianchuan.py</code> 注释；<code>live_speed_service.py</code></td></tr>
+          <tr><td><code>uni_aweme/ad/create</code></td>
+            <td>新建商品计划（全域写）</td><td>现用该接口，<b>全域下线后失效</b></td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td><code>qianchuan.py:48-49</code>、<code>catalog_library_service.py:2231-2252</code></td></tr>
+          <tr><td><code>overall_video/create</code> / <code>overall_video/update</code></td>
+            <td>新建/编辑乘方商品计划</td><td>未接入；字段结构（<code>overall_cost_items</code>、<code>multi_product_creative_list</code>）与现实现不同</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td>全仓无 <code>overall_video</code> 调用</td></tr>
+          <tr><td><code>overall_live/create</code></td>
+            <td>新建乘方直播计划</td><td>未实现；若上线应直接做乘方，不先做全域再升级</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td>全仓无 <code>overall_live</code> 调用</td></tr>
+          <tr><td><code>ad/overall_marketing/update</code></td>
+            <td>全域计划升级乘方</td><td>未接入；升级是剪切迁移，影响历史分区</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td>全仓无 <code>overall_marketing</code> 调用</td></tr>
+          <tr><td><code>promshop/product/get</code></td>
+            <td>全店托管商品</td><td>已用；无计划名，用类型标签兜底</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>product_catalog_service.py:1179-1190</code></td></tr>
+          <tr><td><code>uni_promotion/ad/product/get</code></td>
+            <td>自选计划商品</td><td>已用；<code>fields</code> 只传指标</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>product_catalog_service.py</code> 模块注释</td></tr>
+          <tr><td><code>product/available/get</code></td>
+            <td>店铺可投商品全量</td><td>已用（商品库全量来源）</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>product_catalog_service.py:4-14</code></td></tr>
+          <tr><td><code>account/budget/get|update</code></td>
+            <td>账户日预算</td><td>未接入；当前日预算来自计划/账户字段</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td>全仓无 <code>account/budget</code> 调用</td></tr>
+          <tr><td><code>account/balance/get</code>、<code>v3/account/fund/get</code></td>
+            <td>账户余额/钱包</td><td>已用；v1 全 0 时回落 v3</td>
+            <td class="c"><span class="pill p-done">已支持</span></td>
+            <td><code>balance_service.py</code>、<code>qianchuan.py:119,1617-1625</code></td></tr>
+          <tr><td><code>report/ad/get</code>、<code>report/advertiser/get</code>、<code>report/material/get</code></td>
+            <td>标准推广报表</td><td>未接入；已迁乘方账户实测全零，不作为取数路径</td>
+            <td class="c"><span class="pill p-part">缺口（不需补）</span></td>
+            <td>契约 §2.1；<code>docs/implementation.md</code> 无相关调用</td></tr>
+          <tr><td><code>report/uni_promotion/get</code>（旧）</td>
+            <td>旧全域账户维度</td><td>已弃用；净成交/退款字段本就不存在</td>
+            <td class="c"><span class="pill p-miss">不可获取</span></td>
+            <td>契约 D18；<code>docs/implementation.md:47</code></td></tr>
+          <tr><td><code>report/live/get</code>、<code>today_live/*</code></td>
+            <td>今日直播整场数据</td><td>未接入；金额单位为千分之一分，且无净成交/退款</td>
+            <td class="c"><span class="pill p-part">缺口</span></td>
+            <td>契约 §2.3 / D19</td></tr>
+          <tr><td><code>v3.0/report/live_room/analysis/get</code></td>
+            <td>直播间分析（62 天）</td><td>未接入；无 GMV/ROI，不建议替代场次</td>
+            <td class="c"><span class="pill p-miss">不可获取（无成交）</span></td>
+            <td>契约 §2.1、C12</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>8.3 契约 §2.8 全域下线影响清单对照</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:170px">现有能力 / 页面</th><th style="width:200px">现依赖</th><th style="width:96px" class="c">下线后</th><th>当前处置状态</th></tr></thead>
+        <tbody>
+          <tr><td>账户汇总 / 趋势 / 下钻</td><td><code>OVERALL_ROI_LIVE_AWEME</code>、<code>PRODUCT_PROJECT</code></td>
+            <td class="c"><span class="pill p-done">不受影响</span></td>
+            <td>无需迁移；但界面仍写「直播全域 / 商品全域」，<b>文案待改「乘方」</b>（契约 D1）</td></tr>
+          <tr><td>素材榜 / 素材小时 / 画面</td><td><code>OVERALL_ROI_*_MATERIAL_*</code></td>
+            <td class="c"><span class="pill p-done">不受影响</span></td>
+            <td>无迁移；保持现有主题与单位处理</td></tr>
+          <tr><td>商品库（自选 + 托管）</td><td><code>ad/product/get</code>、<code>promshop/product/get</code></td>
+            <td class="c"><span class="pill p-done">不受影响</span></td>
+            <td>无迁移；保留 <code>promshop</code> 兜底</td></tr>
+          <tr><td>计划列表 / 开播状态 / ROI 目标</td><td><code>uni_promotion/list</code> + <code>adlab_scene</code></td>
+            <td class="c"><span class="pill p-done">可用</span></td>
+            <td>已显式传参；建议加一条 code review 门禁，禁止依赖默认 <code>UNI_PROJECT</code></td></tr>
+          <tr><td>新建商品计划</td><td><code>uni_aweme/ad/create</code></td>
+            <td class="c"><span class="pill p-part">需迁移</span></td>
+            <td><b>未迁移</b>；全域下线后该入口失效（第 8.4 节 M3）</td></tr>
+          <tr><td>新建直播计划</td><td>未实现</td>
+            <td class="c"><span class="pill p-na">—</span></td>
+            <td>若上线直接做 <code>overall_live/create</code>，不要先做全域再升级</td></tr>
+          <tr><td>计划「全域→乘方」升级</td><td><code>ad/overall_marketing/update</code></td>
+            <td class="c"><span class="pill p-part">需预案</span></td>
+            <td>未接入；需准备「继续用升级接口」与「直接新建乘方」两条路径</td></tr>
+          <tr><td>全域期间历史数据</td><td><code>data_period=UNI_DATA</code></td>
+            <td class="c"><span class="pill p-part">可能停止返回</span></td>
+            <td>无监控、无冻结快照；且当前根本不传 <code>data_period</code>（第 8.4 节 M1）</td></tr>
+          <tr><td>报表 <code>SITE_PROMOTION_*</code> 主题</td><td>零使用</td>
+            <td class="c"><span class="pill p-done">无影响</span></td>
+            <td>保持零依赖，新增代码需 grep 门禁</td></tr>
+          <tr><td>一键控量 / 素材追投</td><td><code>control_task/*</code>（权限 200000037）</td>
+            <td class="c"><span class="pill p-done">不受影响</span></td>
+            <td>权限名不改，能力保留</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>8.4 乘方迁移项（P0 前置）</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:44px" class="c">#</th><th style="width:150px">迁移项</th><th>现状 → 目标</th><th style="width:290px">验收要点</th></tr></thead>
+        <tbody>
+          <tr><td class="c">M1</td><td>报表显式 <code>data_period</code></td>
+            <td>现状：不传（默认 <code>ALL_DATA</code>）→ 目标：按视图显式传 <code>OVER_ALL_DATA</code>（乘方期间）/<code>UNI_DATA</code>（全域期间），并在界面标注当前分区</td>
+            <td>请求参数可见 <code>data_period</code>；同一计划三组数值可与后台「乘方数据」三区对上；<code>ALL_DATA</code> 不再作为默认展示口径</td></tr>
+          <tr><td class="c">M2</td><td>列表显式 <code>adlab_scene=OVERALL_PROJECT</code></td>
+            <td>现状：已显式传（<code>qianchuan.py:667,744</code>）→ 目标：保持，并加门禁防回退</td>
+            <td>新增任何 <code>uni_promotion/list</code> 调用必须带 <code>adlab_scene</code>；缺参直接测试失败</td></tr>
+          <tr><td class="c">M3</td><td>新建商品计划迁 <code>overall_video/create</code></td>
+            <td>现状：<code>uni_aweme/ad/create</code>（<code>qianchuan.py:48-49</code>）→ 目标：乘方创编，<code>product_ids</code> + <code>delivery_setting.overall_cost_items</code> + <code>multi_product_creative_list</code></td>
+            <td>新建成功且后台可见乘方计划；成本项开关状态正确落库；「乘方不支持放量投放」有前置提示；权限点 200000064 缺失时报错可读</td></tr>
+          <tr><td class="c">M4</td><td>乘方净成交口径</td>
+            <td>现状：<code>roi</code> 用 <code>*_overall_roi2_1h</code>，但界面同时并列 <code>pay_roi</code> → 目标：主指标只认净成交族；<code>pay_roi</code> 降为参考并标注「非乘方出价目标」</td>
+            <td>任一页面不得出现「整体支付 ROI」作为主指标或与净成交 ROI 同名并列；出价目标展示与 <code>deep_external_action</code> 一致</td></tr>
+          <tr><td class="c">M5</td><td>命名口径改名</td>
+            <td>现状：<code>promotion_scope=live/product</code> 对外称「直播全域 / 商品全域」→ 目标：改称「乘方直播间 / 乘方商品（含全域期间数据）」</td>
+            <td>页面文案、导出、飞书卡片统一；代码注释同步（契约 D1）</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>8.5 契约标【不】：置灰与降级清单</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:190px">能力</th><th style="width:90px" class="c">产品动作</th><th>现有处理 / 需要补的说明</th></tr></thead>
+        <tbody>
+          <tr><td>SKU 级任何指标</td><td class="c">置灰</td><td>商品接口只有 <code>product_id</code>；M0 的 <code>dim_sku_version</code> 为 0 行。规划中的「场次-小时-SKU」必须改写为「商品维度」，或注明依赖外部导出</td></tr>
+          <tr><td>直接/间接成交拆分（乘方）</td><td class="c">置灰</td><td>乘方/全域字段只有整体与净成交；界面不得出现「直接成交」；标准推广素材接口的 7 日间接字段对已迁账户是否有值属 P1-9</td></tr>
+          <tr><td>分钟级消耗</td><td class="c">降级</td><td>无原生分钟粒度；大屏用 5 分钟快照差分近似，必须标注「快照差分，非官方分钟数据」</td></tr>
+          <tr><td>24 小时净成交</td><td class="c">置灰</td><td>只有 1h 口径；代码预留 24h 常量但未实测，不得展示</td></tr>
+          <tr><td>超 180 天历史 / 超 62 天直播场次</td><td class="c">置灰</td><td>时间选择器上限与提示需与 topic 的 <code>max_day</code> 对齐，而非写死 180</td></tr>
+          <tr><td>搜索抢首屏</td><td class="c">置灰</td><td>无开放接口；不做入口</td></tr>
+          <tr><td>人群包级追投</td><td class="c">降级</td><td><code>control_task/create</code> 只收 <code>material_ids</code>；产品文案统一为「素材追投」</td></tr>
+          <tr><td>品牌竞价计划创建/修改</td><td class="c">只读</td><td>仅 <code>brand/report/ad/get</code> 的 <code>stat_cost</code> 可用；合计视图已标注「ROI 分母不含品牌」</td></tr>
+          <tr><td>素材标签（平台侧）</td><td class="c">降级</td><td>平台无接口；本地 <code>material_tags</code> 自建，需在界面注明「本地标签，不与千川同步」</td></tr>
+          <tr><td>全店托管计划名称</td><td class="c">降级</td><td>接口不返回计划名；用「全店托管计划」类型标签兜底，不伪造名称</td></tr>
+          <tr><td>直播大屏「近 5 分钟」原生粒度</td><td class="c">降级</td><td>自建快照差分；已在口径说明中标注</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>8.6 P0 / P1 待确认项（单列，不进验收）</h3>
+    <p class="small">以下条目来自契约 §5，均为<b>尚无证据</b>的问题。确认前不得写进需求验收，也不得作为对外口径。</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:56px" class="c">编号</th><th>问题</th><th style="width:180px">需要的证据</th><th style="width:130px">谁能确认</th></tr></thead>
+        <tbody>
+          <tr><td class="c">P0-1</td><td>「场次成交统一 180 天」在仓库无对应链路：场次是本地派生，官方无场次报表接口，v3 直播分析仅 62 天且无 GMV</td><td>后台是否有「场次」报表可导出；字段与时间范围；若来自罗盘需导出说明</td><td>业务/运营 + 平台对接</td></tr>
+          <tr><td class="c">P0-2</td><td>未传 <code>data_period</code> 取 <code>ALL_DATA</code>，跨升级计划会把乘方与全域两阶段合并，合并 ROI 无意义</td><td>同一升级计划同日三组 <code>data_period</code> 的 ROI 与消耗；后台三区截图</td><td>数据口径 + 业务</td></tr>
+          <tr><td class="c">P0-3</td><td><code>roi</code> 分母是「整体消耗」还是「综合成本（含达人佣金）」</td><td>同账户同日两个反算值比对（<code>stat_cost_for_overall_roi2</code> vs <code>stat_cost_for_roi2</code>）</td><td>数据口径</td></tr>
+          <tr><td class="c">P0-4</td><td>合计视图「消耗含品牌、ROI 不含品牌」的不对称是否接受</td><td>产品确认 + 文案方案</td><td>业务产品（本文档）</td></tr>
+          <tr><td class="c">P0-5</td><td>乘方「消耗」用综合成本还是纯投放消耗；开启佣金优化后二者不等</td><td>同日两字段对比 + 后台「综合成本」截图</td><td>数据口径 + 业务</td></tr>
+          <tr><td class="c">P1-1</td><td>标准推广 <code>report/ad/get</code> 是否覆盖乘方/全域计划</td><td>对已迁账户跑一次，记录 0 行/全零/报错</td><td>后端</td></tr>
+          <tr><td class="c">P1-2</td><td><code>uni_promotion/list</code> 是否真的不含全店托管</td><td>同日两场景 <code>ad_id</code> 集合差集</td><td>后端</td></tr>
+          <tr><td class="c">P1-3</td><td><code>zero_cost</code> 与「真实零消耗」如何区分</td><td><code>config/get</code> 指标声明 + 后台截图</td><td>后端</td></tr>
+          <tr><td class="c">P1-4</td><td>官方退款率字段恒 0 的适用范围（账户/素材/商品/画面）</td><td>各 topic 同日字段值与自算值对照</td><td>后端</td></tr>
+          <tr><td class="c">P1-5</td><td><code>promshop/product/get</code> 是否也有 180 天限制（文档未写）</td><td>181 天窗口调用结果</td><td>后端</td></tr>
+          <tr><td class="c">P1-6</td><td><code>*_overall_roi2_*</code> 字段的官方中文定义</td><td>抓 <code>config/get</code> 的 <code>metrics[].name/description</code></td><td>后端（一次调用）</td></tr>
+          <tr><td class="c">P1-7</td><td><code>config/get</code> 实际返回（各乘方 topic 的指标/维度/限额/单位）</td><td>带 Access-Token 的一次调用</td><td>后端（唯一被硬阻塞项）</td></tr>
+          <tr><td class="c">P1-8</td><td><code>report/live/get</code> 的「整体 ROI」对非直客账户是否不可用</td><td>非直客账户调用，看缺省还是 0</td><td>后端</td></tr>
+          <tr><td class="c">P1-9</td><td>标准推广素材 7 日间接成交字段对已迁乘方账户是否仍有值</td><td>账户 1721805372122123 近 7 日 <code>material/get</code></td><td>后端</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ 8 ============ -->
+  <section id="s8">
+    <h2><span class="num">09</span>附录：依据索引</h2>
+
+    <h3>A. 仓库代码</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:340px">路径</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr><td><code>frontend/src/router/index.js</code></td><td>7 个路由与权限绑定、登录守卫、默认落地页重定向</td></tr>
+          <tr><td><code>frontend/src/layouts/DefaultLayout.vue</code></td><td>侧栏导航、账户切换、系统状态标签（模拟数据源 / 模拟执行器 / 调控真实执行）</td></tr>
+          <tr><td><code>frontend/src/views/DashboardView.vue</code></td><td>经营分析：三视图、同步状态、异常提示、素材诊断入口</td></tr>
+          <tr><td><code>frontend/src/views/BatchView.vue</code></td><td>批量调控：直播追投 / 商品追投 / 自动规则三个 tab、最近批次</td></tr>
+          <tr><td><code>frontend/src/views/LiveRoomView.vue</code></td><td>直播间盯盘：在播筛选、预算/余额预警、统计卡</td></tr>
+          <tr><td><code>frontend/src/views/MaterialLibraryView.vue</code></td><td>素材库：挂车/非挂车、排序、eCPM 诊断、抖店导入</td></tr>
+          <tr><td><code>frontend/src/views/ProductLibraryView.vue</code></td><td>商品库：商品/计划口径、基线差额、差额提醒</td></tr>
+          <tr><td><code>frontend/src/components/batch/BatchPreviewDialog.vue</code></td><td>批量预览与「原值 → 新值」二次确认、限额展示、自动回滚勾选</td></tr>
+          <tr><td><code>frontend/src/components/batch/AutoAutomation.vue</code></td><td>自动规则三场景 + 大场活动窗口（规则未开放）</td></tr>
+          <tr><td><code>frontend/src/components/dashboard/LiveBoardPanel.vue</code></td><td>直播间大屏：本场口径说明、卡片指标、素材排行、任务入口</td></tr>
+          <tr><td><code>frontend/src/components/dashboard/DiagnosisPanel.vue</code></td><td>素材诊断：自然周、AI 拉片 TOP10、周报/月报导出</td></tr>
+          <tr><td><code>frontend/src/utils/format.js</code></td><td>不可用文案常量（已定义未使用）</td></tr>
+          <tr><td><code>backend/app/services/batch_service.py</code></td><td>批量预览/执行/限额/冷却/回滚/审计编排；全店托管只读判定</td></tr>
+          <tr><td><code>backend/app/services/baseline_monitor_service.py</code></td><td>后台导出基准差额监控与冻结</td></tr>
+          <tr><td><code>backend/app/services/live_board_service.py</code></td><td>多直播间大屏数据聚合（本场口径、素材排行、画面/素材分维）</td></tr>
+          <tr><td><code>backend/app/services/live_board_snapshot_service.py</code></td><td>大屏成功结果快照：超时/失败回退，区分「有快照 / 从未成功」</td></tr>
+          <tr><td><code>backend/app/services/control_task_snapshot_service.py</code></td><td>调控任务快照与异步刷新（stale 判定、失效）</td></tr>
+          <tr><td><code>backend/app/services/material_pool_service.py</code></td><td>素材池：入池时间、部署基线、当天新增分档、创建时间回写与缺口</td></tr>
+          <tr><td><code>frontend/src/components/batch/LiveSessionBoards.vue</code></td><td>大屏分维视图：直播间画面 / 视频素材，各自指标与「追投画面」入口</td></tr>
+          <tr><td><code>backend/app/services/auto_boost_service.py</code></td><td>自动追投（沙盘优先、双开关）</td></tr>
+          <tr><td><code>backend/app/services/feishu_bot_service.py</code></td><td>飞书机器人：消息、卡片动作确认、大屏卡、实例锁</td></tr>
+          <tr><td><code>backend/app/services/m0_service.py</code></td><td>M0 口径契约：登记表、绑定率、就绪度、混合口径</td></tr>
+          <tr><td><code>backend/app/api/v1/m0.py</code></td><td>M0 接口（前端未调用）</td></tr>
+          <tr><td><code>backend/app/core/config.py</code></td><td>数据源/执行器/真实执行开关、限额参数</td></tr>
+          <tr><td><code>backend/tests/test_feishu_card2.py</code></td><td>飞书卡片 200 元素悬崖与拆卡预算回归</td></tr>
+          <tr><td><code>backend/app/datasource/qianchuan.py</code></td><td>全域报表接口、180 天回溯、错误归一</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>B. 仓库文档</h3>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:340px">路径</th><th>引用要点</th></tr></thead>
+        <tbody>
+          <tr><td><code>docs/implementation.md</code></td><td>真实/模拟边界、三视图、ROI 三口径、缺失不补零、接真数据改动点、已知边界</td></tr>
+          <tr><td><code>docs/千川乘方与全店托管业务规则.md</code></td><td>商品×抖音号唯一、托管排除机制、ROI 口径、1 小时调 ROI 失效、数据分区</td></tr>
+          <tr><td><code>docs/千川盯盘台AI升级_第一批落地实施方案.md</code></td><td>M0–M9 模块、四要素绑定、生命周期 10 状态、7 条闸门、GMV 桥、验收与闭环指标</td></tr>
+          <tr><td><code>docs/ai-analyst-design.md</code></td><td>LLM 分析引擎设计（未落代码）：触发、去重、Schema、降级、案例记忆、质量指标</td></tr>
+          <tr><td><code>docs/投放与短视频内容归因方法论集成方案.md</code></td><td>方法论 → 板块映射、已落地/待补规则、数据缺口</td></tr>
+          <tr><td><code>docs/素材复盘诊断线接入方案.md</code></td><td>原片直链、拉片采样上限、诊断链路</td></tr>
+          <tr><td><code>docs/商品计划新建接口与选品梳理.md</code></td><td>新建计划字段、选品交互、商品标签入池标准</td></tr>
+          <tr><td><code>README.md</code></td><td>关键口径、飞书卡片自检、本期范围、演示账号</td></tr>
+          <tr><td>《千川接口与口径契约》v1.1<br /><span class="small">共享盘：<code>.../qianchuan-contract/qianchuan-api-metrics-contract.md</code>（621 行，2026-12-19）</span></td>
+            <td>第 08 节的唯一口径依据：§2 接口总表、§2.8 全域下线影响、§3 指标口径、§5 P0/P1 待确认；证据分级【官】【实】【档】【推】【不】</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout">
+      <strong>使用建议：</strong>本文用于对齐「先做什么」与「口径怎么定」，不替代 PRD。
+      进入开发前，P0 中的每一项需要再补一份单页需求（字段、状态机、异常分支、验收用例），尤其是生命周期状态机与动作台账的状态流转。
+    </div>
+  </section>
+
+  <footer>
+    本文由业务产品设计师基于 qianchuan-console 仓库现状与《AI 电商改造地图》整理；
+    所有「已实现 / 部分 / 缺失」判断均标注代码或文档位置，无法核实的已列入第 7 节与 8.6 节待确认清单。
+    文章内容以原页面为准，转译部分为产品侧判断。<br />
+    <strong>核实基线：</strong>origin/master <code>de6ca3e763db0b5e66670a8d40173fe94afcccea</code>（2026-12-18 23:58 +0800）；
+    口径依据《千川接口与口径契约》v1.1（621 行，2026-12-19）；复核日期 2026-12-19。若代码或契约更新，请以新版本重新核对行号。
+  </footer>
+
+  </main>
+</div>
+</div>
+</body>
+</html>

@@ -34,6 +34,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import delete, select
 
 from app.core.clock import utcnow
+from app.core.config import settings
 from app.db.session import run_write
 from app.models.advertising import Advertiser
 from app.models.live import LiveCostSnapshot
@@ -78,6 +79,7 @@ def _account_totals(
         {
             "advertiser_id": advertiser_id,
             "data_topic": ACCOUNT_TOPIC,
+            "data_period": settings.report_data_period,
             "dimensions": "[]",
             "metrics": json.dumps(ACCOUNT_METRICS),
             "filters": "[]",

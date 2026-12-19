@@ -188,6 +188,8 @@ def update_plan(db: Session, user: User, req: LivePlanUpdateRequest, ip: str = "
                 "before": before,
                 "requested": value,
                 "after": None,
+                # 改动字段的 old/new 结构，与商品计划编辑审计保持同一形状
+                "changes": {field: {"before": before, "after": None}},
                 "platform": {
                     "errorCode": result.get("code"),
                     "errorMessage": message,
@@ -228,6 +230,7 @@ def update_plan(db: Session, user: User, req: LivePlanUpdateRequest, ip: str = "
             "before": before,
             "requested": value,
             "after": after,
+            "changes": {field: {"before": before, "after": after}},
             "requestId": result.get("requestId", ""),
         },
         result="success",
