@@ -1082,6 +1082,11 @@ def session_data_status(
     前端用 hint 展示「已切换 today_live」即可，不显示 40002 红字。
     """
     latest = _latest_sync_runs(db, advertiser_ids, start_date, end_date)
+    # 历史区间内没有同步记录时回退到该账户最近一次同步：这样停用 v3 后的 local_only
+    # 状态在历史列表空态也能展示，而不是显示「尚无同步记录」
+    missing = [advertiser_id for advertiser_id in advertiser_ids if advertiser_id not in latest]
+    if missing:
+        latest.update(_latest_sync_runs(db, missing))
     accounts: list[dict] = []
     statuses: list[str] = []
     local_only = False
@@ -1134,6 +1139,8 @@ def session_data_status(
         "status": overall,
         # 场次发现来源：today_live 已接管；local_only 时历史只能看本地
         "discovery": "local_only" if local_only else "today_live",
+        "localOnly": local_only,
+        "message": SWITCH_HINT if local_only else "",
         "hint": SWITCH_HINT if local_only else "",
         "checkedAt": accounts[0]["checkedAt"] if accounts else "",
         "accounts": accounts,
