@@ -9,8 +9,9 @@
         </p>
         <p class="la__caliber-desc">
           素材层最小颗粒是小时桶（平台素材报表无 5 分钟维度），归因为整小时桶估算；
-          场次归因窗口延到下一场同账户开播前，最后一场按下播 +15 分钟封顶，下播后滑翔消耗已归上一场；
-          素材合计与平台场次消耗的差额见 overflowCost。表中「-」表示本场指标未就绪或字段未返回，不代表 0。
+          AIGC / AI成片当前无接口，合并展示；有接口后拆分。
+          素材合计与场次总消耗的差额见 overflowCost。
+          表中「-」表示本场指标未就绪或字段未返回，不代表 0。
         </p>
       </div>
     </div>
@@ -236,21 +237,22 @@ import { fetchLiveAnalysisSessions } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import { PERIOD_OPTIONS } from '@/constants'
 import { useAccountStore } from '@/stores/account'
-import { addDays, formatDate, resolvePresetRange, todayOf } from '@/utils/dateRange'
+import { resolvePresetRange } from '@/utils/dateRange'
 import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
 import { WarningFilled } from '@element-plus/icons-vue'
 
 const accountStore = useAccountStore()
 
-// 默认近 7 天（含今天，按北京日切，与后端默认口径一致）
-const today = todayOf()
-const defaultRange = [formatDate(addDays(today, -6)), formatDate(today)]
+// 与素材库 / 商品库同一套 DateRangePicker 口径：今天 / 昨天 / 最近7天 / 最近30天，
+// 自定义区间由日历点选起止生成；默认「最近7天」（不含今天，与全站口径一致）
+const DEFAULT_PERIOD = 'last7'
+const defaultRange = resolvePresetRange(DEFAULT_PERIOD) || []
 
 const advertiserId = ref('')
-const period = ref('custom')
+const period = ref(DEFAULT_PERIOD)
 const customRange = ref([...defaultRange])
 const datePresets = PERIOD_OPTIONS.filter((item) =>
-  ['last7', 'last15', 'last30', 'lastWeek', 'thisMonth', 'lastMonth'].includes(item.value),
+  ['today', 'yesterday', 'last7', 'last30'].includes(item.value),
 )
 
 const rows = ref([])
