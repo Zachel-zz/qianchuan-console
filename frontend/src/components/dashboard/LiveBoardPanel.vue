@@ -298,6 +298,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight, InfoFilled, Refresh, VideoCamera } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
 
 import { fetchLiveBoard } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
@@ -564,9 +565,39 @@ const applyBoard = (data) => {
   }
 }
 
+// 手动刷新成功后的明确结果：多少直播间已更新、画面是否有账户取不到（—/无数据）
+const notifyRefresh = (data) => {
+  if (data?.hasSnapshot === false) {
+    ElMessage.warning(data?.notes?.reason || '暂无可用快照，请稍后重试')
+    return
+  }
+  const roomList = board.value.rooms || []
+  const skippedCount = (data?.skipped || []).filter(
+    (item) => item.reasonKind === 'error' || item.reasonKind === 'limit',
+  ).length
+  const screenDown = roomList.filter((room) => room.screenStatus?.available === false).length
+  const parts = [`已刷新 ${roomList.length} 个直播间`]
+  if (data?.stale) {
+    ElMessage.warning(`${parts.join(' · ')}；本次回源失败，展示上一次成功快照`)
+    return
+  }
+  if (skippedCount) parts.push(`${skippedCount} 个账户读取失败`)
+  if (screenDown) parts.push(`直播间画面 ${screenDown} 个账户暂无数据（—）`)
+  if (skippedCount || screenDown) ElMessage.warning(parts.join(' · '))
+  else ElMessage.success(parts.join(' · '))
+}
+
 const load = async (manual = false) => {
-  // 慢请求/重复触发时复用同一个在途请求，避免定时器与手动刷新叠加成重复请求
-  if (inFlight) return inFlight
+  if (inFlight) {
+    // 自动轮询在途时直接复用在途请求；手动刷新不能被它吞掉，
+    // 等这一轮结束后再强制回源一次，保证点「刷新」一定有新结果。
+    if (!manual) return inFlight
+    try {
+      await inFlight
+    } catch {
+      /* 上一轮失败已由它自己提示，这里继续发强制刷新 */
+    }
+  }
   inFlight = (async () => {
     const seq = ++requestSeq
     loading.value = true
@@ -576,6 +607,8 @@ const load = async (manual = false) => {
           advertiser_ids: props.scopeId,
           material_sort: materialSort.value,
           material_limit: 20,
+          // 手动刷新跳过后端 45 秒整份响应缓存，否则点刷新看到的是上一轮缓存
+          ...(manual ? { refresh: true } : {}),
         },
         { silent: true },
       )
@@ -590,6 +623,7 @@ const load = async (manual = false) => {
         }
         errorMessage.value = data?.notes?.reason || '暂无可用快照，请稍后重试'
         emit('board-loaded', board.value)
+        if (manual) notifyRefresh(data)
         return
       }
       applyBoard(data)
@@ -606,6 +640,7 @@ const load = async (manual = false) => {
       }
       // 页面顶部的选择器 / 四个统计与卡片共用这一份 board，不另取数
       emit('board-loaded', board.value)
+      if (manual) notifyRefresh(data)
     } catch (error) {
       if (seq !== requestSeq) return
       // 客户端超时/断网：有上次数据就保留；没有就明确提示「暂无可用快照」，不显示 0
@@ -621,9 +656,11 @@ const load = async (manual = false) => {
         }
         errorMessage.value = `暂无可用快照，请稍后重试（${describeApiError(error)}）`
         emit('board-loaded', board.value)
+        if (manual) ElMessage.error(errorMessage.value)
         return
       }
       errorMessage.value = describeApiError(error)
+      if (manual) ElMessage.error(`刷新失败：${errorMessage.value}`)
     } finally {
       if (seq === requestSeq) loading.value = false
     }

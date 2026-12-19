@@ -2433,6 +2433,19 @@ def _status_window_start(session: dict) -> datetime | None:
     return start_local.replace(minute=0, second=0, microsecond=0)
 
 
+def _screen_status(rank: dict) -> dict:
+    """素材 payload → 画面来源状态（大屏卡片与刷新提示共用）。
+
+    available=False 表示平台本次没有返回画面数据（如 code=40000 下游依赖错误），
+    前端必须按「—/无数据」展示；rowCount=0 且 available=True 表示本场没有画面消耗行。
+    """
+    return {
+        "available": rank.get("screenAvailable", True) is not False,
+        "error": rank.get("screenError") or "",
+        "rowCount": rank.get("screenRowCount") or 0,
+    }
+
+
 def _build_room(
     db,
     account: Advertiser,
@@ -2714,7 +2727,11 @@ def _build_room(
             }
         )
     if rank.get("sessionAvailable") and not top_materials:
-        missing["topMaterials"] = "本场还没有任何素材消耗"
+        missing["topMaterials"] = (
+            "直播间画面数据暂不可用，且本场没有视频素材消耗"
+            if rank.get("screenError")
+            else "本场还没有任何素材消耗"
+        )
 
     # 当日累计只用于对照，不再冒充本场整体成交
     day = live_snapshot_service.latest_totals(db, account.advertiser_id)
@@ -2835,6 +2852,9 @@ def _build_room(
         # 「N 条」的构成：直播视频素材行 + 直播间画面行（含未知素材行），跨小时桶已合并
         "materialCountVideo": sum(1 for row in all_rows if row["kind"] == "live_video"),
         "materialCountScreen": sum(1 for row in all_rows if row["kind"] == "live_screen"),
+        # 直播间画面来源状态：失败或本场无画面行时前端展示「—/无数据」，
+        # 不再把平台 code=40000 当成整卡错误（视频素材与账户指标照常刷新）
+        "screenStatus": _screen_status(rank),
         "materialCountUnknown": sum(1 for row in all_rows if row.get("unknownMaterial")),
         # 当天新增素材：全域抓取到的素材（含未加入投放），按投放状态分两档
         "newMaterialCount": new_material["total"],

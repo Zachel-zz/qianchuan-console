@@ -89,12 +89,34 @@
             </span>
           </td>
         </tr>
+        <!-- 画面缺少数据时固定占一行：显示「—/无数据」，不让平台 40000 变成整卡红字 -->
+        <tr v-if="screenPlaceholder" class="lb-top__screen-empty">
+          <td class="lb-top__name">
+            <div class="lb-top__mate">
+              <RoomAvatar size="sm" :src="room.roomAvatar" :name="room.advertiserName" />
+              <div class="lb-top__mate-text">
+                <div class="lb-top__name-text">直播间画面</div>
+                <div class="lb-top__mid">
+                  {{ screenStatus?.available === false ? '平台本次未返回画面数据' : '本场无画面消耗行' }}
+                </div>
+              </div>
+            </div>
+          </td>
+          <td class="lb-top__kind">画面</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num"><span class="lb-top__screen-none" :title="screenReason">无数据</span></td>
+        </tr>
       </tbody>
     </table>
   </div>
 </template>
 
 <script setup>
+import { computed } from 'vue'
+
 import MaterialCover from '@/components/common/MaterialCover.vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
 import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
@@ -106,9 +128,26 @@ import {
   materialTitle,
 } from '@/utils/liveMaterial'
 
-defineProps({
+const props = defineProps({
   materials: { type: Array, default: () => [] },
   room: { type: Object, default: () => ({}) },
+})
+
+// 后端 screenStatus：available=false 表示平台本次没返回画面（如 code=40000 下游依赖错误）；
+// available=true 且 rowCount=0 表示本场确实没有画面消耗行。两种情况都显示「—/无数据」。
+const screenStatus = computed(() => props.room?.screenStatus || null)
+const screenPlaceholder = computed(() => {
+  const status = screenStatus.value
+  if (!status) return false
+  if (status.available === false) return true
+  return Number(status.rowCount || 0) === 0
+})
+const screenReason = computed(() => {
+  const status = screenStatus.value
+  if (status?.available === false) {
+    return `直播间画面数据暂不可用：${status.error || '平台本次未返回'}；点「刷新」可重试，视频素材与账户指标不受影响`
+  }
+  return '本场报表没有直播间画面消耗行，不计入卡片「共 N 条」'
 })
 </script>
 
@@ -207,6 +246,22 @@ defineProps({
 .lb-top__zero {
   font-size: 10px;
   color: var(--qc-danger);
+}
+
+/* 画面无数据占位行：整行压低对比度，明确是「—」而不是 0 消耗 */
+.lb-top__screen-empty td {
+  color: var(--qc-ink-3);
+  background: #fafafa;
+}
+
+.lb-top__screen-none {
+  display: inline-block;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--qc-line);
+  font-size: 9.5px;
+  color: var(--qc-ink-2);
+  white-space: nowrap;
 }
 
 .lb-top__boost {

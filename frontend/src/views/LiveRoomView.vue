@@ -299,6 +299,10 @@ const materialTotal = computed(() =>
 const screenTotal = computed(() =>
   considerRooms.value.reduce((sum, room) => sum + (room.materialCountScreen || 0), 0),
 )
+// 画面来源失败（平台 40000 等）：统计里标「暂不可用（—）」，不能用 0 冒充「本场没有画面」
+const screenUnavailableCount = computed(
+  () => considerRooms.value.filter((room) => room.screenStatus?.available === false).length,
+)
 const newMaterialTotal = computed(() =>
   considerRooms.value.reduce((sum, room) => sum + (room.newMaterialCount || 0), 0),
 )
@@ -414,7 +418,11 @@ const statItems = computed(() => [
     key: 'materials',
     label: '全部素材数',
     value: statValue(materialTotal.value),
-    sub: statSub(`含「直播间画面」${screenTotal.value} 行`),
+    sub: statSub(
+      screenUnavailableCount.value
+        ? `含「直播间画面」${screenTotal.value} 行 · ${screenUnavailableCount.value} 个账户画面暂不可用（—）`
+        : `含「直播间画面」${screenTotal.value} 行`,
+    ),
     tip:
       board.value.notes?.materialCount ||
       '各直播间本场素材条数之和，与大屏卡片「共 N 条」同一口径：只统计本场有过消耗（报表里出现过）的素材行，直播视频素材去重行 + 1 行「直播间画面」+ 未知素材行；不含已抓取但本场零消耗的素材，也不含商品素材。',
