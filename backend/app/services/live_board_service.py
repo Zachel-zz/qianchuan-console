@@ -304,6 +304,8 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
             "items": [],
             "activeCount": None,
             "activeMaterialIds": [],
+            "partial": False,
+            "messages": [],
         }
     if not plan_id:
         return {
@@ -312,6 +314,8 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
             "items": [],
             "activeCount": None,
             "activeMaterialIds": [],
+            "partial": False,
+            "messages": [],
         }
     cache_key = f"{advertiser_id}:{plan_id}"
     now = time.time()
@@ -332,6 +336,8 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
             "items": [],
             "activeCount": None,
             "activeMaterialIds": [],
+            "partial": False,
+            "messages": [],
         }
     result = source.fetch_control_tasks(advertiser_id, plan_id, "LIVE_PROM_GOODS")
     data = result.get("data") or {}
@@ -347,6 +353,9 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
                 "staleReason": reason,
                 "cacheAgeSeconds": int(now - cached["at"]),
                 "staleNote": f"调控任务暂用 {int(now - cached['at'])} 秒前快照：{reason}",
+                # 失败回退旧快照：结果不完整，必须标 partial 而不是当作最新全量
+                "partial": True,
+                "messages": [reason],
             }
             _TASK_CACHE[cache_key] = {
                 "at": now,
@@ -361,6 +370,8 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
             "activeCount": None,
             "activeMaterialIds": [],
             "stale": False,
+            "partial": True,
+            "messages": [reason],
         }
         _TASK_CACHE[cache_key] = {
             "at": now,
@@ -380,6 +391,9 @@ def _control_tasks(db, advertiser_id: str, plan_id: str) -> dict:
         "activeCount": sum(1 for item in items if item.get("active")),
         "activeMaterialIds": sorted(active_ids),
         "stale": False,
+        # 分页/单场景失败时 items 不完整：大屏与批量页共用这份 partial，避免误判「已结束」
+        "partial": bool(data.get("partial")),
+        "messages": data.get("messages") or [],
     }
     _TASK_CACHE[cache_key] = {"at": now, "ttl": TASK_CACHE_TTL_SECONDS, "value": value}
     # 同一批任务顺手写成编辑面板的「在投任务」快照（include_inactive=False 语义一致），

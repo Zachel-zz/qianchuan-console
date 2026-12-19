@@ -58,7 +58,9 @@
                 <th class="num">
                   <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
                 </th>
-                <th class="num">支付 ROI</th>
+                <th class="num">
+                  <FieldHint :content="PAY_ROI_HINT" :label="PAY_ROI_LABEL" />
+                </th>
                 <th class="num">订单数</th>
                 <th class="num">净成交单</th>
                 <th class="num">
@@ -74,7 +76,7 @@
                 <td class="num">¥{{ formatMoney(row.videoMetrics.settleAmount) }}</td>
                 <td class="num">{{ formatPercent(row.videoMetrics.refundRate) }}</td>
                 <td class="num">{{ formatRoi(row.videoMetrics.roi) }}</td>
-                <td class="num">{{ formatRoi(row.videoMetrics.payRoi) }}</td>
+                <td class="num muted">{{ formatRoi(row.videoMetrics.payRoi) }}</td>
                 <td class="num">{{ formatNumber(row.videoMetrics.orderCount) }}</td>
                 <td class="num">{{ formatNumber(row.videoMetrics.settleOrderCount) }}</td>
                 <td class="num">¥{{ formatMoney(row.videoMetrics.refundAmount) }}</td>
@@ -86,7 +88,7 @@
                 <td class="num">¥{{ formatMoney(row.nonVideoMetrics.settleAmount) }}</td>
                 <td class="num">{{ formatPercent(row.nonVideoMetrics.refundRate) }}</td>
                 <td class="num">{{ formatRoi(row.nonVideoMetrics.roi) }}</td>
-                <td class="num">{{ formatRoi(row.nonVideoMetrics.payRoi) }}</td>
+                <td class="num muted">{{ formatRoi(row.nonVideoMetrics.payRoi) }}</td>
                 <td class="num">{{ formatNumber(row.nonVideoMetrics.orderCount) }}</td>
                 <td class="num">{{ formatNumber(row.nonVideoMetrics.settleOrderCount) }}</td>
                 <td class="num">¥{{ formatMoney(row.nonVideoMetrics.refundAmount) }}</td>
@@ -98,7 +100,7 @@
                 <td class="num">{{ showMoney(row, row.metrics.settleAmount) }}</td>
                 <td class="num">{{ showRate(row, row.metrics.refundRate) }}</td>
                 <td class="num">{{ showRoi(row, row.metrics.roi) }}</td>
-                <td class="num">{{ showRoi(row, row.metrics.payRoi) }}</td>
+                <td class="num muted">{{ showRoi(row, row.metrics.payRoi) }}</td>
                 <td class="num">{{ showNumber(row, row.metrics.orderCount) }}</td>
                 <td class="num">{{ showNumber(row, row.metrics.settleOrderCount) }}</td>
                 <td class="num">{{ showMoney(row, row.metrics.refundAmount) }}</td>
@@ -331,7 +333,7 @@ import ProductCover from '@/components/common/ProductCover.vue'
 import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
-import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, PAY_ROI_HINT, PAY_ROI_LABEL } from '@/constants/metricMeta'
 import {
   formatMoney,
   formatNumber,

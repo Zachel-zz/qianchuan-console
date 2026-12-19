@@ -57,8 +57,15 @@ MAX_BUDGET = 1000000
 # 官方文案写「大于100元」，但千川后台可填 100；本地只挡低于 100，
 # 等于 100 时交给接口判定，避免误挡合法值
 MIN_BOOST_BUDGET = 100
-# 同一计划在投调控任务上限
+# 在投调控任务本地保守阈值：按「同抖音号下全部计划」客户端求和后与它比较。
+# 注意：平台 control_task/list 的 ad_id 必填、没有账户维度列表，「同一抖音号 40 个」
+# 的平台语义与超限错误码均未实测（C-8），这里只作为本系统自己的拦截阈值，文案不得写成平台结论。
 ACTIVE_TASK_LIMIT = 40
+# 在投任务数三态 → 阻断原因码（前端提示、测试断言、审计排查共用一份口径）
+ACTIVE_TASK_STATE_BLOCKERS = {
+    "degraded": "ACTIVE_TASK_COUNT_PARTIAL",
+    "unavailable": "ACTIVE_TASK_COUNT_UNKNOWN",
+}
 ACTIVE_TASK_STATUS = "PROCESSING"
 EXTERNAL_ACTIONS = {
     "AD_CONVERT_TYPE_LIVE_SUCCESSORDER_PAY": "直播间成交",
@@ -384,33 +391,75 @@ def _plan_context(db: Session, advertiser_id: str, plan_id: str, control_type: s
         "balanceError": "",
         "balanceSource": "",
         "activeTaskCount": None,
+        # 只允许 ok / degraded / unavailable 三态：
+        # ok=计数完整可信；degraded=只拿到部分计数（翻页/单场景不完整）；
+        # unavailable=完全取不到。degraded 与 unavailable 一律不放行。
+        "activeTaskCountState": "unavailable",
+        "activeTaskCountError": "",
         "error": "",
     }
     if not _real_source() or not plan_id:
+        if not _real_source():
+            ctx["activeTaskCountError"] = "当前为 mock 数据源，未统计本账户（同一抖音号）在投任务数"
+        else:
+            ctx["activeTaskCountError"] = "未取到计划 ID，未统计本账户（同一抖音号）在投任务数"
         return ctx
     source = get_metrics_source(db)
     try:
+        # 同抖音号（=本千川账户）下的计划集合：用于客户端逐计划汇总在投任务数
+        control_plan_ids: list[str] | None = None
         if control_type == "live_boost":
+            # 展示仍是单条代表计划；在投任务数要按该抖音号下全部直播计划汇总（D37），
+            # 所以不在这里传计划集合，交给适配层分页取全量计划后再逐计划求和。
             result = source.fetch_delivery_status(advertiser_id)
             if result["status"] == SourceStatus.OK:
                 data = result.get("data") or {}
                 ctx["planStatus"] = data.get("status") or ""
                 ctx["planBudget"] = data.get("budget")
+            control_plan_ids = None
         else:
             result = source.fetch_product_plans(advertiser_id, refresh=True)
             plans = (result.get("data") or {}).get("plans") or []
+            list_ok = result.get("status") in (SourceStatus.OK, SourceStatus.EMPTY)
+            # 计划列表取数失败/翻页不完整时不能传空数组（会被当成「没有计划」而放行）：
+            # 传 None 让适配层自行解析，解析失败按 unavailable 阻断。
+            control_plan_ids = (
+                [str(item.get("planId")) for item in plans if item.get("planId")]
+                if list_ok
+                else None
+            )
             plan = next(
                 (item for item in plans if str(item.get("planId")) == str(plan_id)), None
             )
             if plan:
                 ctx["planStatus"] = plan.get("status") or ""
                 ctx["planBudget"] = plan.get("budget")
-            else:
+            elif list_ok:
+                # 只有列表取全才可以说「没找到」；取数不完整时不能下这个结论
                 ctx["error"] = "今日商品计划列表中未找到该计划，可能已删除或未在投"
         goal = "LIVE_PROM_GOODS" if control_type == "live_boost" else "VIDEO_PROM_GOODS"
-        tasks = source.fetch_control_tasks(advertiser_id, plan_id, goal)
-        if tasks["status"] in (SourceStatus.OK, SourceStatus.EMPTY):
-            ctx["activeTaskCount"] = (tasks.get("data") or {}).get("activeCount") or 0
+        # 上限按抖音号聚合，但 control_task/list 的 ad_id 必填（P0-5 前提已否证），
+        # 平台没有账户维度任务列表，只能客户端遍历该抖音号下的计划集合逐条求和后累加。
+        # 单计划预检（本条计划自身）仍保留在前面：计划状态/余额等校验不受影响。
+        if not hasattr(source, "count_active_control_tasks"):
+            ctx["activeTaskCountState"] = "unavailable"
+            ctx["activeTaskCountError"] = "当前数据源不支持按抖音号统计在投任务数"
+        else:
+            try:
+                count, partial, count_message = source.count_active_control_tasks(
+                    advertiser_id, goal, plan_ids=control_plan_ids
+                )
+            except Exception as exc:  # noqa: BLE001 - 取数异常同样不能当成 0 个放行
+                count, partial, count_message = None, True, f"取数异常：{exc}"
+            if partial or count is None:
+                # 取数失败 / 翻页不完整都不能当成「0 个」放行。
+                # 有计数但明确不完整 → degraded；完全没有计数 → unavailable。
+                ctx["activeTaskCountState"] = "degraded" if count is not None else "unavailable"
+                ctx["activeTaskCount"] = None if count is None else int(count)
+                ctx["activeTaskCountError"] = count_message or "本账户（同一抖音号）在投任务数取数失败"
+            else:
+                ctx["activeTaskCount"] = int(count)
+                ctx["activeTaskCountState"] = "ok"
         balance = source.fetch_balance(advertiser_id)
         if balance["status"] == SourceStatus.OK:
             ctx["balance"] = (balance.get("data") or {}).get("balance")
@@ -565,12 +614,34 @@ def build_preview(
                 f"调控预算 {normalized['budget']:g} 元需低于计划日预算 {float(ctx['planBudget']):g} 元",
                 "BUDGET_EXCEEDS_PLAN",
             )
-        if ctx["activeTaskCount"] is not None:
+        if ctx["activeTaskCountState"] == "unavailable":
+            # 取数失败/不完整不能当成「0 个」放行：宁可拦一次让用户重试
+            _block(
+                f"无法确认本账户（同一抖音号）在投任务数，请稍后重试（{ctx['activeTaskCountError']}）",
+                ACTIVE_TASK_STATE_BLOCKERS["unavailable"],
+            )
+        elif ctx["activeTaskCountState"] == "degraded":
+            # 翻页/部分计划取数不完整：那一刻的计数只会偏小，可能其实已达阈值，
+            # 实测结论出来前不做「部分计数够用」的推断，一律阻断。
+            _block(
+                f"本账户（同一抖音号）在投任务数取数不完整，无法确认是否已达本地保守阈值 "
+                f"{ACTIVE_TASK_LIMIT} 个，请稍后重试（{ctx['activeTaskCountError']}）",
+                ACTIVE_TASK_STATE_BLOCKERS["degraded"],
+            )
+        elif ctx["activeTaskCount"] is not None:
             if ctx["activeTaskCount"] >= ACTIVE_TASK_LIMIT:
-                _block(f"该计划在投调控任务已达 {ACTIVE_TASK_LIMIT} 个上限", "ACTIVE_TASK_LIMIT")
+                # 40 个是本地保守阈值：平台是否按「同一抖音号 40 个」限制尚未实测（C-8），
+                # 文案只陈述本地口径，不写成平台结论。
+                _block(
+                    f"本账户（同一抖音号）在投调控任务 {ctx['activeTaskCount']} 个，"
+                    f"已达本地保守阈值 {ACTIVE_TASK_LIMIT} 个（含其它计划；"
+                    f"平台是否按同一抖音号限制 40 个尚未实测，先按此阈值拦截）",
+                    "ACTIVE_TASK_LIMIT",
+                )
             elif ctx["activeTaskCount"] >= ACTIVE_TASK_LIMIT - 4:
                 warnings.append(
-                    f"该计划在投调控任务已有 {ctx['activeTaskCount']} 个，接近 {ACTIVE_TASK_LIMIT} 个上限"
+                    f"本账户（同一抖音号）在投调控任务已有 {ctx['activeTaskCount']} 个，"
+                    f"接近本地保守阈值 {ACTIVE_TASK_LIMIT} 个（平台语义待实测）"
                 )
         if ctx["balance"] is not None:
             if ctx["balance"] < normalized["budget"]:
@@ -606,6 +677,9 @@ def build_preview(
         "balanceError": ctx["balanceError"],
         "balanceSource": ctx["balanceSource"],
         "activeTaskCount": ctx["activeTaskCount"],
+        "activeTaskCountState": ctx["activeTaskCountState"],
+        # 取数失败/不完整的原始原因，供前端在 state != ok 时展示
+        "activeTaskCountError": ctx["activeTaskCountError"],
         "activeTaskLimit": ACTIVE_TASK_LIMIT,
     }
 

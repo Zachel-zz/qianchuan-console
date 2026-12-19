@@ -108,7 +108,12 @@
               <p class="accounts__editor-hint">{{ editHint('budget') }}</p>
               <div class="accounts__editor-actions">
                 <el-button size="small" @click="closeEdit">取消</el-button>
-                <el-button size="small" type="primary" @click="submitEdit(row, 'budget')">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :disabled="!isDraftChanged(row, 'budget')"
+                  @click="submitEdit(row, 'budget')"
+                >
                   确认修改
                 </el-button>
               </div>
@@ -155,9 +160,17 @@
                 placeholder="输入新的 ROI 目标"
               />
               <p class="accounts__editor-hint">{{ editHint('roi_goal') }}</p>
+              <p class="accounts__editor-warn">
+                1 小时内调整 ROI 目标会导致成本保障失效，请确认
+              </p>
               <div class="accounts__editor-actions">
                 <el-button size="small" @click="closeEdit">取消</el-button>
-                <el-button size="small" type="primary" @click="submitEdit(row, 'roi_goal')">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :disabled="!isDraftChanged(row, 'roi_goal')"
+                  @click="submitEdit(row, 'roi_goal')"
+                >
                   确认修改
                 </el-button>
               </div>
@@ -491,6 +504,15 @@ const closeEdit = () => {
   editKey.value = ''
 }
 
+// 单字段行内编辑：草稿与原值一致时「确认修改」置灰，避免空提交
+const isDraftChanged = (row, field) => {
+  const value = Number(draftValue.value)
+  if (!Number.isFinite(value)) return false
+  const current = field === 'budget' ? row.dailyBudget : row.roiTarget
+  if (!hasNumber(current)) return true
+  return Math.abs(value - current) >= 0.005
+}
+
 const submitEdit = async (row, field) => {
   const value = Number(draftValue.value)
   if (!Number.isFinite(value)) {
@@ -510,7 +532,7 @@ const submitEdit = async (row, field) => {
     await ElMessageBox.confirm(
       `将把「${EDIT_LABELS[field]}」从 ${currentText} 改为 ${value}，提交后将直接修改线上计划。`,
       '二次确认',
-      { type: 'warning', confirmButtonText: '确认提交', cancelButtonText: '取消' },
+      { type: 'warning', confirmButtonText: '确认修改', cancelButtonText: '取消' },
     )
   } catch {
     return
@@ -835,6 +857,13 @@ const handleRowClick = (row) => {
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--qc-ink-3);
+}
+
+.accounts__editor-warn {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--qc-warning);
 }
 
 .accounts__editor-actions {

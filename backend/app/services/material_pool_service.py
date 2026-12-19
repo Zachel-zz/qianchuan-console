@@ -24,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.core.config import settings
 from app.db.session import run_write
 from app.models.live import LiveAwemeMaterial, LiveMaterialPoolDeploy, LiveMaterialPoolItem
 from app.services import material_board_service as mbs
@@ -1041,6 +1042,7 @@ def _report_create_time_rows(
             {
                 "advertiser_id": str(advertiser_id),
                 "data_topic": mbs.TOPIC,
+                "data_period": settings.report_data_period,
                 "dimensions": json.dumps(["material_id", "material_create_time_v2"]),
                 "metrics": json.dumps(["stat_cost_for_overall_roi2"]),
                 "filters": json.dumps([{"field": "roi2_material_type_v3", "operator": 7, "values": ["3"]}]),
@@ -1151,6 +1153,7 @@ def backfill_join_times(db: Session, advertiser_id: str, days: int = REPORT_BACK
                 {
                     "advertiser_id": str(advertiser_id),
                     "data_topic": mbs.TOPIC,
+                "data_period": settings.report_data_period,
                     "dimensions": json.dumps(["material_id", "material_create_time_v2"]),
                     "metrics": json.dumps(["stat_cost_for_overall_roi2"]),
                     "filters": json.dumps(

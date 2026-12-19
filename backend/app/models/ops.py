@@ -87,6 +87,52 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
+class FactAction(Base):
+    """动作台账（P1-8）：把「建议 → 采纳/驳回 → 完成 → 效果回填」落成一条可追踪记录。
+
+    五要素（R3.4）在创建时全部必填，缺一不可：
+    target_object（对象）/ action_type（动作类型）/ owner_name（责任人）/
+    due_at（截止时间）/ stop_condition（停止条件）。
+
+    状态机：pending（待处理）→ completed（完成）→ 效果标签；pending → rejected（已驳回）。
+    驳回与完成是终态操作，只有创建人本人或管理员可执行（权限模型待产品确认）。
+    """
+
+    __tablename__ = "fact_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # 台账可读编号，例如 ACT-20261219-0001，前端展示与审计引用都用它
+    action_no: Mapped[str] = mapped_column(String(40), unique=True, index=True, nullable=False)
+    advertiser_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    # ---- 五要素 ----
+    target_object: Mapped[str] = mapped_column(String(200), default="")
+    action_type: Mapped[str] = mapped_column(String(32), default="")
+    owner_name: Mapped[str] = mapped_column(String(64), default="")
+    due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    stop_condition: Mapped[str] = mapped_column(String(500), default="")
+    # 建议级别 L1~L4，默认 L3（决策级）
+    level: Mapped[str] = mapped_column(String(8), default="L3")
+    # 来源结论（M2 归因结论 ID / 生命周期卡 ID），可为空
+    source_conclusion_id: Mapped[str] = mapped_column(String(64), default="")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    # pending | rejected | completed
+    result: Mapped[str] = mapped_column(String(500), default="")
+    reject_reason: Mapped[str] = mapped_column(String(32), default="")
+    reject_note: Mapped[str] = mapped_column(String(200), default="")
+    rejected_by: Mapped[str] = mapped_column(String(64), default="")
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 效果回填：完成满 24h 才能打标签（退款类 72h 待产品确认，本期只挡 24h）
+    effect_label: Mapped[str] = mapped_column(String(16), default="")
+    effect_note: Mapped[str] = mapped_column(String(200), default="")
+    effect_due_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    effect_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_by: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by_name: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    completed_by: Mapped[str] = mapped_column(String(64), default="")
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class ControlTaskMaterialSnapshot(Base):
     """调控任务素材清单快照：用于判定素材是否已被移出任务。
 

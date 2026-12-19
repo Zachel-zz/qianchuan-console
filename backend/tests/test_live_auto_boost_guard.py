@@ -15,6 +15,9 @@ from sqlalchemy.orm import sessionmaker
 
 import app.models  # noqa: F401  注册全部 ORM 表
 from app.core.clock import utcnow
+from app.core.config import settings
+from app.datasource import qianchuan as qc
+from app.datasource.base import SourceStatus
 from app.db.base import Base
 from app.models.advertising import Advertiser
 from app.models.live import LiveAutoStopRun, LiveMaterialPoolDeploy, LiveMaterialPoolItem
@@ -702,3 +705,148 @@ def test_unknown_join_materials_reason_codes_and_pagination(db):
         assert key in item
 
     assert live_board_service.unknown_join_materials(db, [], page=1, page_size=10)["total"] == 0
+
+
+# ---------------- 40 个在投任务本地阈值：客户端按抖音号下的计划集合逐条求和（ad_id 必填） ----------------
+
+
+class _ControlTaskSource(qc.QianchuanSource):
+    """假真实源：调控任务列表按 scene 返回指定条数，其余取数走固定应答，全程不联网。"""
+
+    def __init__(self, counts: dict[str, int] | None = None, error: str = ""):
+        super().__init__(db=None, access_token="token")
+        self.counts = counts or {}
+        self.error = error
+        self.requests: list[dict] = []
+
+    def _get_api(self, path, params, ttl=None, max_wait=None):  # noqa: D102 - 测试替身
+        self.requests.append(dict(params))
+        if self.error:
+            return {"status": SourceStatus.ERROR, "code": 40100, "message": self.error}
+        scene = str(params.get("scene") or "")
+        total = int(self.counts.get(scene, 0))
+        page = int(params.get("page") or 1)
+        size = qc.CONTROL_TASK_PAGE_SIZE
+        start = (page - 1) * size
+        rows = [
+            {"id": f"{scene}-{index}"}
+            for index in range(start, min(total, start + size))
+        ]
+        return {
+            "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
+            "data": {"task_list": rows},
+        }
+
+    def fetch_delivery_status(self, advertiser_id):
+        # control_task/list 的 ad_id 必填：需要给出计划 ID 才能逐计划汇总在投任务数
+        return {
+            "status": SourceStatus.OK,
+            "data": {"status": "DELIVERY_OK", "budget": 100000, "plan_id": PLAN_ID},
+        }
+
+    def _fetch_live_plan_list(self, advertiser_id):
+        # D37：直播按抖音号下全部计划汇总，替身固定一条计划，避免联网取 uni_promotion/list
+        return {
+            "status": SourceStatus.OK,
+            "plans": [{"ad_info": {"id": PLAN_ID, "status": "DELIVERY_OK"}}],
+        }
+
+    def fetch_balance(self, advertiser_id):
+        return {"status": SourceStatus.OK, "data": {"balance": 100000, "source": "test"}}
+
+
+def _use_control_source(monkeypatch, source) -> None:
+    monkeypatch.setattr(boost_service, "get_metrics_source", lambda db_: source)
+    monkeypatch.setattr(settings, "data_source", "qianchuan")
+    monkeypatch.setattr(settings, "boost_real_execute", True)
+
+
+def test_active_task_limit_counts_all_plans_of_same_douyin_account(db, monkeypatch):
+    """A 计划 30 个 + B 计划 25 个 = 同一抖音号 55 个：必须拦截，且不按单计划漏放。"""
+    _add_account(db)
+    source = _ControlTaskSource({"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 25})
+    _use_control_source(monkeypatch, source)
+
+    result = boost_service.build_preview(
+        db, _payload([VALID_ID]), light=True, allowed_material_ids={VALID_ID}
+    )
+
+    assert result["activeTaskCount"] == 55
+    assert "ACTIVE_TASK_LIMIT" in result["blockerCodes"]
+    assert any("在投调控任务" in item for item in result["blockers"])
+    # 汇总请求必须按计划维度：control_task/list 的 ad_id 必填（P0-5 前提已否证）
+    assert source.requests
+    assert all(item.get("ad_id") == PLAN_ID for item in source.requests)
+
+
+def test_active_task_limit_warns_when_near_limit(db, monkeypatch):
+    """39 个（A30+B9）只警告不阻断：仍是可提交状态。"""
+    _add_account(db)
+    source = _ControlTaskSource({"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 9})
+    _use_control_source(monkeypatch, source)
+
+    result = boost_service.build_preview(
+        db, _payload([VALID_ID]), light=True, allowed_material_ids={VALID_ID}
+    )
+
+    assert result["activeTaskCount"] == 39
+    assert "ACTIVE_TASK_LIMIT" not in result["blockerCodes"]
+    assert any("在投调控任务" in item and "接近" in item for item in result["warnings"])
+
+
+def test_active_task_count_adapter_error_blocks_instead_of_passing(db, monkeypatch):
+    """取数失败不能当成 0 个放行：阻断并要求稍后重试。"""
+    _add_account(db)
+    source = _ControlTaskSource(error="40100 请求过于频繁")
+    _use_control_source(monkeypatch, source)
+
+    result = boost_service.build_preview(
+        db, _payload([VALID_ID]), light=True, allowed_material_ids={VALID_ID}
+    )
+
+    assert result["activeTaskCount"] is None
+    assert result["activeTaskCountState"] == "unavailable"
+    assert "ACTIVE_TASK_COUNT_UNKNOWN" in result["blockerCodes"]
+    assert any("无法确认本账户（同一抖音号）在投任务数" in item for item in result["blockers"])
+
+
+def test_active_task_count_adapter_exception_also_blocks(db, monkeypatch):
+    """适配层抛异常同样不能放行（异常不等于 0 个）。"""
+    _add_account(db)
+    source = _ControlTaskSource()
+
+    def _boom(advertiser_id, marketing_goal, plan_ids=None, max_wait=None):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(source, "count_active_control_tasks", _boom)
+    _use_control_source(monkeypatch, source)
+
+    result = boost_service.build_preview(
+        db, _payload([VALID_ID]), light=True, allowed_material_ids={VALID_ID}
+    )
+
+    assert "ACTIVE_TASK_COUNT_UNKNOWN" in result["blockerCodes"]
+    assert any("无法确认本账户（同一抖音号）在投任务数" in item for item in result["blockers"])
+
+
+def test_count_active_control_tasks_sums_scenes_per_plan():
+    """适配层：按计划（ad_id 必填）逐条查、两个 scene 求和；失败时返回 partial=True 而不是 0。
+
+    P0-5 前提已被数据口径否证：平台没有账户/抖音号维度的任务列表，
+    「同一抖音号」只能由客户端遍历该抖音号下的计划集合并求和。
+    """
+    source = _ControlTaskSource({"MATERIAL_ADD_BUDGET": 30, "SMART_BOOST": 25})
+    count, partial, message = source.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+    assert (count, partial, message) == (55, False, "")
+    assert source.requests
+    assert all(item.get("ad_id") == PLAN_ID for item in source.requests)
+
+    broken = _ControlTaskSource(error="接口不可用")
+    count, partial, message = broken.count_active_control_tasks(
+        ADVERTISER_ID, "LIVE_PROM_GOODS"
+    )
+    assert count is None
+    assert partial is True
+    assert "接口不可用" in message

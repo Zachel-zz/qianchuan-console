@@ -35,6 +35,8 @@ from app.datasource.base import MetricRow, MetricsSource, SourceResult, SourceSt
 from app.models.advertising import Advertiser
 
 UNI_PROMOTION_DATA_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/data/get/"
+# 报表字段声明：按 data_topic 返回 metrics / dimensions / query_limit（只读自检用）
+UNI_PROMOTION_CONFIG_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/config/get/"
 # 全域计划列表：必须传 adlab_scene=OVERALL_PROJECT（默认只查 UNI_PROJECT）与今日时间窗
 UNI_PROMOTION_LIST_PATH = "/open_api/v1.0/qianchuan/uni_promotion/list/"
 ROOM_MATERIAL_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/material/get/"
@@ -47,6 +49,9 @@ CONTROL_TASK_DURATION_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_
 CONTROL_TASK_STATUS_PATH = "/open_api/v1.0/qianchuan/uni_promotion/ad/control_task/status/update/"
 # 新建商品全域推广计划（VIDEO_PROM_GOODS）：uni_aweme/ad/create，product_ids 一次 1~30 个商品
 PRODUCT_PLAN_CREATE_PATH = "/open_api/v1.0/qianchuan/uni_aweme/ad/create/"
+# 乘方主线新建商品计划：overall_video/create。请求体为契约 v1.1 §2.3
+# （product_ids + delivery_setting.overall_cost_items + multi_product_creative_list）
+PRODUCT_OVERALL_VIDEO_CREATE_PATH = "/open_api/v1.0/qianchuan/overall_video/create/"
 # 千川账户下授权抖音号列表（本店 + 达人），新建计划选择投放抖音号
 AWEME_AUTHORIZED_PATH = "/open_api/v1.0/qianchuan/aweme/authorized/get/"
 # 一键控量：创建 / 暂停。只读查询接口（smart_control/list|get|detail）实测全部 404，
@@ -101,6 +106,13 @@ PRODUCT_PLAN_MAX_PAGES = 20
 CONTROL_TASK_PAGE_SIZE = 100
 CONTROL_TASK_MAX_PAGES = 10
 CONTROL_TASK_ACTIVE = "PROCESSING"
+# 调控任务超限/业务拒绝错误码 → 用户可读文案。
+# 目前故意留空：C-8（平台超限错误码实测）未完成前不臆造平台口径，
+# 未命中映射的错误码统一回「平台拒绝，原因待确认」，只附带 code 与平台原文。
+# TODO(C-8): 拿到真实账户后实测 control_task/create 的在投任务超限、可用余额不足、
+# 计划状态不符、素材已被调控等拒绝场景，逐项确认 code 后再补映射文案；
+# 未拿到实测依据前禁止写「同抖音号已满」这类结论性文案。
+CONTROL_TASK_ERROR_CODES: dict[int, str] = {}
 # control_task/list 的调控指标字段（官方 27 个 *_assist 指标中的常用子集）。
 # 不带 fields 时 metrics 恒为 null；带了才返回任务级调控消耗 / 成交 / 净成交 / ROI。
 CONTROL_TASK_HOURLY_FIELDS = ["stat_cost_for_roi2_assist"]
@@ -182,6 +194,9 @@ DIMENSION_PATHS: dict[str, str | None] = {
 }
 
 PERMISSION_DENIED_CODE = 40002
+# overall_video/create 的应用级权限缺失码：与 40002（账户无权限）区分，
+# 出现该码说明应用没申请「乘方商品计划创编」能力，重试无意义，需走开放平台申请。
+OVERALL_VIDEO_PERMISSION_DENIED_CODE = 200000064
 RATE_LIMIT_CODE = 40100
 MAX_RETRY = 3
 
@@ -348,6 +363,7 @@ class QianchuanSource(MetricsSource):
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
+            "data_period": settings.report_data_period,
             "dimensions": json.dumps([HOURLY_DIMENSION]),
             "metrics": json.dumps([cost_field]),
             "filters": json.dumps([]),
@@ -488,13 +504,21 @@ class QianchuanSource(MetricsSource):
         return payload
 
     def _request_range_scope(
-        self, advertiser_id: str, start_date: date, end_date: date, promotion_scope: str, conf: dict
+        self,
+        advertiser_id: str,
+        start_date: date,
+        end_date: date,
+        promotion_scope: str,
+        conf: dict,
+        data_period: str | None = None,
     ) -> dict:
         limiter.set_label("report/range")
         cost_field = conf["cost_field"]
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
+            # 默认跟随业务分区；显式传入时用于历史冷备（如 UNI_DATA），不污染默认口径
+            "data_period": data_period or settings.report_data_period,
             "dimensions": json.dumps([]),
             "metrics": json.dumps([cost_field] + COMMON_METRICS),
             "filters": json.dumps([]),
@@ -552,6 +576,51 @@ class QianchuanSource(MetricsSource):
                 limiter.sleep_backoff(attempt + 1, base=1.0, cap=8.0)
 
         return {"status": SourceStatus.ERROR, "code": None, "message": last_error}
+
+    # ---------- 报表契约自检（config/get） ----------
+    def fetch_scope_summary(
+        self,
+        advertiser_id: str,
+        start_date: date,
+        end_date: date,
+        data_period: str,
+        promotion_scope: str,
+    ) -> dict:
+        """按显式 data_period 取单个口径的区间汇总（P1-4 历史冷备同步专用）。
+
+        与 fetch_range_summary 的区别：
+        - 不读 settings.report_data_period，由调用方指定分区（冷备固定写 UNI_DATA）；
+        - 不写区间缓存，避免冷备请求挤占默认口径的缓存位；
+        - 只做一次范围校验外的原样回传，业务合计仍由调用方决定是否使用。
+        """
+        conf = SCOPES.get(promotion_scope)
+        if not conf:
+            return {
+                "status": SourceStatus.ERROR,
+                "code": None,
+                "message": f"不支持的口径：{promotion_scope}",
+            }
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少千川 access_token"}
+        return self._request_range_scope(
+            advertiser_id, start_date, end_date, promotion_scope, conf, data_period=data_period
+        )
+
+    def fetch_report_config(self, advertiser_id: str, data_topic: str) -> dict:
+        """按 data_topic 读取官方字段声明（metrics / dimensions / query_limit）。
+
+        只做自检：原样返回上游声明，不做字段猜测、不造假数据；
+        无 token / 无 advertiser_id / 接口报错一律归一化成 SourceStatus，
+        由调用方决定展示为「不可用」，不抛异常。
+        """
+        if not self.access_token:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少千川 access_token"}
+        if not advertiser_id:
+            return {"status": SourceStatus.ERROR, "code": None, "message": "缺少 advertiser_id"}
+        return self._get_api(
+            UNI_PROMOTION_CONFIG_PATH,
+            {"advertiser_id": advertiser_id, "data_topic": data_topic},
+        )
 
     # ---------- 品牌投放消耗 ----------
     def fetch_brand_cost(self, advertiser_id: str, start_date: date, end_date: date) -> dict:
@@ -655,20 +724,94 @@ class QianchuanSource(MetricsSource):
 
         口径：uni_promotion/list + adlab_scene=OVERALL_PROJECT + 今日时间窗。
         只返回 status 原文，不推断开播情况（LIVE_ROOM_OFF 除外，它本身表达未开播）。
+        账户下有多条直播计划时，这里只挑一条代表计划用于展示；
+        需要「全部计划」的场景（在投任务汇总）请用 _fetch_live_plan_list。
+        展示口径用 strict=False：能取多少用多少，不因第二页失败而整块不可用。
         """
-        limiter.set_label("uni_promotion/list")
+        result = self._fetch_live_plan_list(advertiser_id, strict=False)
+        if result["status"] != SourceStatus.OK:
+            return {key: value for key, value in result.items() if key != "plans"}
+        return {"status": SourceStatus.OK, "data": _pick_delivery_plan(result["plans"])}
+
+    def _fetch_live_plan_list(self, advertiser_id: str, strict: bool = True) -> dict:
+        """分页拉全今日直播全域计划（uni_promotion/list + OVERALL_PROJECT，page_size=50）。
+
+        返回 {"status", "plans"[], "partial"?, "message"?}：
+        - 全部页取完：OK + 完整 plans；
+        - strict=True（在投任务汇总口径）：任一页失败或翻页超过上限 → ERROR + partial=True，
+          并带回已取部分，调用方必须按「不可信」处理，不能把部分集合当完整（不得静默截断）；
+        - strict=False（展示口径）：能取多少用多少，OK + partial=True 并在 message 说明；
+          一条都没取到则回 ERROR，避免界面显示成「今日没有计划」；
+        - 今日确实没有计划：EMPTY。
+        计划 ID 在 ad_info.id；平台没有「一个抖音号只有一条直播计划」的约束。
+        """
         if not self.access_token:
-            return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
+            return {
+                "status": SourceStatus.ERROR,
+                "message": "缺少千川 access_token",
+                "plans": [],
+            }
 
         today = date.today()
+        plans: list[dict] = []
+        partial = False
+        message = ""
+        for page in range(1, PRODUCT_PLAN_MAX_PAGES + 1):
+            result = self._request_live_plan_page(advertiser_id, today, page)
+            if result["status"] != SourceStatus.OK:
+                partial = True
+                message = (
+                    f"直播计划第 {page} 页取数失败："
+                    f"{result.get('message') or '接口不可用'}"
+                )
+                break
+            ads = result["plans"]
+            plans.extend(ads)
+            if len(ads) < PRODUCT_PLAN_PAGE_SIZE:
+                break
+        else:
+            # 翻满上限仍是整页：可能还有下一页，按不完整处理（宁可阻断也不能少算）
+            partial = True
+            message = (
+                f"直播计划翻页超过 {PRODUCT_PLAN_MAX_PAGES} 页，结果可能不完整"
+            )
+
+        if partial:
+            if strict:
+                return {
+                    "status": SourceStatus.ERROR,
+                    "partial": True,
+                    "plans": plans,
+                    "message": (
+                        f"{message}（已取 {len(plans)} 条计划，结果不完整，"
+                        "不能据此判断在投任务数）"
+                    ),
+                }
+            if not plans:
+                return {"status": SourceStatus.ERROR, "partial": True, "plans": [], "message": message}
+            return {"status": SourceStatus.OK, "partial": True, "plans": plans, "message": message}
+
+        if not plans:
+            return {
+                "status": SourceStatus.EMPTY,
+                "message": "今日无直播全域计划（adlab_scene=OVERALL_PROJECT）",
+                "plans": [],
+            }
+        return {"status": SourceStatus.OK, "plans": plans}
+
+    def _request_live_plan_page(
+        self, advertiser_id: str, day: date, page: int
+    ) -> dict:
+        """直播计划列表单页请求（uni_promotion/list，带重试与错误归一化）。"""
+        limiter.set_label("uni_promotion/list")
         params = {
             "advertiser_id": advertiser_id,
             "marketing_goal": "LIVE_PROM_GOODS",
             "adlab_scene": "OVERALL_PROJECT",  # 不传只会查到 UNI_PROJECT，直播计划恒 0
-            "start_time": f"{today.isoformat()} 00:00:00",
-            "end_time": f"{today.isoformat()} 23:59:59",
-            "page": 1,
-            "page_size": 50,
+            "start_time": f"{day.isoformat()} 00:00:00",
+            "end_time": f"{day.isoformat()} 23:59:59",
+            "page": page,
+            "page_size": PRODUCT_PLAN_PAGE_SIZE,
         }
         url = f"{settings.qc_api_base}{UNI_PROMOTION_LIST_PATH}?{urllib.parse.urlencode(params)}"
 
@@ -686,13 +829,11 @@ class QianchuanSource(MetricsSource):
                 limiter.note_error(code)
                 if code == 0:
                     limiter.note_ok()
-                    plans = (body.get("data") or {}).get("ad_list") or []
-                    if not plans:
-                        return {
-                            "status": SourceStatus.EMPTY,
-                            "message": "今日无直播全域计划（adlab_scene=OVERALL_PROJECT）",
-                        }
-                    return {"status": SourceStatus.OK, "data": _pick_delivery_plan(plans)}
+                    ads = (body.get("data") or {}).get("ad_list") or []
+                    return {
+                        "status": SourceStatus.OK,
+                        "plans": [item for item in ads if isinstance(item, dict)],
+                    }
                 if code == RATE_LIMIT_CODE:
                     limiter.note_rate_limited()
                     last_error = "40100 系统请求频率超限（已全局降速）"
@@ -729,12 +870,16 @@ class QianchuanSource(MetricsSource):
         返回 data.plans：计划名/预算/ROI目标/投放状态/在投情况/商品数，按页拉全，
         避免只取第一页导致「一账户多条计划」列不全。
         refresh=True 时跳过 60s 读缓存，供写操作前的强刷校验使用。
+        任一页失败或翻满上限仍未短页 → ERROR + partial=True（带回已取部分），
+        视为结果不完整；不得静默截断成「只有前几页」的计划集合。
         """
         if not self.access_token:
             return {"status": SourceStatus.ERROR, "message": "缺少千川 access_token"}
 
         day = stat_date or date.today()
         plans: list[dict] = []
+        partial = False
+        message = ""
         for page in range(1, PRODUCT_PLAN_MAX_PAGES + 1):
             result = self._get_api(
                 UNI_PROMOTION_LIST_PATH,
@@ -750,13 +895,32 @@ class QianchuanSource(MetricsSource):
                 ttl=0 if refresh else 60,
             )
             if result["status"] != SourceStatus.OK:
-                if plans:
-                    break
-                return result
+                partial = True
+                message = (
+                    f"商品计划第 {page} 页取数失败："
+                    f"{result.get('message') or '接口不可用'}"
+                )
+                break
             ads = result["data"].get("ad_list") or []
             plans.extend(_normalize_product_plan(item) for item in ads if isinstance(item, dict))
             if len(ads) < PRODUCT_PLAN_PAGE_SIZE:
                 break
+        else:
+            partial = True
+            message = (
+                f"商品计划翻页超过 {PRODUCT_PLAN_MAX_PAGES} 页，结果可能不完整"
+            )
+
+        if partial:
+            return {
+                "status": SourceStatus.ERROR,
+                "partial": True,
+                "message": (
+                    f"{message}（已取 {len(plans)} 条计划，结果不完整，"
+                    "不能据此判断在投任务数）"
+                ),
+                "data": {"plans": plans},
+            }
 
         if not plans:
             return {
@@ -878,7 +1042,7 @@ class QianchuanSource(MetricsSource):
     def fetch_control_tasks(
         self,
         advertiser_id: str,
-        plan_id: str,
+        plan_id: str | None,
         marketing_goal: str,
         scene: str = "",
         include_inactive: bool = False,
@@ -890,6 +1054,11 @@ class QianchuanSource(MetricsSource):
 
         scene 官方仅支持 MATERIAL_ADD_BUDGET（素材追投）/ SMART_BOOST（一键起量）；
         不传则两者都查。
+
+        ad_id 必填（P0-5 前提已被数据口径否证）：平台 control_task/list 没有
+        「账户/抖音号维度」的任务列表，不传 ad_id 的请求不是合法口径。因此 plan_id
+        为空时直接返回 ERROR，由调用方按计划集合逐条查询后自行汇总（见
+        count_active_control_tasks / list_control_task_plan_ids）。
 
         默认口径：只返回当前调控中（task_status=PROCESSING）的任务，不限创建时间。
         控成本追投的 duration 是 87672 这类长期占位值，创建时间可能很早，按创建时间
@@ -903,6 +1072,12 @@ class QianchuanSource(MetricsSource):
             return {
                 "status": SourceStatus.ERROR,
                 "message": "marketing_goal 需为 LIVE_PROM_GOODS 或 VIDEO_PROM_GOODS",
+            }
+        if not str(plan_id or "").strip():
+            # 不做「不传 ad_id 按账户查」：平台无此口径，静默降级会返回空列表被当成「没有任务」
+            return {
+                "status": SourceStatus.ERROR,
+                "message": "control_task/list 的 ad_id 必填：请传入计划 ID 后再查询调控任务",
             }
         scenes = [scene] if scene in CONTROL_SCENES else list(CONTROL_SCENES)
         today = date.today()
@@ -921,11 +1096,12 @@ class QianchuanSource(MetricsSource):
             base = {
                 "advertiser_id": advertiser_id,
                 "marketing_goal": marketing_goal,
-                "ad_id": plan_id,
                 "scene": item_scene,
                 "start_time": f"{today.isoformat()} 00:00:00",
                 "end_time": f"{today.isoformat()} 23:59:59",
             }
+            # ad_id 必填：fetch_control_tasks 入口已拒绝空计划 ID（平台无账户维度列表）
+            base["ad_id"] = plan_id
             rows: list[dict] = []
             if include_inactive:
                 if not only_disabled:
@@ -971,6 +1147,9 @@ class QianchuanSource(MetricsSource):
                 "status": SourceStatus.EMPTY,
                 "code": 0,
                 "message": "；".join(messages) or default_message,
+                # EMPTY 也可能是「部分场景拉取失败、其余确实为空」，
+                # partial 必须一并回传，调用方不得把不完整结果当「没有任务」
+                "data": {"items": [], "activeCount": 0, "partial": bool(messages), "messages": messages},
             }
         items = sorted(
             tasks.values(),
@@ -988,6 +1167,121 @@ class QianchuanSource(MetricsSource):
                 "messages": messages,
             },
         }
+
+    def list_control_task_plan_ids(
+        self, advertiser_id: str, marketing_goal: str
+    ) -> tuple[list[str], str]:
+        """取本账户（=同一抖音号）下需要汇总调控任务的计划 ID 集合。
+
+        control_task/list 的 ad_id 必填，平台没有账户维度任务列表，
+        所以「账户在投任务数」只能在客户端逐计划查询后求和。
+
+        返回 (plan_ids, error)：
+        - 直播：今日该抖音号下的**全部**直播全域计划（uni_promotion/list + OVERALL_PROJECT）；
+          平台接口没有「一个抖音号只能有一条直播计划」的字段/状态约束可依，客户端不假设唯一，
+          有多条就逐条汇总（若平台实际只允许一条，结果与只取主计划一致）；
+        - 商品：账户下全部商品全域计划；
+        - 今日无对应计划：([], "")，即确实没有可挂任务的计划，不是取数失败；
+        - 计划列表取数失败：([], 原因)，调用方必须按「不可信」处理，不能当 0 个放行。
+        """
+        if marketing_goal == "LIVE_PROM_GOODS":
+            result = self._fetch_live_plan_list(advertiser_id)
+            if result["status"] == SourceStatus.EMPTY:
+                return [], ""
+            if result["status"] != SourceStatus.OK:
+                return [], result.get("message") or "直播计划列表取数失败"
+            plan_ids: list[str] = []
+            for item in result.get("plans") or []:
+                if not isinstance(item, dict):
+                    continue
+                plan_id = str((item.get("ad_info") or {}).get("id") or "")
+                if plan_id and plan_id not in plan_ids:
+                    plan_ids.append(plan_id)
+            return plan_ids, ""
+        result = self.fetch_product_plans(advertiser_id, refresh=True)
+        if result["status"] == SourceStatus.EMPTY:
+            return [], ""
+        if result["status"] != SourceStatus.OK:
+            return [], result.get("message") or "商品计划列表取数失败"
+        plans = (result.get("data") or {}).get("plans") or []
+        return [
+            str(item.get("planId"))
+            for item in plans
+            if isinstance(item, dict) and item.get("planId")
+        ], ""
+
+    def count_active_control_tasks(
+        self,
+        advertiser_id: str,
+        marketing_goal: str,
+        plan_ids: list[str] | None = None,
+        max_wait: float | None = None,
+    ) -> tuple[int | None, bool, str]:
+        """统计本账户（同一抖音号）下在投（PROCESSING）调控任务数：逐计划查询后求和。
+
+        P0-5 前提已被否证：control_task/list 的 ad_id 必填，平台没有账户/抖音号维度的
+        任务列表，所以「账户在投任务数」只能由客户端遍历同抖音号下的计划集合求和。
+        plan_ids 由调用方传入（它通常已查过计划列表）；不传则内部解析。
+
+        返回 (count, partial, message)：
+        - 完整成功：(任务数, False, "")；
+        - 部分计划失败但已拿到部分计数：(已计数, True, 原因)，状态应为「不可信」；
+        - 全部失败：(None, True, 原因)。
+        partial=True 时调用方不得当作完整计数放行（也不得当作 0）。
+        """
+        if not self.access_token:
+            return None, True, "缺少千川 access_token"
+        if marketing_goal not in ("LIVE_PROM_GOODS", "VIDEO_PROM_GOODS"):
+            return None, True, "marketing_goal 需为 LIVE_PROM_GOODS 或 VIDEO_PROM_GOODS"
+        if plan_ids is None:
+            plan_ids, plan_error = self.list_control_task_plan_ids(advertiser_id, marketing_goal)
+            if plan_error:
+                return None, True, plan_error
+        plan_ids = [str(item) for item in (plan_ids or []) if str(item or "").strip()]
+        if not plan_ids:
+            # 今日没有可挂任务的计划：0 条是可信结果，不算 partial
+            return 0, False, ""
+
+        today = date.today()
+        deadline = time.monotonic() + max_wait if max_wait is not None else None
+        task_keys: set[str] = set()
+        messages: list[str] = []
+        ok_queries = 0
+        for plan_id in plan_ids:
+            for item_scene in CONTROL_SCENES:
+                page_wait = None
+                if deadline is not None:
+                    page_wait = max(0.0, deadline - time.monotonic())
+                # strict=True：翻页超过上限视为结果不完整，宁可报错也不能少算
+                result = self._fetch_task_pages(
+                    {
+                        "advertiser_id": advertiser_id,
+                        "marketing_goal": marketing_goal,
+                        "scene": item_scene,
+                        # ad_id 必填：按计划逐条查，客户端汇总
+                        "ad_id": plan_id,
+                        "start_time": f"{today.isoformat()} 00:00:00",
+                        "end_time": f"{today.isoformat()} 23:59:59",
+                    },
+                    {"task_status": CONTROL_TASK_ACTIVE},
+                    strict=True,
+                    max_wait=page_wait,
+                )
+                if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
+                    messages.append(
+                        f"计划 {plan_id} {item_scene}："
+                        f"{result.get('message') or '在投任务拉取失败'}"
+                    )
+                    continue
+                ok_queries += 1
+                for index, task in enumerate(result.get("rows") or []):
+                    task_key = str(task.get("id") or task.get("task_id") or "")
+                    task_keys.add(task_key or f"{plan_id}:{item_scene}:{index}")
+        if messages:
+            # 一条都没查成功 → 完全没有可信计数；查到一部分 → 回部分计数但标记不可信
+            count = len(task_keys) if ok_queries else None
+            return count, True, "；".join(messages)
+        return len(task_keys), False, ""
 
     def fetch_control_tasks_with_metrics(
         self,
@@ -1219,6 +1513,37 @@ class QianchuanSource(MetricsSource):
         return self._get_api("/open_api/2/tools/aweme_category_top_author/get/", params)
 
     # ---------- 调控任务写入 ----------
+    def create_overall_video_plan(self, advertiser_id: str, payload: dict) -> dict:
+        """新建乘方商品计划（overall_video/create）。
+
+        payload 为契约 v1.1 §2.3 的请求体（不含 advertiser_id，由本方法统一补）。
+        失败原样返回平台 code/message，不伪造成功；成功时归一化出 adId。
+        """
+        result = self._post_api(
+            PRODUCT_OVERALL_VIDEO_CREATE_PATH,
+            {"advertiser_id": int(advertiser_id), **payload},
+        )
+        if result["status"] != SourceStatus.OK:
+            if result.get("code") == OVERALL_VIDEO_PERMISSION_DENIED_CODE:
+                return {
+                    **result,
+                    "message": (
+                        "应用未开通 overall_video/create 接口权限（"
+                        f"{OVERALL_VIDEO_PERMISSION_DENIED_CODE}）：请在千川开放平台为应用申请"
+                        "「乘方商品计划创编」权限后重试，本次未创建任何计划"
+                    ),
+                    "platformMessage": str(result.get("message") or ""),
+                }
+            return result
+        data = result.get("data") or {}
+        ad_id = data.get("ad_id") or data.get("id")
+        return {
+            "status": SourceStatus.OK,
+            "code": 0,
+            "data": {**data, "adId": str(ad_id) if ad_id else ""},
+            "requestId": result.get("requestId", ""),
+        }
+
     def create_product_plan(self, payload: dict) -> dict:
         """新建商品全域推广计划。payload 为官方 uni_aweme/ad/create 的原始 JSON 字段。
 
@@ -1240,7 +1565,11 @@ class QianchuanSource(MetricsSource):
         """创建调控任务。payload 为官方 create 接口的原始 JSON 字段。"""
         result = self._post_api(CONTROL_TASK_CREATE_PATH, payload)
         if result["status"] != SourceStatus.OK:
-            return result
+            if result["status"] == SourceStatus.ERROR:
+                # 业务拒绝：统一文案，平台原文另存 platformMessage 供幂等判定/排查
+                message, raw = normalize_control_error(result.get("code"), result.get("message"))
+                return {**result, "message": message, "platformMessage": raw}
+            return {**result, "platformMessage": str(result.get("message") or "")}
         data = result.get("data") or {}
         # 实测 create 应答的数据体是 {"id": 任务ID}；旧文档写作 task_id/control_task_id，三者都兼容
         task_id = data.get("id") or data.get("task_id") or data.get("control_task_id")
@@ -1886,6 +2215,7 @@ class QianchuanSource(MetricsSource):
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": conf["data_topic"],
+            "data_period": settings.report_data_period,
             "dimensions": json.dumps([]),
             "metrics": json.dumps([cost_field] + COMMON_METRICS),
             "filters": json.dumps([]),
@@ -1981,6 +2311,33 @@ class QianchuanSource(MetricsSource):
                 )
             )
         return rows
+
+
+def normalize_control_error(code, message: str) -> tuple[str, str]:
+    """把调控写接口失败应答归一化成（给用户看的文案, 平台原文）。
+
+    C-8（平台超限错误码）未实测前，不把任何未经证实的原因写进文案：
+    - 命中 CONTROL_TASK_ERROR_CODES 的按映射文案输出；
+    - 有业务错误码但未命中映射：统一「平台拒绝，原因待确认」，并保留 code 与平台原文；
+    - 没有 code（网络超时/断连）：保留原文，交给上层按「结果未知」回查，不能判成平台拒绝。
+    """
+    raw = str(message or "").strip()
+    try:
+        code_int = int(code) if code is not None else None
+    except (TypeError, ValueError):
+        code_int = None
+    if code_int is None:
+        return (raw or "写接口调用失败，原因待确认"), raw
+    mapped = CONTROL_TASK_ERROR_CODES.get(code_int)
+    if mapped:
+        text = f"{mapped}（code={code_int}"
+        if raw:
+            text += f"，原文：{raw}"
+        return f"{text}）", raw
+    text = f"平台拒绝，原因待确认（code={code_int}"
+    if raw:
+        text += f"，原文：{raw}"
+    return f"{text}）", raw
 
 
 def _plan_update_result(result: dict, label: str) -> dict:

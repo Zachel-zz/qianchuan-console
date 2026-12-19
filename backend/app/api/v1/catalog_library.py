@@ -143,7 +143,7 @@ def material_diagnosis(
 ):
     """素材诊断（自然周维度）：默认上一个完整自然周，环比上一周。
 
-    分析内容：两板块（推商品/推直播）诊断结论、投放数据环比、自然周内新素材
+    分析内容：两板块（乘方直播间/乘方商品）诊断结论、投放数据环比、自然周内新素材
     （本周首次产生消耗）投放数据与占比、内容类型占比（含新素材拆分）、
     人群分析（来自原片拉片，未配置 LLM 时显式标注）。
     weekStart 传任意一天即可，后端归整到所在周的周一；不传取上一个完整周。
@@ -335,13 +335,18 @@ def product_cover(
 
 
 class CreateProductPlanRequest(BaseModel):
-    """新建商品全域推广计划：productIds 一次 1~30 个，预留批量选品能力。"""
+    """新建商品全域推广计划：productIds 一次 1~30 个，预留批量选品能力。
+
+    creativeList 仅乘方创编（PRODUCT_PLAN_CREATE_API=overall_video）使用：
+    每项按商品归属带物料，映射成 multi_product_creative_list。
+    """
 
     advertiserId: str
     productIds: list[str] = Field(min_length=1, max_length=30)
     awemeId: str = ""
     name: str = ""
     deliverySetting: dict = Field(default_factory=dict)
+    creativeList: list = Field(default_factory=list)
 
 
 @router.post("/product-plan")
@@ -362,6 +367,7 @@ def create_product_plan_route(
             aweme_id=payload.awemeId,
             name=payload.name,
             delivery_setting=payload.deliverySetting or None,
+            creative_list=payload.creativeList or None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

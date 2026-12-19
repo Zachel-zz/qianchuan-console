@@ -489,9 +489,12 @@ def run_job(job_id: int) -> None:
                         succeeded.append(item)
                     else:
                         message = str(result.get("message") or "千川写接口返回失败")
-                        duplicate = is_duplicate_name_error(result.get("code"), message)
+                        # 适配层已把业务拒绝归一化成「平台拒绝，原因待确认」，
+                        # 幂等判定（同名/结果未知）必须看平台原文，否则会漏判
+                        raw_message = str(result.get("platformMessage") or message)
+                        duplicate = is_duplicate_name_error(result.get("code"), raw_message)
                         resolved = ""
-                        if _outcome_unknown(message) or duplicate:
+                        if _outcome_unknown(raw_message) or duplicate:
                             # 超时/网络异常或同名冲突时平台可能已建单：按任务名回查确认，
                             # 避免「已创建却报失败」，用户重试再建出第二条任务
                             for _ in range(2):

@@ -49,7 +49,9 @@
                 <th class="num">
                   <FieldHint :content="METRIC_HINTS.roiNet" :label="NET_SETTLE_ROI_LABEL" />
                 </th>
-                <th class="num">支付 ROI</th>
+                <th class="num">
+                  <FieldHint :content="PAY_ROI_HINT" :label="PAY_ROI_LABEL" />
+                </th>
                 <th class="num">订单数</th>
                 <th class="num">净成交单</th>
                 <th class="num">
@@ -65,7 +67,7 @@
                 <td class="num">¥{{ formatMoney(part.metrics.gmv) }}</td>
                 <td class="num">¥{{ formatMoney(part.metrics.settleAmount) }}</td>
                 <td class="num">{{ formatRoi(part.metrics.roi) }}</td>
-                <td class="num">{{ formatRoi(part.metrics.payRoi) }}</td>
+                <td class="num muted">{{ formatRoi(part.metrics.payRoi) }}</td>
                 <td class="num">{{ formatNumber(part.metrics.orderCount) }}</td>
                 <td class="num">{{ formatNumber(part.metrics.settleOrderCount) }}</td>
                 <td class="num">¥{{ formatMoney(part.metrics.refundAmount) }}</td>
@@ -454,7 +456,7 @@ import MaterialVideoDialog from '@/components/common/MaterialVideoDialog.vue'
 import PlanListCell from '@/components/catalog/PlanListCell.vue'
 import FieldHint from '@/components/catalog/FieldHint.vue'
 import { METRIC_HINTS } from '@/constants/catalogHints'
-import { NET_SETTLE_ROI_LABEL } from '@/constants/metricMeta'
+import { NET_SETTLE_ROI_LABEL, PAY_ROI_HINT, PAY_ROI_LABEL } from '@/constants/metricMeta'
 import { formatMoney, formatMoneyOptional, formatNumber, formatPercentValue, formatRoi } from '@/utils/format'
 
 defineProps({

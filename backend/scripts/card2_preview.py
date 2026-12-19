@@ -1,4 +1,4 @@
-r"""生成「直播间实时数据」飞书卡片 JSON 2.0 预览（不发消息）。
+r"""生成「乘方直播间实时数据」飞书卡片 JSON 2.0 预览（不发消息）。
 
 用法（backend 目录下）：
     .\.venv\Scripts\python.exe scripts\card2_preview.py
@@ -36,6 +36,11 @@ TASK_INDENT = "\u3000"
 # 达到 150 就在发送前打 WARNING，作为「快到上限」的早期信号。
 CARD2_ELEMENT_BUDGET = 190
 CARD2_WARN_ELEMENTS = 150
+
+# P1 口径命名：数据源已切乘方（OVER_ALL_DATA），卡片标题统一用「乘方直播间」，
+# 与前端「乘方直播间 / 乘方商品 / 乘方合计」三区命名保持一致。
+SCOPE_LIVE_LABEL = "乘方直播间"
+CARD_TITLE = f"{SCOPE_LIVE_LABEL}实时数据"
 
 # 头像：卡片 2.0 的 img 只认 img_key（要先调 im/v1/images 上传）。
 # 本版只做预览，JSON 里写占位 key，预览页用占位 key → 抖音号头像 URL 的映射直接展示。
@@ -356,10 +361,10 @@ def build_card(
             "update_multi": True,
             # fill：PC 端撑满聊天窗口，移动端本来就是全宽；通栏即可两端自适应
             "width_mode": "fill",
-            "summary": {"content": f"直播间实时数据 · {len(rooms)} 个直播间 · {now}"},
+            "summary": {"content": f"{CARD_TITLE} · {len(rooms)} 个直播间 · {now}"},
         },
         "header": {
-            "title": {"tag": "plain_text", "content": "直播间实时数据"},
+            "title": {"tag": "plain_text", "content": CARD_TITLE},
             "subtitle": {
                 "tag": "plain_text",
                 # 手机宽度有限：副标题压到一行，完整时间放 summary
@@ -507,7 +512,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>直播间实时数据 · 飞书卡片 2.0 预览</title>
+<title>乘方直播间实时数据 · 飞书卡片 2.0 预览</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; padding: 24px 12px 48px; background: #eef0f4;

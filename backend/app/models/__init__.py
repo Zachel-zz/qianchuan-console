@@ -43,8 +43,8 @@ from app.models.m0 import (
     FactAttribution,
     MetricRegistry,
 )
-from app.models.metrics import ApiCallQuota, MetricPoint, SyncRun
-from app.models.ops import AuditLog, BatchJob, BatchJobItem, ControlTaskMaterialSnapshot
+from app.models.metrics import ApiCallQuota, FactReportPeriodDaily, MetricPoint, SyncRun
+from app.models.ops import AuditLog, BatchJob, BatchJobItem, ControlTaskMaterialSnapshot, FactAction
 from app.models.rbac import Permission, Role, RolePermission, User, UserAccountScope
 
 __all__ = [
@@ -70,6 +70,7 @@ __all__ = [
     "BaselineFreezeState",
     "ManualBackendOverall",
     "MetricPoint",
+    "FactReportPeriodDaily",
     "ApiCallQuota",
     "SyncRun",
     "LivePlanStatusEvent",
@@ -91,6 +92,7 @@ __all__ = [
     "BatchJobItem",
     "AuditLog",
     "ControlTaskMaterialSnapshot",
+    "FactAction",
     "MetricRegistry",
     "DimSessionHour",
     "DimSkuVersion",

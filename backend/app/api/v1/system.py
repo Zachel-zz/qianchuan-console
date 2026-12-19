@@ -15,9 +15,12 @@ from app.core.permissions import PERMISSION_CATALOG, ROLE_DEFINITIONS, Perm
 from app.datasource import limiter
 from app.db.session import get_db
 from app.models.rbac import User
-from app.schemas import SyncRequest
+from app.schemas import ReportPeriodSyncRequest, SyncRequest
+from app.services import report_period_service
 from app.services.audit_service import write_audit
+from app.services.contract_service import fetch_contract
 from app.services.feishu_bot_service import snapshot as feishu_bot_snapshot
+from app.services.scope_service import get_visible_advertiser_ids
 from app.services.sync_service import sync_date, sync_recent_days
 
 router = APIRouter(tags=["system"])
@@ -222,9 +225,20 @@ def system_meta():
             if settings.boost_real_execute
             else "真实执行未开启：只做预校验与模拟记录，不会下单"
         ),
+        # 自动追投真实执行开关（AUTO_BOOST_REAL_EXECUTE），默认 false：
+        # 必须与 boostRealExecute 同时为 true 才会真正建单（见 auto_boost_service._real_execute）
+        # 前端四态标签直接读该字段；缺字段会回落 false，把「未知」显示成「关闭」
+        "autoBoostRealExecute": bool(settings.auto_boost_real_execute),
+        "autoBoostNotice": (
+            "自动追投真实执行已开启：自动追投命中后会调用千川建单"
+            if settings.auto_boost_real_execute and settings.boost_real_execute
+            else "自动追投真实执行未开启：只做判断与记录，不会建单"
+        ),
         "maxBatchSize": settings.max_batch_size,
         "hourlyCallLimit": settings.account_hourly_call_limit,
         "cooldownSeconds": settings.plan_cooldown_seconds,
+        # 报表分区：乘方期间 OVER_ALL_DATA / 全域期间 UNI_DATA / 合并 ALL_DATA
+        "reportDataPeriod": settings.report_data_period,
         # 千川回源闸门实时状态：熔断时前端顶部提示
         "qcGate": limiter.snapshot(),
         # 账户余额 / 日预算 / ROI 目标：三个不同来源，缺失时前端显示「— 不可用」
@@ -281,9 +295,102 @@ def system_meta():
     }
 
 
+@router.get("/system/contract")
+def report_contract(
+    force: bool = Query(default=False, description="忽略进程内缓存，强制回源"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """乘方报表契约自检：4 个 topic 的 metrics / dimensions / query_limit.max_day。
+
+    只读；上游失败时返回 status=error + reason，不猜测字段、不造假数据。
+    """
+    return fetch_contract(db, force=force)
+
+
 @router.get("/meta/permissions")
 def permission_meta(user: User = Depends(get_current_user)):
     return {"catalog": PERMISSION_CATALOG, "roles": ROLE_DEFINITIONS}
+
+
+@router.get("/system/report-periods")
+def report_period_options(
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+):
+    """可选报表分区字典。
+
+    C-2（全域期间截止日）未定：这里刻意不返回默认分区，前端必须让用户显式选择。
+    """
+    return report_period_service.options()
+
+
+@router.get("/system/report-period")
+def report_period_query(
+    data_period: str = Query(default="", description="必填：OVER_ALL_DATA / UNI_DATA / ALL_DATA"),
+    startDate: date = Query(..., description="开始日期（含）"),
+    endDate: date = Query(..., description="结束日期（含）"),
+    advertiserId: str = Query(default="", description="账户，留空=全部可见账户"),
+    promotionScope: str = Query(default="", description="live / product，留空=两者"),
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """按显式分区回溯历史全域数据（只读冷备表，不参与默认合计）。
+
+    data_period 未传直接 400 并回可选值：分区决定口径，禁止静默回落默认分区。
+    """
+    if not advertiserId:
+        visible = get_visible_advertiser_ids(db, user)
+        if len(visible) == 1:
+            advertiserId = visible[0]
+    try:
+        return report_period_service.query(
+            db,
+            data_period,
+            startDate,
+            endDate,
+            advertiser_id=advertiserId,
+            promotion_scope=promotionScope,
+        )
+    except report_period_service.ReportPeriodError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.get("/system/report-period/coverage")
+def report_period_coverage(
+    data_period: str = Query(default="", description="必填：OVER_ALL_DATA / UNI_DATA / ALL_DATA"),
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """冷备覆盖情况：哪些账户已冻结到哪一天，用于判断是否还要补同步。
+
+    与查询接口一致：分区必须显式传，C-2 未定前不设默认值。
+    """
+    try:
+        return report_period_service.coverage(db, data_period)
+    except report_period_service.ReportPeriodError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/system/report-period/sync")
+def report_period_sync(
+    payload: ReportPeriodSyncRequest,
+    request: Request,
+    user: User = Depends(require_permission(Perm.SYNC_RUN)),
+    db: Session = Depends(get_db),
+):
+    """历史全域分区冷备同步（只写不读）：data_period 固定 UNI_DATA。"""
+    advertiser_ids = payload.advertiserIds or get_visible_advertiser_ids(db, user)
+    try:
+        return report_period_service.sync_history(
+            db,
+            advertiser_ids,
+            payload.startDate,
+            payload.endDate,
+            user=user,
+            ip=client_ip(request),
+        )
+    except report_period_service.ReportPeriodError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
 @router.post("/sync/metrics")

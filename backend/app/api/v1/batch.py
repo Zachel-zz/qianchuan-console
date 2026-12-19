@@ -1015,6 +1015,35 @@ def list_auto_stop_runs(
     )
 
 
+class _ControlTasksUnavailable(Exception):
+    """调控任务上游取数失败：接口降级返回（partial=true），不抛 5xx。
+
+    为什么不再 502：上游失败时返回的是「未知」而不是「没有任务」，
+    抛 5xx 会让响应体丢掉 partial/messages，前端只能把未知当空列表处理。
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def _degraded_control_tasks(reason: str) -> dict:
+    """取数失败时的降级载荷：字段与正常响应同构，partial 恒为 True。"""
+    return {
+        "enabled": False,
+        "reason": reason,
+        "total": 0,
+        "activeCount": 0,
+        "items": [],
+        "pausedTaskIds": [],
+        "removedMaterialIds": [],
+        "partial": True,
+        "messages": [reason] if reason else [],
+        "cached": False,
+        "stale": False,
+    }
+
+
 def _load_control_tasks_payload(
     db: Session,
     advertiser_id: str,
@@ -1033,8 +1062,8 @@ def _load_control_tasks_payload(
         include_inactive=not active_only,
     )
     if result["status"] not in (SourceStatus.OK, SourceStatus.EMPTY):
-        raise HTTPException(
-            status_code=502, detail=result.get("message") or "调控任务拉取失败"
+        raise _ControlTasksUnavailable(
+            result.get("message") or "调控任务拉取失败"
         )
     data = result.get("data") or {}
     items = data.get("items") or []
@@ -1058,6 +1087,10 @@ def _load_control_tasks_payload(
         "pausedTaskIds": paused_ids,
         "removedMaterialIds": removed_ids,
         "message": result.get("message") or "",
+        # 分页/单场景拉取失败时 items 不完整：前端必须按 partial=true 提示「结果可能不全」，
+        # 不能据此判断任务已消失（用于「已从任务移除」判定时也一样）
+        "partial": bool(data.get("partial")),
+        "messages": data.get("messages") or [],
     }
 
 
@@ -1094,6 +1127,9 @@ def control_tasks(
 
     读快照（TTL 60 秒）：切页先拿到上次结果（cached=true），过期时仍先返回旧快照
     （stale=true）并后台刷新；refresh=true 绕过快照同步回源。
+
+    上游取数失败不抛 5xx：降级返回 enabled=false + partial=true + messages，
+    保证响应体始终带 partial，前端才能区分「未知」与「没有任务」（D27）。
     """
     _assert_scope(db, user, advertiserId)
     if not planId:
@@ -1107,6 +1143,8 @@ def control_tasks(
             "items": [],
             "pausedTaskIds": [],
             "removedMaterialIds": [],
+            "partial": False,
+            "messages": [],
             "cached": False,
             "stale": False,
         }
@@ -1124,11 +1162,21 @@ def control_tasks(
                         advertiserId, planId, marketingGoal, scene, activeOnly
                     ),
                 )
-            return {**entry["payload"], **control_task_snapshot_service.meta(entry)}
+            # 老快照可能没有 partial/messages：补默认值，保证响应字段恒在
+            return {
+                "partial": False,
+                "messages": [],
+                **entry["payload"],
+                **control_task_snapshot_service.meta(entry),
+            }
 
-    payload = _load_control_tasks_payload(
-        db, advertiserId, planId, marketingGoal, scene, activeOnly
-    )
+    try:
+        payload = _load_control_tasks_payload(
+            db, advertiserId, planId, marketingGoal, scene, activeOnly
+        )
+    except _ControlTasksUnavailable as exc:
+        # 上游失败降级为 200：响应里始终带 partial/messages，前端能区分「未知」与「没有任务」
+        return _degraded_control_tasks(exc.message)
     control_task_snapshot_service.put(cache_key, payload)
     return {
         **payload,
