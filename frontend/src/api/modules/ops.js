@@ -46,6 +46,12 @@ export const fetchLiveBoardStatus = (config = {}) =>
 // 经营分析内嵌素材排行：与直播大屏同口径（直播视频素材 + 直播间画面）
 export const fetchLiveMaterialRanking = (params, config = {}) =>
   request.get('/dashboard/live-materials', { params, ...config })
+// 直播分析：场次列表（按开播时间倒序，日期按北京日切；分页默认 10）
+export const fetchLiveAnalysisSessions = (params, config = {}) =>
+  request.get('/live-analysis/sessions', { params, ...config })
+// 直播分析：场次详情（场次指标 + 素材消耗估算下钻 + 未归属 + 口径说明）
+export const fetchLiveAnalysisSession = (roomId, params, config = {}) =>
+  request.get(`/live-analysis/sessions/${encodeURIComponent(roomId)}`, { params, ...config })
 // 商品主图走后端代理：规整相对地址 + 白名单 CDN + 本地缓存，避免商品库/商品视图破图
 export const fetchProductCover = (params, config = {}) =>
   request.get('/catalog-library/product-cover', {

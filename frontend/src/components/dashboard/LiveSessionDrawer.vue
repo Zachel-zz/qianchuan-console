@@ -1,0 +1,687 @@
+<template>
+  <el-drawer
+    v-model="visible"
+    class="lsd-drawer"
+    size="78%"
+    :title="drawerTitle"
+    @open="load"
+    @closed="reset"
+  >
+    <div v-loading="loading" class="lsd" data-testid="live-session-drawer">
+      <el-alert
+        v-if="error"
+        class="lsd__alert"
+        type="error"
+        :closable="false"
+        show-icon
+        title="场次详情加载失败"
+        data-testid="live-session-detail-error"
+      >
+        <div class="lsd__alert-body">
+          <span>{{ error }}</span>
+          <el-button size="small" type="primary" plain @click="load">重试</el-button>
+        </div>
+      </el-alert>
+
+      <template v-else-if="detail">
+        <!-- 口径提示常驻：素材估算 / 场次平台口径 / token 校准前待校准 -->
+        <div class="lsd__caliber" data-testid="live-session-caliber">
+          <el-icon class="lsd__caliber-icon"><WarningFilled /></el-icon>
+          <div>
+            <p class="lsd__caliber-title">
+              素材消耗为估算，场次指标为平台口径；真实 token 校准前场次指标待校准
+            </p>
+            <p class="lsd__caliber-desc">
+              场次指标取乘方「dimension_data/room」平台原值；素材按场次时间窗 ∩ 小时桶的
+              5 分钟可消耗分钟比例估算。两侧口径不同，不可直接相加或互相校验。
+            </p>
+          </div>
+        </div>
+
+        <div class="lsd__head">
+          <div class="lsd__head-main">
+            <span class="lsd__status">
+              <i class="led" :class="statusDotClass(detail.status)" />
+              {{ detail.statusLabel || detail.status || '未知' }}
+            </span>
+            <span v-if="detail.windowMismatch" class="lsd__mismatch">
+              <el-icon><WarningFilled /></el-icon>
+              时间不一致
+            </span>
+          </div>
+          <dl class="lsd__meta">
+            <div>
+              <dt>账户</dt>
+              <dd>{{ advertiserName || detail.advertiserId }}</dd>
+            </div>
+            <div>
+              <dt>直播间</dt>
+              <dd class="mono">{{ detail.roomId }}</dd>
+            </div>
+            <div>
+              <dt>主播</dt>
+              <dd>{{ detail.anchorNick || '-' }}</dd>
+            </div>
+            <div>
+              <dt>场次时间（北京）</dt>
+              <dd class="num">{{ displayTime(detail.startAt) }} ~ {{ displayTime(detail.endAt, '未结束') }}</dd>
+            </div>
+            <div>
+              <dt>时长</dt>
+              <dd class="num">{{ formatDuration(detail.durationMinutes) }}</dd>
+            </div>
+            <div>
+              <dt>抖音号</dt>
+              <dd class="mono">{{ detail.awemeId || '-' }}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <el-alert
+          v-if="detail.windowMismatch"
+          class="lsd__alert"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="场次时间与本地状态事件不一致"
+          :description="mismatchText"
+        />
+
+        <div class="lsd__metrics" data-testid="live-session-metrics">
+          <article v-for="item in metricItems" :key="item.key" class="lsd__metric">
+            <span class="lsd__metric-label">{{ item.label }}</span>
+            <b class="lsd__metric-value num">{{ item.value }}</b>
+            <span v-if="item.tip" class="lsd__metric-tip">{{ item.tip }}</span>
+          </article>
+        </div>
+
+        <p class="lsd__metric-note" :class="{ 'lsd__metric-note--warn': !metricsReady }">
+          {{ metricStatusText }}
+        </p>
+        <p v-if="adCostNote" class="lsd__metric-note">{{ adCostNote }}</p>
+
+        <section class="panel lsd__drill">
+          <div class="panel__head">
+            <h3 class="panel__title">
+              素材消耗下钻
+              <span class="tag-soft">估算</span>
+            </h3>
+            <span class="lsd__drill-meta">
+              <template v-if="detail.drilldownAvailable">
+                共 {{ materials.length }} 条 · 素材合计 ¥{{ money(detail.materialCostSum) }}
+              </template>
+              <template v-else>本场不可下钻</template>
+            </span>
+          </div>
+
+          <div v-if="!detail.drilldownAvailable" class="panel__body">
+            <el-alert
+              type="info"
+              :closable="false"
+              show-icon
+              title="本场不展示素材明细"
+              :description="detail.drilldownReason || '场次时长不足或指标未就绪，素材拆分误差过大，不做估算。'"
+              data-testid="live-session-drilldown-disabled"
+            />
+          </div>
+
+          <template v-else>
+            <el-table
+              v-if="materials.length"
+              :data="materials"
+              size="small"
+              max-height="360"
+              row-key="materialId"
+              data-testid="live-session-materials"
+            >
+              <el-table-column label="封面" width="60">
+                <template #default="{ row }">
+                  <MaterialCover
+                    v-if="isNumericId(row.materialId)"
+                    :advertiser-id="detail.advertiserId"
+                    :material-id="String(row.materialId)"
+                    :size="34"
+                    :radius="5"
+                    eager
+                  />
+                  <span v-else class="lsd__cover-fallback">素材</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="标题" min-width="220">
+                <template #default="{ row }">
+                  <span class="lsd__material-title" :title="row.title || row.materialId">
+                    {{ row.title || '未命名素材' }}
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="素材 ID" min-width="140">
+                <template #default="{ row }">
+                  <span class="mono">{{ row.materialId }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="消耗估算" width="120" align="right">
+                <template #default="{ row }">
+                  <span class="num">¥{{ money(row.costEstimate) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="占比" width="90" align="right">
+                <template #default="{ row }">
+                  <span class="num">{{ percent(row.costShare) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="是否估算" width="92" align="center">
+                <template #default="{ row }">
+                  <el-tag v-if="row.estimated" size="small" type="warning" effect="plain">
+                    估算
+                  </el-tag>
+                  <span v-else class="muted">平台原值</span>
+                </template>
+              </el-table-column>
+            </el-table>
+
+            <div v-else class="panel__body">
+              <el-empty
+                description="本场没有可归属的视频素材消耗"
+                :image-size="60"
+              />
+            </div>
+          </template>
+        </section>
+
+        <section class="lsd__notes">
+          <h4 class="lsd__notes-title">口径与说明</h4>
+          <ul class="lsd__notes-list">
+            <li v-for="(note, index) in detail.notes || []" :key="index">{{ note }}</li>
+          </ul>
+        </section>
+
+        <!-- 底部固定恒等式：素材合计 + 未归属 = 场次消耗 -->
+        <div class="lsd__identity" data-testid="live-session-identity">
+          <div class="lsd__identity-main">
+            <span>素材合计 <b>¥{{ money(detail.materialCostSum) }}</b></span>
+            <span class="lsd__identity-op">+</span>
+            <span>未归属 <b>¥{{ money(detail.unassignedCost) }}</b></span>
+            <span class="lsd__identity-op">=</span>
+            <span>场次消耗 <b>¥{{ money(detail.sessionCost) }}</b></span>
+            <el-tag v-if="detail.materialCostScaled" size="small" type="warning" effect="plain">
+              已按场次消耗收敛
+            </el-tag>
+            <el-tag v-if="!detail.drilldownAvailable" size="small" type="info" effect="plain">
+              未下钻，素材合计按 0 计
+            </el-tag>
+          </div>
+          <p class="lsd__identity-desc">
+            未归属 = 场次消耗 − 视频素材估算，包含直播间画面、场外时段与未归因素材，不摊回素材；
+            素材侧为估算，场次侧为平台口径。
+          </p>
+        </div>
+      </template>
+
+      <el-empty v-else-if="!loading" description="暂无场次详情" :image-size="64" />
+    </div>
+  </el-drawer>
+</template>
+
+<script setup>
+import { computed, ref } from 'vue'
+
+import MaterialCover from '@/components/common/MaterialCover.vue'
+import { fetchLiveAnalysisSession } from '@/api/modules/ops'
+import { describeApiError } from '@/api/request'
+import {
+  formatMoney,
+  formatNumber,
+  formatPercent,
+  formatRoi,
+  formatUtcDateTime,
+} from '@/utils/format'
+import { WarningFilled } from '@element-plus/icons-vue'
+
+const props = defineProps({
+  modelValue: { type: Boolean, default: false },
+  // 列表行：详情只带 roomId，账户 ID / 账户名从行上带过来
+  session: { type: Object, default: null },
+  advertiserName: { type: String, default: '' },
+})
+const emit = defineEmits(['update:modelValue'])
+
+const visible = computed({
+  get: () => props.modelValue,
+  set: (value) => emit('update:modelValue', value),
+})
+
+const detail = ref(null)
+const loading = ref(false)
+const error = ref('')
+let loadSeq = 0
+
+const PULL_STATUS_LABEL = {
+  ok: '已就绪',
+  pending: '待拉取',
+  empty: '接口返回空',
+  error: '拉取失败',
+  missing: '尚未拉取',
+}
+
+const STATUS_DOT = {
+  LIVING: '',
+  END: 'led--off',
+  PAUSE: 'led--warning',
+  PREPARING: 'led--warning',
+}
+
+const drawerTitle = computed(() => {
+  const room = detail.value?.roomTitle || props.session?.roomTitle || props.session?.roomId || '场次'
+  return `场次详情 · ${room}`
+})
+
+const statusDotClass = (status) => STATUS_DOT[status] || 'led--off'
+const isNumericId = (id) => /^\d+$/.test(String(id || ''))
+const metricsReady = computed(() => detail.value?.metrics?.available === true)
+
+const money = (value) =>
+  value === null || value === undefined || value === '' ? '-' : formatMoney(value)
+const percent = (value) => formatPercent(value)
+
+const displayTime = (text, fallback = '-') => {
+  const raw = String(text || '')
+  return raw ? raw.slice(0, 16) : fallback
+}
+
+const formatDuration = (minutes) => {
+  const value = Number(minutes)
+  if (!Number.isFinite(value) || value <= 0) return '-'
+  if (value < 60) return `${Math.round(value)} 分钟`
+  let hours = Math.floor(value / 60)
+  let rest = Math.round(value - hours * 60)
+  if (rest === 60) {
+    hours += 1
+    rest = 0
+  }
+  return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`
+}
+
+const metricValue = (value, formatter) => {
+  if (!metricsReady.value || value === null || value === undefined || value === '') return '-'
+  return formatter(value)
+}
+
+const metricItems = computed(() => {
+  const m = detail.value?.metrics || {}
+  return [
+    { key: 'cost', label: '消耗', value: metricValue(m.cost, (v) => `¥${formatMoney(v)}`) },
+    { key: 'gmv', label: 'GMV', value: metricValue(m.gmv, (v) => `¥${formatMoney(v)}`) },
+    { key: 'roi', label: 'ROI', value: metricValue(m.roi, formatRoi) },
+    {
+      key: 'settleAmount',
+      label: '净成交',
+      value: metricValue(m.settleAmount, (v) => `¥${formatMoney(v)}`),
+    },
+    {
+      key: 'settleOrderCount',
+      label: '净成交订单',
+      value: metricValue(m.settleOrderCount, formatNumber),
+    },
+    {
+      key: 'payOrderCount',
+      label: '支付订单',
+      value: metricValue(m.payOrderCount, formatNumber),
+    },
+    {
+      key: 'refundAmount',
+      label: '退款金额',
+      value: metricValue(m.refundAmount, (v) => `¥${formatMoney(v)}`),
+    },
+    {
+      key: 'refundOrderCount',
+      label: '退款订单',
+      value: metricValue(m.refundOrderCount, formatNumber),
+    },
+  ]
+})
+
+const metricStatusText = computed(() => {
+  const m = detail.value?.metrics
+  if (!m) return '场次指标未返回'
+  if (m.available) {
+    const fetched = m.fetchedAt ? formatUtcDateTime(m.fetchedAt) : '-'
+    const source = m.roiSource === 'computed' ? 'ROI 由 GMV ÷ 消耗计算' : 'ROI 取平台原值'
+    return `场次指标已就绪 · ${source} · 取数时间 ${fetched}`
+  }
+  const status = PULL_STATUS_LABEL[m.pullStatus] || m.pullStatus || '未就绪'
+  const reason = m.pullError ? ` · ${m.pullError}` : ''
+  return `场次指标未就绪：${status}${reason}；指标显示「-」不代表 0`
+})
+
+const adCostNote = computed(() => {
+  const m = detail.value?.metrics
+  if (!m || m.adCostRaw === null || m.adCostRaw === undefined) return ''
+  const unit = m.adCostUnit === 'unknown' ? '单位未标注' : m.adCostUnit
+  return `抖音号维度消耗原值 ${m.adCostRaw}（${unit}）仅用于核对，未计入本场消耗。`
+})
+
+const mismatchText = computed(() => {
+  const w = detail.value?.window || {}
+  const parts = []
+  if (w.mismatchReason) parts.push(w.mismatchReason)
+  if (w.statusEventAt) {
+    parts.push(`本地状态事件：${w.statusEventAt}${w.statusEventStatus ? `（${w.statusEventStatus}）` : ''}`)
+  }
+  if (w.startTimeRaw) parts.push(`平台开播原文：${w.startTimeRaw}`)
+  if (w.endTimeRaw) parts.push(`平台关播原文：${w.endTimeRaw}`)
+  return parts.join('；') || '场次时间与本地状态事件相差超过 10 分钟。'
+})
+
+const materials = computed(() => detail.value?.materials || [])
+
+const reset = () => {
+  detail.value = null
+  error.value = ''
+  loading.value = false
+  loadSeq += 1
+}
+
+const load = async () => {
+  const row = props.session
+  if (!row?.roomId || !row?.advertiserId) {
+    error.value = '缺少 roomId / advertiserId，无法加载场次详情'
+    detail.value = null
+    return
+  }
+  const seq = ++loadSeq
+  loading.value = true
+  error.value = ''
+  try {
+    const data = await fetchLiveAnalysisSession(
+      row.roomId,
+      { advertiserId: row.advertiserId },
+      { silent: true },
+    )
+    if (seq !== loadSeq) return
+    detail.value = data
+  } catch (err) {
+    if (seq !== loadSeq) return
+    detail.value = null
+    error.value = describeApiError(err)
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+</script>
+
+<style scoped>
+.lsd {
+  min-height: 240px;
+}
+
+.lsd__alert {
+  margin-bottom: 12px;
+}
+
+.lsd__alert-body {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.lsd__caliber {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border: 1px solid rgba(162, 98, 0, 0.36);
+  border-left: 3px solid var(--qc-warning);
+  border-radius: var(--qc-radius);
+  background: var(--qc-warning-soft);
+}
+
+.lsd__caliber-icon {
+  margin-top: 2px;
+  color: var(--qc-warning);
+  flex: none;
+}
+
+.lsd__caliber-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--qc-warning);
+}
+
+.lsd__caliber-desc {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-2);
+}
+
+.lsd__head {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--qc-line);
+}
+
+.lsd__head-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lsd__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--qc-ink);
+}
+
+.lsd__mismatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 7px;
+  border: 1px solid rgba(179, 38, 30, 0.4);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-danger-soft);
+  color: var(--qc-danger);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.lsd__meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(180px, auto));
+  gap: 6px 24px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.lsd__meta div {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lsd__meta dt {
+  flex: none;
+  color: var(--qc-ink-3);
+}
+
+.lsd__meta dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--qc-ink-2);
+}
+
+.lsd__metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0;
+  border-top: 1px solid var(--qc-line);
+  border-bottom: 1px solid var(--qc-line);
+}
+
+.lsd__metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px 10px 0;
+  border-right: 1px solid var(--qc-line);
+}
+
+.lsd__metric:nth-child(4n) {
+  border-right: 0;
+  padding-right: 0;
+}
+
+.lsd__metric-label {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--qc-ink-3);
+}
+
+.lsd__metric-value {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.lsd__metric-tip {
+  font-size: 11px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__metric-note {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+.lsd__metric-note--warn {
+  color: var(--qc-warning);
+  font-weight: 600;
+}
+
+.lsd__drill {
+  margin-top: 16px;
+  overflow: hidden;
+}
+
+.lsd__drill-meta {
+  font-size: 11.5px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__material-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--qc-ink);
+}
+
+.lsd__cover-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 5px;
+  background: var(--qc-bg-soft);
+  font-size: 10px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__notes {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--qc-line);
+}
+
+.lsd__notes-title {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--qc-ink);
+}
+
+.lsd__notes-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 11.5px;
+  line-height: 1.8;
+  color: var(--qc-ink-3);
+}
+
+.lsd__identity {
+  position: sticky;
+  bottom: -20px;
+  z-index: 2;
+  margin: 16px -20px -20px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--qc-line);
+  background: var(--qc-card);
+  box-shadow: 0 -6px 12px rgba(17, 22, 26, 0.05);
+}
+
+.lsd__identity-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--qc-ink-2);
+}
+
+.lsd__identity-main b {
+  color: var(--qc-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsd__identity-op {
+  color: var(--qc-ink-3);
+  font-weight: 700;
+}
+
+.lsd__identity-desc {
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--qc-ink-3);
+}
+
+@media (max-width: 1100px) {
+  .lsd__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lsd__metric:nth-child(4n) {
+    border-right: 1px solid var(--qc-line);
+    padding-right: 14px;
+  }
+
+  .lsd__metric:nth-child(2n) {
+    border-right: 0;
+    padding-right: 0;
+  }
+
+  .lsd__meta {
+    grid-template-columns: repeat(2, minmax(160px, auto));
+  }
+}
+</style>

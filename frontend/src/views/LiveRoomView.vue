@@ -3,16 +3,44 @@
     <div class="page__head">
       <div>
         <h1 class="page__title">直播间盯盘</h1>
-        <p class="page__subtitle">
+        <p v-if="viewTab === 'board'" class="page__subtitle">
           只列正在直播的账号 · 数据复用直播间大屏接口（状态 60 秒探测 / 素材快照 5 分钟）
           <span v-if="board.generatedAt"> · 数据截至 {{ formatUtcDateTime(board.generatedAt) }}</span>
+        </p>
+        <p v-else class="page__subtitle">
+          按开播日复盘直播场次 · 场次指标取平台口径，素材消耗为估算，真实 token 校准前场次指标待校准
         </p>
       </div>
     </div>
 
+    <div class="view-switch" role="tablist" aria-label="直播间盯盘视图">
+      <button
+        type="button"
+        role="tab"
+        class="view-switch__item"
+        :class="{ 'is-active': viewTab === 'board' }"
+        :aria-selected="viewTab === 'board'"
+        data-testid="live-tab-board"
+        @click="viewTab = 'board'"
+      >
+        直播盯盘
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="view-switch__item"
+        :class="{ 'is-active': viewTab === 'analysis' }"
+        :aria-selected="viewTab === 'analysis'"
+        data-testid="live-tab-analysis"
+        @click="viewTab = 'analysis'"
+      >
+        直播分析
+      </button>
+    </div>
+
     <CaliberStatusBanner />
 
-    <section class="panel picker">
+    <section v-if="viewTab === 'board'" class="panel picker">
       <div class="panel__head picker__head">
         <div class="picker__title">
           <h2 class="panel__title">选择直播间</h2>
@@ -75,7 +103,7 @@
       </div>
     </section>
 
-    <section class="stats">
+    <section v-if="viewTab === 'board'" class="stats">
       <article
         v-for="item in statItems"
         :key="item.key"
@@ -106,7 +134,13 @@
       </article>
     </section>
 
-    <LiveBoardPanel :selected-ids="selectedIds" @board-loaded="handleBoardLoaded" />
+    <LiveBoardPanel
+      v-if="viewTab === 'board'"
+      :selected-ids="selectedIds"
+      @board-loaded="handleBoardLoaded"
+    />
+
+    <LiveAnalysisPanel v-else-if="viewTab === 'analysis'" />
 
     <el-dialog
       v-model="unknownVisible"
@@ -193,6 +227,7 @@ import CaliberStatusBanner from '@/components/common/CaliberStatusBanner.vue'
 import QcUnavailable from '@/components/common/QcUnavailable.vue'
 
 import LiveBoardPanel from '@/components/dashboard/LiveBoardPanel.vue'
+import LiveAnalysisPanel from '@/components/dashboard/LiveAnalysisPanel.vue'
 import { fetchUnknownJoinMaterials } from '@/api/modules/ops'
 import { useAccountStore } from '@/stores/account'
 import { balanceWarningSummaryOf } from '@/utils/balanceWarning'
@@ -205,6 +240,8 @@ const DEFAULT_NEW_MATERIAL_TIP =
 const board = ref({ rooms: [], skipped: [], notes: {}, generatedAt: null })
 const selectedIds = ref([])
 const loaded = ref(false)
+// 直播间盯盘 / 直播分析两个切分视图；分析视图独立取数，不影响盯盘轮询
+const viewTab = ref('board')
 const accountStore = useAccountStore()
 const route = useRoute()
 // 从批量调控的店铺头像跳转过来时，用 ?advertiserId= 指定默认选中的直播间
@@ -426,6 +463,39 @@ const handleBoardLoaded = (data) => {
 </script>
 
 <style scoped>
+/* 切分视图：细线下划线 tab，和页面纸面风格一致，不额外套卡片 */
+.view-switch {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--qc-line);
+}
+
+.view-switch__item {
+  margin-bottom: -1px;
+  padding: 8px 18px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--qc-ink-3);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.view-switch__item:hover {
+  color: var(--qc-ink);
+}
+
+.view-switch__item.is-active {
+  border-bottom-color: var(--qc-ink);
+  color: var(--qc-ink);
+  font-weight: 700;
+}
+
 .picker {
   margin-bottom: 16px;
 }
