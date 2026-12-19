@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>千川产品优化步骤清单 P0–P3 · v1.0</title>
+<style>
+  :root{
+    --ink:#17232b; --ink2:#46565f; --ink3:#72838c;
+    --line:#dde5e7; --line2:#eef2f3; --bg:#f5f7f7; --card:#fff;
+    --primary:#17415e; --primary-soft:#e8eef3;
+    --ok:#1f7a4d; --ok-soft:#e6f3ec;
+    --warn:#8a6100; --warn-soft:#fbf1dc;
+    --danger:#b3261e; --danger-soft:#fbeae8;
+    --miss:#6b4c7a; --miss-soft:#f0e9f3;
+    --radius:8px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:14px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  a{color:var(--primary);text-decoration:none}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;
+    background:#eef2f4;color:#2c3e48;padding:1px 5px;border-radius:4px;word-break:break-word;overflow-wrap:anywhere}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 28px 80px}
+  header.hero{background:linear-gradient(180deg,#fff 0%,#f2f6f7 100%);border-bottom:1px solid var(--line);padding:50px 0 34px;margin-bottom:32px}
+  .hero__inner{max-width:1180px;margin:0 auto;padding:0 28px}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:11px;letter-spacing:.16em;color:var(--ink3);text-transform:uppercase;margin-bottom:14px}
+  .eyebrow::before{content:"";width:22px;height:1px;background:var(--ink3)}
+  h1{font-size:31px;line-height:1.28;margin:0 0 10px;letter-spacing:-.02em;font-weight:700}
+  .sub{font-size:15px;color:var(--ink2);margin:0 0 20px;max-width:860px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:12px;color:var(--ink3)}
+  .meta b{color:var(--ink2);font-weight:600}
+  .grid{display:grid;grid-template-columns:196px minmax(0,1fr);gap:36px;align-items:start}
+  nav.toc{position:sticky;top:20px;font-size:12.5px}
+  nav.toc p{margin:0 0 8px;font-size:10.5px;letter-spacing:.14em;color:var(--ink3)}
+  nav.toc a{display:block;padding:4px 0 4px 10px;border-left:2px solid transparent;color:var(--ink2)}
+  nav.toc a:hover{color:var(--primary);border-left-color:var(--line)}
+  nav.toc a.sub2{padding-left:22px;font-size:12px;color:var(--ink3)}
+  section{margin:0 0 46px;scroll-margin-top:20px}
+  h2{font-size:21px;margin:0 0 6px;padding-bottom:10px;border-bottom:1px solid var(--line);letter-spacing:-.01em}
+  h2 .num{color:var(--ink3);font-weight:500;margin-right:8px;font-size:16px}
+  h3{font-size:15.5px;margin:24px 0 8px}
+  h4{font-size:13.5px;margin:16px 0 6px;color:var(--ink2)}
+  p{margin:0 0 10px}
+  .lead{color:var(--ink2);font-size:13.5px;margin:8px 0 16px}
+  ul,ol{margin:0 0 12px;padding-left:20px}
+  li{margin:3px 0}
+  .callout{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--primary);border-radius:var(--radius);padding:13px 17px;margin:12px 0;font-size:13.5px;color:var(--ink2)}
+  .callout strong{color:var(--ink)}
+  .callout.warn{border-left-color:#c99a2e;background:#fffdf7}
+  .callout.danger{border-left-color:var(--danger);background:#fffaf9}
+  /* item cards */
+  .item{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;margin:14px 0}
+  .item__head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:8px}
+  .item__id{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;font-weight:700;color:var(--primary);background:var(--primary-soft);padding:2px 8px;border-radius:4px;letter-spacing:.04em}
+  .item__title{font-size:14.5px;font-weight:700;color:var(--ink)}
+  .chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-size:10.5px;padding:1px 8px;border-radius:20px;background:#eef2f4;color:var(--ink2);font-weight:600;white-space:nowrap}
+  .chip.role-f{background:#eaf0f4;color:#17415e}
+  .chip.role-b{background:#e6f3ec;color:#1f7a4d}
+  .chip.role-d{background:#fbf1dc;color:#8a6100}
+  .chip.role-t{background:#f0e9f3;color:#6b4c7a}
+  .chip.role-o{background:#fbeae8;color:#b3261e}
+  .chip.size{background:#f3f5f6;color:#46565f;border:1px solid var(--line)}
+  dl.kv{display:grid;grid-template-columns:96px 1fr;gap:4px 12px;margin:6px 0 0;font-size:12.5px}
+  dl.kv dt{color:var(--ink3);font-size:11.5px;padding-top:1px}
+  dl.kv dd{margin:0;color:var(--ink2)}
+  dl.kv dd b{color:var(--ink)}
+  /* tables */
+  .tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);margin:12px 0 6px}
+  table{border-collapse:collapse;width:100%;font-size:12.5px;min-width:760px}
+  th{text-align:left;font-weight:600;font-size:11.5px;color:var(--ink3);background:#f7f9f9;border-bottom:1px solid var(--line);padding:9px 12px;white-space:nowrap}
+  td{padding:9px 12px;border-bottom:1px solid var(--line2);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  tbody tr:hover{background:#fafcfc}
+  td.c,th.c{text-align:center}
+  .small{font-size:11.5px;color:var(--ink3)}
+  .pill{display:inline-block;font-size:10.5px;line-height:1.6;padding:1px 8px;border-radius:20px;white-space:nowrap;font-weight:600}
+  .p0{background:var(--danger-soft);color:var(--danger)}
+  .p1{background:var(--warn-soft);color:var(--warn)}
+  .p2{background:#eaf0f4;color:var(--primary)}
+  .p3{background:#eef2f4;color:var(--ink3)}
+  .p-done{background:var(--ok-soft);color:var(--ok)}
+  .p-miss{background:var(--miss-soft);color:var(--miss)}
+  .p-na{background:#edf0f1;color:var(--ink3)}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  hr{border:0;border-top:1px solid var(--line);margin:26px 0}
+  footer{border-top:1px solid var(--line);padding-top:18px;font-size:11.5px;color:var(--ink3)}
+  @media (max-width:980px){.grid{grid-template-columns:1fr}nav.toc{display:none}.grid2{grid-template-columns:1fr}}
+  @media print{body{background:#fff}nav.toc{display:none}.grid{grid-template-columns:1fr}h2{page-break-after:avoid}.item{page-break-inside:avoid}}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="hero__inner">
+    <div class="eyebrow">Delivery Plan · P0–P3</div>
+    <h1>千川产品优化步骤清单（P0–P3）</h1>
+    <p class="sub">
+      把《千川自动化产品规划与现状评估》v1.3 的判断，翻译成可以直接派单的工作项：每条写清落点页面/服务/接口、前置依赖、建议承接角色、验收标准与相对量级（S/M/L），并标明依赖口径待确认的条目（<b>确认前不进开发</b>）。
+    </p>
+    <div class="meta">
+      <span><b>版本</b> v1.0</span>
+      <span><b>日期</b> 2026-12-19</span>
+      <span><b>上游文档</b> 产品规划与现状评估 v1.3</span>
+      <span><b>代码基线</b> origin/master <code>de6ca3e</code></span>
+      <span><b>契约基线</b> 《千川接口与口径契约》v1.1（621 行）</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+<div class="grid">
+
+  <nav class="toc">
+    <p>目录</p>
+    <a href="#s0">0 怎么用这份清单</a>
+    <a href="#s1">1 分级与进出条件</a>
+    <a href="#s2">2 P0 工作项（8）</a>
+    <a href="#s3">3 P1 工作项（9）</a>
+    <a href="#s4">4 P2 工作项（5）</a>
+    <a href="#s5">5 P3 工作项（4）</a>
+    <a href="#s6">6 口径待确认（不进开发）</a>
+    <a href="#s7">7 【推】项不进验收</a>
+    <a href="#s8">8 按角色派单视图</a>
+    <a href="#s9">9 与 v1.3 的对应关系</a>
+  </nav>
+
+  <main>
+
+  <!-- 0 -->
+  <section id="s0">
+    <h2><span class="num">00</span>怎么用这份清单</h2>
+    <p class="lead">这份清单不是排期表，而是「派单判断表」。先看第 1 节的进出条件，确认这一级是否允许开工；再看对应工作项的依赖与验收；第 6 节的条目在确认前不派单。</p>
+    <div class="callout">
+      <strong>三条使用规则：</strong>
+      ① 只有同时满足「依赖已就绪 + 验收标准可测」的工作项才可派单；
+      ② 标 <b>L</b> 的工作项必须拆成子任务（本文已给出拆分边界），不允许整体估一个 L 直接开工；
+      ③ 依赖第 6 节口径确认的工作项，<b>只做不依赖结论的部分</b>（如参数透传、组件抽取），不做最终判定逻辑。
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:150px">角色</th><th>主要承接</th><th style="width:220px">不该给它的</th></tr></thead>
+        <tbody>
+          <tr><td><b>前端</b></td><td>P0-3 主指标改造、P0-4 编辑弹窗、P0-7 置灰、P1-1 口径横幅、P1-2 统一组件、P1-3 改名、P1-5 开关四态</td><td>data_period 取值决策、40 上限聚合逻辑</td></tr>
+          <tr><td><b>后端</b></td><td>P0-1 data_period、P0-2 创编迁移、P0-5 40 聚合、P0-6 config/get、P1-6 partial 处理、P1-8 台账</td><td>不可获取项的文案与置灰位置</td></tr>
+          <tr><td><b>数据口径</b></td><td>P0-1 参数与分区映射、P0-3 净成交口径、P0-5 计数键、P0-6 指标登记、第 6 节确认</td><td>页面交互与样式</td></tr>
+          <tr><td><b>测试</b></td><td>P0-8 守门测试、各条验收用例、P0-5 的 A30+B25 用例、P1-6 分页失败用例</td><td>口径结论本身</td></tr>
+          <tr><td><b>运维</b></td><td>P1-4 历史数据冻结与容量、P1-5 发布检查单、P2-5 快照存储治理</td><td>指标计算逻辑</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 1 -->
+  <section id="s1">
+    <h2><span class="num">01</span>分级与进出条件</h2>
+    <p class="lead">分级依据不是「价值高低」，而是「不做会不会让后面的工作白做或让数据变错」。P0 是阻塞与正确性，P1 是可信度与一致性，P2 是闭环能力，P3 是外部依赖型增强。</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:60px" class="c">级别</th><th style="width:190px">目标</th><th style="width:290px">为什么排在这一级</th><th>进入条件</th><th>退出条件</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="c"><span class="pill p0">P0</span></td>
+            <td>止住「数据会错、写会错」的两类风险</td>
+            <td>乘方迁移与写路径缺陷不修，后面所有页面都在错误数据或错误执行上叠加；且全域下线有明确时限。</td>
+            <td>契约相关参数/接口已给（无需新结论）；有可用的真实测试账户</td>
+            <td>全部 P0 验收通过；缺参调用被测试拦截；写路径无绕过入口</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="pill p1">P1</span></td>
+            <td>让投手能判断「这份数据可不可信」</td>
+            <td>迁移完成后，若没有口径状态、统一缺数展示与命名，用户会把「乘方」误读为「全域」，或把缺失当 0。</td>
+            <td>P0-1/P0-6 已上线（分区与字段自检可用）</td>
+            <td>四个看板均有口径状态；全站缺数文案一致；命名统一为乘方</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="pill p2">P2</span></td>
+            <td>让结论能落成动作并回看</td>
+            <td>依赖 P1 的可信度基础；且需要新增数据表（动作台账、场次-商品对齐），无数据时做页面没有意义。</td>
+            <td>P1 完成；动作台账表结构与权限确认</td>
+            <td>结论→动作→结果闭环可查；归因桥残差 ≤5% 或明确「待数」</td>
+          </tr>
+          <tr>
+            <td class="c"><span class="pill p3">P3</span></td>
+            <td>生成与外部洞察类增强</td>
+            <td>强依赖外部数据或生成质量，收益不确定；应在资产卡与底座稳定后再做。</td>
+            <td>P2 资产卡可用；外部数据源已确认可获取</td>
+            <td>人工抽检通过率达标，且不引入未经证实的业务断言</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 2 -->
+  <section id="s2">
+    <h2><span class="num">02</span>P0 工作项（8 项）</h2>
+    <p class="lead">P0 全部围绕两件事：<b>乘方迁移</b>（P0-1/2/3/6）与<b>写操作正确性</b>（P0-4/5/7/8）。量级只表示相对大小，不代表工时。</p>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-1</span><span class="item__title">报表显式传 <code>data_period</code></span>
+        <span class="chips"><span class="chip role-b">后端</span><span class="chip role-d">数据口径</span><span class="chip role-t">测试</span><span class="chip size">M</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd><code>backend/app/datasource/qianchuan.py</code> 的 <code>data/get</code> 请求构造（当前 1884-1896 行无该参数）；<code>dashboard_service</code> / <code>material_board_service</code> / <code>product_catalog_service</code> 三处调用；前端经营分析顶部口径条</dd>
+        <dt>做法</dt><dd>请求参数新增 <code>data_period</code>，乘方期间默认 <code>OVER_ALL_DATA</code>；视图可切换 <code>UNI_DATA</code>；<code>ALL_DATA</code> 仅作为显式选项，不设为默认</dd>
+        <dt>依赖</dt><dd>契约 §3.6 已给参数值；<b>不阻塞</b>。是否保留 <code>ALL_DATA</code> 合并视图依赖第 6 节 C-2</dd>
+        <dt>验收</dt><dd>① 抓包/单测可见全部 <code>data/get</code> 请求带该参数；② 同一计划三组分区数值与后台三区对得上（抽 5 条）；③ 缺参调用单测失败；④ 页面展示当前分区与“乘方期间”标识</dd>
+        <dt>对应</dt><dd>v1.3 8.2、8.4 M1、6.1“data_period 分区”</dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-2</span><span class="item__title">新建商品计划迁 <code>overall_video/create</code></span>
+        <span class="chips"><span class="chip role-b">后端</span><span class="chip role-f">前端</span><span class="chip role-d">数据口径</span><span class="chip size">L</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd>适配层常量与请求体（现为 <code>uni_aweme/ad/create</code>，qianchuan.py:48-49）；<code>catalog_library_service.create_product_plan</code>；前端 <code>ProductBoostPanel</code> 五步创编</dd>
+        <dt>拆分</dt><dd>① 请求体映射（<code>product_ids</code> + <code>delivery_setting.overall_cost_items</code> + <code>multi_product_creative_list</code>）② 权限与错误码处理（200000064）③ 前端成本项开关与「乘方不支持放量投放」前置提示 ④ 与素材选择、预算步的字段对齐</dd>
+        <dt>依赖</dt><dd>有该权限的测试账户；P0-6 的字段自检；契约 §2.3 请求体。若字段名与平台不一致，先修契约再开发</dd>
+        <dt>验收</dt><dd>① 新建成功且千川后台显示为乘方计划；② 成本项开关与界面一致；③ 选“放量投放”时被前置拦截且文案可读；④ 权限缺失报错可读、不产生半成品；⑤ 原全域创编入口下线或标注“已迁移”</dd>
+        <dt>对应</dt><dd>v1.3 8.2、8.3、8.4 M3、4.5“新建商品自选计划”</dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-3</span><span class="item__title">乘方净成交作为唯一主指标，<code>pay_roi</code> 降为参考</span>
+        <span class="chips"><span class="chip role-f">前端</span><span class="chip role-d">数据口径</span><span class="chip size">M</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd><code>SummaryCards</code>、<code>AccountTable</code>、<code>PlanDetailDialog</code>、<code>LiveBoardPanel</code>、诊断报告导出、飞书卡片</dd>
+        <dt>做法</dt><dd>主指标只保留净成交 ROI（<code>*_overall_roi2_1h</code>）；<code>pay_roi</code> 改名“整体支付 ROI（参考）”，不与主指标同名并列，并注明“非乘方出价目标”</dd>
+        <dt>依赖</dt><dd>规则本身来自契约 E18/D20，<b>可直接开发</b>；<b>公式 tooltip</b>（净成交/消耗 还是 /综合成本）依赖第 6 节 C-3，确认前不写公式</dd>
+        <dt>验收</dt><dd>① 全站主指标均为净成交族；② 搜索“整体支付 ROI”无主指标用法；③ 导出与飞书卡片同步；④ 出价目标展示与计划实际 <code>deep_external_action</code> 一致</dd>
+        <dt>对应</dt><dd>v1.3 6.1“ROI 三口径”、8.4 M4</dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-4</span><span class="item__title">单条计划编辑纳入统一护栏</span>
+        <span class="chips"><span class="chip role-f">前端</span><span class="chip role-b">后端</span><span class="chip role-t">测试</span><span class="chip size">M</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd><code>live_plan_edit_service</code>、<code>product_control_service</code> 的更新入口；直播盯盘/批量调控的行内编辑弹窗；复用 <code>BatchPreviewDialog</code> 的确认结构</dd>
+        <dt>做法</dt><dd>单条编辑与批量执行共用同一套「原值→新值 + 条数/限额 + 冷却 + 执行器类型 + 审计」；ROI 目标 1 小时内二次修改强提示</dd>
+        <dt>依赖</dt><dd>无外部依赖；需确认单条场景是否保留“快捷保存”（建议保留但走同一校验）</dd>
+        <dt>验收</dt><dd>① 任一预算/ROI/开关修改都能看到原值→新值；② 超限额/冷却被阻断且有原因；③ 审计字段与批量一致；④ 至少记录 old/new 以支持回滚；⑤ 无绕过入口（接口层也校验）</dd>
+        <dt>对应</dt><dd>v1.3 4.3、4.11 R1</dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-5</span><span class="item__title">调控 40 上限改按抖音号聚合计数</span>
+        <span class="chips"><span class="chip role-b">后端</span><span class="chip role-d">数据口径</span><span class="chip role-t">测试</span><span class="chip size">M</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd><code>boost_service</code> 预检（当前 60-61 常量、411-413 取数、568-575 拦截）；<code>qianchuan.fetch_control_tasks</code>（当前请求体带 <code>ad_id=plan_id</code>，922-929；<code>activeCount</code> 只汇总该计划，986）</dd>
+        <dt>做法</dt><dd>新增按 <code>aweme_id</code> 的聚合查询（<code>control_task/list</code> 不传 <code>ad_id</code>，按抖音号汇总 PROCESSING），预检用聚合值；单计划计数保留为提示</dd>
+        <dt>依赖</dt><dd>账号→抖音号映射（<code>aweme/authorized/get</code> 已有）；平台超限错误码需实测记录（不阻塞开发，阻塞验收断言）</dd>
+        <dt>验收</dt><dd>① 构造同抖音号 A 计划 30 + B 计划 25，创建第 55 个时被阻断并提示“同抖音号已满”；② 单计划 40 个仍阻断；③ 聚合查询失败时降级为警告+二次确认，不静默放行；④ 用例进 CI</dd>
+        <dt>对应</dt><dd>v1.3 6.1“调控任务上限”、4.11；<b>本次已确认的系统性低估</b></dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-6</span><span class="item__title">接入 <code>report/uni_promotion/config/get</code> 字段自检</span>
+        <span class="chips"><span class="chip role-b">后端</span><span class="chip role-d">数据口径</span><span class="chip size">M</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd>适配层新增方法；新增口径自检服务（可挂在 <code>read_contract</code> 或 M0）；指标登记表落库；每日自检任务</dd>
+        <dt>做法</dt><dd>拉取各乘方 topic 的 <code>metrics</code> / <code>dimensions</code> / <code>query_limit</code>（<code>max_day</code> 等）落库；请求前校验字段存在；180 天窗口改为读 <code>max_day</code></dd>
+        <dt>依赖</dt><dd>有效 access_token；契约 P1-7 的返回内容尚未实测，属<b>边做边验证</b>：先打通调用，再据真实返回建表</dd>
+        <dt>验收</dt><dd>① 每日自检成功并入库；② 请求不存在字段时页面显示“不可用”而非 0；③ 时间选择器上限跟随 <code>max_day</code>；④ 自检失败有告警与降级</dd>
+        <dt>对应</dt><dd>v1.3 8.2、6.1“核心报表窗口”、8.6 P1-7</dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-7</span><span class="item__title">不可获取项批量置灰</span>
+        <span class="chips"><span class="chip role-f">前端</span><span class="chip size">S</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd>素材库/商品库/经营分析/直播大屏的筛选、列与导出</dd>
+        <dt>范围</dt><dd>SKU 级任何指标、直接/间接成交拆分、24 小时净成交、原生分钟级、搜索首屏、人群包级追投、平台素材标签、托管计划名</dd>
+        <dt>依赖</dt><dd>契约 §2.7 清单（已给）；无口径待确认</dd>
+        <dt>验收</dt><dd>① 上述入口不存在或显示“不可用（原因）”；② 导出不含这些列；③ 有自动化检索（grep 关键词）防止回流</dd>
+        <dt>对应</dt><dd>v1.3 8.5、5.5 展示规范</dd>
+      </dl>
+    </div>
+
+    <div class="item">
+      <div class="item__head">
+        <span class="item__id">P0-8</span><span class="item__title">契约守门测试</span>
+        <span class="chips"><span class="chip role-t">测试</span><span class="chip role-b">后端</span><span class="chip size">S</span></span>
+      </div>
+      <dl class="kv">
+        <dt>落点</dt><dd><code>backend/tests/</code> 与 CI</dd>
+        <dt>内容</dt><dd>缺 <code>data_period</code> / 缺 <code>adlab_scene</code> 的调用必须失败；<code>SITE_PROMOTION_*</code> 零引用；<code>promshop</code> 兜底有测试；乘方主题不得被替换为全域主题</dd>
+        <dt>依赖</dt><dd>P0-1/P0-2/P0-5 完成后补齐断言</dd>
+        <dt>验收</dt><dd>① 故意删除参数的 PR 会被 CI 拦下；② 关键规则有测试名可读；③ 覆盖率不降低</dd>
+        <dt>对应</dt><dd>v1.3 8.4 M2、8.3</dd>
+      </dl>
+    </div>
+  </section>
+
+  <!-- 3 -->
+  <section id="s3">
+    <h2><span class="num">03</span>P1 工作项（9 项）</h2>
+    <p class="lead">P1 解决「数据看起来对，但用户不知道可不可信」。进入条件统一为：P0-1 与 P0-6 已上线。</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="width:200px">工作项</th><th>落点</th><th style="width:150px">前置依赖</th><th style="width:150px">建议承接</th><th>验收标准</th><th style="width:56px" class="c">量级</th><th style="width:110px">v1.3 对应</th></tr></thead>
+        <tbody>
+          <tr><td>P1-1</td><td><b>口径状态横幅</b>（M0 前端接入）</td>
+            <td>经营分析/素材库/商品库/直播盯盘顶部；行内“待核”标签</td>
+            <td>P0-6；<code>/m0/status</code> 已有</td>
+            <td>前端 + 数据口径</td>
+            <td>四页均展示就绪度/绑定率；未就绪时相关卡片降级并给原因；点击可看缺口明细</td>
+            <td class="c">M</td><td>5.2 P0、7.1</td></tr>
+          <tr><td>P1-2</td><td><b>缺数展示统一组件</b></td>
+            <td>全局表格/卡片；抽直播大屏 <code>hasSnapshot</code> 范式</td>
+            <td>无</td>
+            <td>前端</td>
+            <td>全站同一含义一种文案；100% 悬浮给原因；无 0 冒充缺失</td>
+            <td class="c">S</td><td>4.10、5.5</td></tr>
+          <tr><td>P1-3</td><td><b>命名统一为“乘方”</b></td>
+            <td>页面文案、导出、飞书卡片、代码注释</td>
+            <td>无</td>
+            <td>前端 + 后端</td>
+            <td>无“直播全域/商品全域”对外表述；代码注释同步</td>
+            <td class="c">S</td><td>8.4 M5、6.1</td></tr>
+          <tr><td>P1-4</td><td><b>历史全域数据冻结与分区视图</b></td>
+            <td>同步任务 + 冷备表 + 分区筛选</td>
+            <td>P0-1</td>
+            <td>后端 + 运维</td>
+            <td>下线前历史全域数据有快照；界面对“全域期间”有明确标识；不参与默认合计</td>
+            <td class="c">M</td><td>8.3“历史数据”</td></tr>
+          <tr><td>P1-5</td><td><b>四态开关可视化 + 发布检查单</b></td>
+            <td>顶栏状态标签；发布清单</td>
+            <td>无</td>
+            <td>前端 + 运维</td>
+            <td>数据源/批量执行器/调控真实执行/自动追投执行四态常驻；发布前逐项勾选</td>
+            <td class="c">S</td><td>4.11 R2</td></tr>
+          <tr><td>P1-6</td><td><b>调控任务 partial 与错误码兜底</b></td>
+            <td><code>boost_service</code> 预检、<code>fetch_control_tasks</code></td>
+            <td>P0-5</td>
+            <td>后端 + 测试</td>
+            <td><code>partial=true</code> 不放行为“通过”；平台超限错误码回写为“同抖音号已满”</td>
+            <td class="c">S</td><td>6.1、本次证据</td></tr>
+          <tr><td>P1-7</td><td><b>单素材生命周期卡</b></td>
+            <td>素材库列 + 行内展开；状态机与断点</td>
+            <td>无新数据；需口径确认状态阈值（C-6）</td>
+            <td>后端 + 数据口径 + 前端</td>
+            <td>状态一致率 ≥85%（抽 20 条）；四层并列无综合分；小样本不排名</td>
+            <td class="c">L</td><td>5.2 B、4.4</td></tr>
+          <tr><td>P1-8</td><td><b>动作台账最小闭环</b></td>
+            <td>新增 <code>fact_action</code>；批量调控“动作台账”tab</td>
+            <td>权限模型确认</td>
+            <td>后端 + 前端</td>
+            <td>五要素完整率 100%；驳回必填原因；完成 24h 后自动效果标签</td>
+            <td class="c">M</td><td>5.2 P0、5.4 ③</td></tr>
+          <tr><td>P1-9</td><td><b>飞书 L1/L2 卡片改造</b></td>
+            <td><code>feishu_bot_service</code> 卡片模板</td>
+            <td>P1-1 口径状态</td>
+            <td>后端</td>
+            <td>L1 只写事实+证据 ID；L2 三段式；≤190 元素/卡</td>
+            <td class="c">M</td><td>5.4 ④、4.8</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout warn">
+      <strong>与 v1.3 的优先级差异说明：</strong>v1.3 把“口径状态横幅”列为产品 P0，本清单改为 P1-1。原因：它依赖 P0-6 的真实字段自检，且不阻塞写路径；先做迁移与写护栏，能更早消除“数据错+执行错”的实质风险。
+    </div>
+  </section>
+
+  <!-- 4 -->
+  <section id="s4">
+    <h2><span class="num">04</span>P2 工作项（5 项）</h2>
+    <p class="lead">P2 才进入“飞轮”部分：结论要能落成动作、能被回看。进入条件：P1 完成，且动作台账表可用。</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="width:190px">工作项</th><th>落点</th><th style="width:160px">前置依赖</th><th style="width:150px">建议承接</th><th>验收标准</th><th style="width:56px" class="c">量级</th><th style="width:110px">v1.3 对应</th></tr></thead>
+        <tbody>
+          <tr><td>P2-1</td><td><b>GMV 归因桥（流量端先行）</b></td>
+            <td>经营分析“归因”tab；场次抽屉内嵌</td>
+            <td>场次-小时数据；C-1 场次口径确认</td>
+            <td>后端 + 数据口径 + 前端</td>
+            <td>10 个场次与人工复盘方向一致 ≥8；残差 ≤5%，超出标“口径待核”；承接缺数显示“待数”</td>
+            <td class="c">L</td><td>5.2 P1、8.5</td></tr>
+          <tr><td>P2-2</td><td><b>场次-小时-商品对齐 + 承接检查表</b></td>
+            <td>直播盯盘“本场复盘”抽屉</td>
+            <td>商品维度可行（SKU 明确不做）；C-1</td>
+            <td>后端 + 数据口径 + 前端</td>
+            <td>绑定率 ≥95% 才允许输出承接结论；&lt;95% 显示待数并列出缺失项</td>
+            <td class="c">L</td><td>5.2 P1、8.5</td></tr>
+          <tr><td>P2-3</td><td><b>可比组与素材资产卡</b></td>
+            <td>素材库“资产卡”视图；排行可比组筛选</td>
+            <td>标签体系稳定；样本门槛（C-6）</td>
+            <td>数据口径 + 后端 + 前端</td>
+            <td>跨组混排 0；小样本 100% 标记；Top10 人工认可 ≥8</td>
+            <td class="c">L</td><td>5.2 P1、4.4</td></tr>
+          <tr><td>P2-4</td><td><b>规则→建议→采纳回流</b></td>
+            <td>自动规则板块；飞书 L2 卡</td>
+            <td>P1-8 台账</td>
+            <td>后端 + 前端</td>
+            <td>建议卡 9 字段完整；采纳率 ≥30%，低于阈值先修规则不加推送</td>
+            <td class="c">M</td><td>5.2 P1、4.7</td></tr>
+          <tr><td>P2-5</td><td><b>快照存储与容量治理</b></td>
+            <td>大屏/任务快照的存储、清理与监控</td>
+            <td>无</td>
+            <td>运维 + 后端</td>
+            <td>快照保留窗口可配；磁盘/延迟有告警；故障演练可回放</td>
+            <td class="c">S</td><td>4.2、4.6</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 5 -->
+  <section id="s5">
+    <h2><span class="num">05</span>P3 工作项（4 项）</h2>
+    <p class="lead">P3 的共同点：要么依赖外部数据源，要么是生成式能力，收益与质量都需要先小样本验证。</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:56px">ID</th><th style="width:190px">工作项</th><th>落点</th><th style="width:170px">前置依赖</th><th style="width:150px">建议承接</th><th>验收标准</th><th style="width:56px" class="c">量级</th><th style="width:110px">v1.3 对应</th></tr></thead>
+        <tbody>
+          <tr><td>P3-1</td><td><b>Brief / 脚本生成</b></td>
+            <td>资产卡“生成 Brief”；导出/飞书</td>
+            <td>P2-3 资产卡</td>
+            <td>后端 + 数据口径</td>
+            <td>结构化 Brief 字段齐全；只引用已验证资产；人工可用率 ≥60% 再放量</td>
+            <td class="c">L</td><td>5.2 P2、3.1 ③</td></tr>
+          <tr><td>P3-2</td><td><b>达人/KOC 匹配</b></td>
+            <td>现有达人列表升级为匹配视图</td>
+            <td>达人数据接口（现有授权列表）</td>
+            <td>后端 + 前端</td>
+            <td>匹配理由可解释；不承诺平台外数据；仅作候选</td>
+            <td class="c">M</td><td>3.1 ③</td></tr>
+          <tr><td>P3-3</td><td><b>评论/评价洞察与选品预测</b></td>
+            <td>商品库“选品建议”；商品详情内嵌评论</td>
+            <td>抖店/罗盘导出确认（C-7）</td>
+            <td>数据口径 + 后端</td>
+            <td>数据来源可追溯；无来源时整块置灰；不输出无证据的“趋势判断”</td>
+            <td class="c">L</td><td>5.2 P2、3.1 ①</td></tr>
+          <tr><td>P3-4</td><td><b>LLM 分析师（设计稿落地）</b></td>
+            <td><code>backend/app/analyst</code>；经营分析“解读”入口</td>
+            <td>P1-1 口径状态；P2-1 归因桥</td>
+            <td>后端 + 数据口径</td>
+            <td>只读、只解释、不生成动作参数；每条结论带证据 ID；降级路径可测</td>
+            <td class="c">L</td><td>4.2、docs/ai-analyst-design.md</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 6 -->
+  <section id="s6">
+    <h2><span class="num">06</span>依赖口径待确认（确认前不进开发）</h2>
+    <p class="lead">下表条目只允许做“不依赖结论”的工程部分（参数透传、组件抽取、字段置灰）；涉及判定逻辑与对外口径的，必须等结论。</p>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:70px" class="c">编号</th><th style="width:230px">待确认事项</th><th style="width:330px">卡住的工作项</th><th>需要什么证据</th><th style="width:130px">确认人</th></tr></thead>
+        <tbody>
+          <tr><td class="c">C-1</td><td>场次成交是否有 180 天/官方口径（本地派生，无场次报表接口；v3 直播分析仅 62 天且无 GMV）</td>
+            <td>P2-1 归因桥的场次口径、P2-2 场次对齐的“场次”定义</td>
+            <td>后台是否有场次报表可导出；字段与时间范围；罗盘导出说明</td><td>业务/运营 + 平台对接</td></tr>
+          <tr><td class="c">C-2</td><td><code>data_period=ALL_DATA</code> 的合并语义是否允许作为展示口径</td>
+            <td>P0-1 中“是否保留 ALL_DATA 合并视图”（参数透传可先做）</td>
+            <td>同一升级计划同日三组分区数值 + 后台三区截图</td><td>数据口径 + 业务</td></tr>
+          <tr><td class="c">C-3</td><td>净成交 ROI 的分母是“消耗”还是“综合成本（含达人佣金）”</td>
+            <td>P0-3 的公式 tooltip 与对外口径说明</td>
+            <td>同账户同日两字段反算对比</td><td>数据口径</td></tr>
+          <tr><td class="c">C-4</td><td>合计视图“消耗含品牌、ROI 不含品牌”的不对称是否接受</td>
+            <td>P0-3 / P1-1 中合计文案</td>
+            <td>产品确认 + 文案方案</td><td>业务产品</td></tr>
+          <tr><td class="c">C-5</td><td>乘方“消耗”用综合成本还是纯投放消耗（开佣金优化后不等）</td>
+            <td>P1-1 口径横幅的成本标签</td>
+            <td>同日两字段对比 + 后台“综合成本”截图</td><td>数据口径 + 业务</td></tr>
+          <tr><td class="c">C-6</td><td>生命周期状态阈值与样本门槛（消耗 P25、订单 ≥5 等是否采用）</td>
+            <td>P1-7 状态机判定、P2-3 可比组</td>
+            <td>抽 20 条人工标注与规则结果比对，一致率 ≥85% 才算通过</td><td>数据口径 + 业务</td></tr>
+          <tr><td class="c">C-7</td><td>评论/评价/竞品数据是否可导出</td>
+            <td>P3-3 选品与评论洞察</td>
+            <td>抖店/罗盘导出样例与字段</td><td>业务 + 数据</td></tr>
+          <tr><td class="c">C-8</td><td>平台“同一抖音号 40 个”是否按 aweme 汇总（代码现按 plan 计）</td>
+            <td>P0-5 的验收断言（开发可先做聚合）</td>
+            <td>同抖音号多计划实测创建第 40+ 个的错误码与文案</td><td>数据口径 + 后端</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout danger">
+      <strong>【推】不进验收：</strong>契约中标注【推】的条目——升级后指标口径不变、全店托管不在 <code>uni_promotion/list</code>、官方退款率恒 0 的适用范围、标准推广 7 日间接字段对已迁账户仍有值、<code>config/get</code> 的具体返回内容——<b>一律不得写成验收断言</b>。若要用作验收，必须先补一次实测记录并回填契约。
+    </div>
+  </section>
+
+  <!-- 7 -->
+  <section id="s7">
+    <h2><span class="num">07</span>【推】项处理规则</h2>
+    <div class="grid2">
+      <div class="callout">
+        <strong>可以进需求的表述</strong>
+        <ul>
+          <li>“接口 X 返回字段 Y”（有实测/官方文档）</li>
+          <li>“当 Z 缺失时显示不可用”（行为约束，可测）</li>
+          <li>“分区参数必须显式传”（代码约束，可测）</li>
+        </ul>
+      </div>
+      <div class="callout danger">
+        <strong>不能进验收的表述</strong>
+        <ul>
+          <li>“升级后指标口径一定不变”（【推】）</li>
+          <li>“托管计划一定不在计划列表里”（【推】）</li>
+          <li>“退款率字段一定为 0”（【推】，需按 topic 实测）</li>
+          <li>“7 日间接字段一定有值”（【推】）</li>
+        </ul>
+      </div>
+    </div>
+    <p class="small">规则落地方式：需求文档里凡引用上述内容，必须同时附上“证据编号（实测记录/契约条目）+ 复核日期”，否则测试有权拒收。</p>
+  </section>
+
+  <!-- 8 -->
+  <section id="s8">
+    <h2><span class="num">08</span>按角色派单视图</h2>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:110px">角色</th><th style="width:300px">P0</th><th style="width:280px">P1</th><th>P2 / P3</th></tr></thead>
+        <tbody>
+          <tr><td><b>前端</b></td><td>P0-3、P0-4、P0-7</td><td>P1-1、P1-2、P1-3、P1-5、P1-7、P1-8</td><td>P2-1、P2-2、P2-3、P2-4、P3-2</td></tr>
+          <tr><td><b>后端</b></td><td>P0-1、P0-2、P0-4、P0-5、P0-6</td><td>P1-4、P1-6、P1-7、P1-8、P1-9</td><td>P2-1~P2-4、P3-1~P3-4</td></tr>
+          <tr><td><b>数据口径</b></td><td>P0-1、P0-3、P0-5、P0-6</td><td>P1-1、P1-7</td><td>P2-1~P2-3、P3-1、P3-3、P3-4</td></tr>
+          <tr><td><b>测试</b></td><td>P0-8（主）、P0-4、P0-5</td><td>P1-6、各条验收用例</td><td>P2 归因/承接的抽样复核</td></tr>
+          <tr><td><b>运维</b></td><td>发布前开关检查（配合 P0-2）</td><td>P1-4、P1-5</td><td>P2-5</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="small">交叉项处理：P0-2 由后端主导、前端配合字段与提示；P0-4 由前端主导弹窗、后端提供校验接口；P0-6 由后端实现、数据口径定义登记表结构。</p>
+  </section>
+
+  <!-- 9 -->
+  <section id="s9">
+    <h2><span class="num">09</span>与 v1.3 的对应关系</h2>
+    <div class="tbl-wrap">
+      <table>
+        <thead><tr><th style="width:160px">本清单</th><th style="width:250px">v1.3 章节</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>P0-1 / P0-2 / P0-3</td><td>8.4 迁移项 M1 / M3 / M4；8.2、8.3</td><td>契约迁移前置，原样落为工作项；P0-2 拆成 4 个子任务</td></tr>
+          <tr><td>P0-4</td><td>4.3、4.11 R1</td><td>单条计划编辑绕过护栏，按“统一预览组件”落</td></tr>
+          <tr><td>P0-5</td><td>6.1“调控任务上限”、4.11；本次证据</td><td>按抖音号聚合，补 A30+B25 用例</td></tr>
+          <tr><td>P0-6</td><td>8.2 <code>config/get</code> 行、8.6 P1-7</td><td>先打通调用，再据真实返回建字段表</td></tr>
+          <tr><td>P0-7</td><td>8.5 置灰清单、5.5 展示规范</td><td>按 §2.7 一次性清理入口与导出</td></tr>
+          <tr><td>P1-1 / P1-2</td><td>5.2 P0“口径状态前台化”“不可用规范”、7.1</td><td>产品优先级 P0 → 工程序列 P1，理由见第 3 节说明</td></tr>
+          <tr><td>P1-4</td><td>8.3“历史全域数据可能停止返回”</td><td>下线前的冻结与分区，属运维+后端</td></tr>
+          <tr><td>P1-7 / P1-8</td><td>5.2 P0 生命周期、动作台账；5.4 ③</td><td>工程序列后移，但在 P2 之前完成</td></tr>
+          <tr><td>P2-1 / P2-2</td><td>5.2 P1、8.5（SKU 置灰）</td><td>“场次-小时-SKU”统一改为“场次-小时-商品”</td></tr>
+          <tr><td>P3-1~P3-4</td><td>5.2 P2、3.1 ①③、4.2</td><td>外部数据/生成类，验收以人工抽检为主</td></tr>
+          <tr><td>第 6 节</td><td>8.6 P0-1~P1-9、6.1</td><td>C-1~C-8 与契约待确认项一一对应</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout">
+      <strong>版本关系：</strong>本清单不改变 v1.3 的现状判断与三档结论（L3；1 已实现 / 17 部分 / 9 缺失 / 2 非边界），只把“要做什么”按工程可行性重排。若契约升级或代码基线变化，先更新 v1.3，再同步本清单的 ID 与行号。
+    </div>
+  </section>
+
+  <footer>
+    本清单基于《千川自动化产品规划与现状评估》v1.3（代码基线 origin/master <code>de6ca3e</code>，契约 v1.1）编制；
+    所有工作项均为可独立派单的最小单元，量级 S/M/L 仅表示相对大小，不含工时估算。
+    标 <span class="pill p-miss">待确认</span> 的条目在结论回填前不进入开发。
+  </footer>
+
+  </main>
+</div>
+</div>
+</body>
+</html>
