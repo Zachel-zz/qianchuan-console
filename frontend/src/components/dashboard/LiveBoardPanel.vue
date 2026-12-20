@@ -205,19 +205,38 @@
           </div>
 
           <template v-if="!room._hasData">
-            <div class="lb-card__skeleton">
-              <div class="lb-skeleton__bar" />
-              <div class="lb-skeleton__bar lb-skeleton__bar--short" />
-              <div class="lb-skeleton__bar" />
+            <!-- 已下播：不再空转，也不用骨架暗示「在加载」 -->
+            <div v-if="room._endedAt" class="lb-card__state" data-testid="live-board-card-ended">
+              <p class="lb-card__state-title">已下播</p>
+              <p class="lb-card__state-desc">该账户已不在直播，本卡停止自动刷新。</p>
             </div>
-            <p class="lb-card__skeleton-text">
-              <template v-if="room._error">
-                首次取数失败：{{ room._error }}，下一轮自动重试
-              </template>
-              <template v-else>
+            <!-- 首轮失败 / 超时 / 后端回 room=null：给错误态 + 重试，不留无限骨架 -->
+            <div
+              v-else-if="room._error"
+              class="lb-card__state lb-card__state--error"
+              data-testid="live-board-card-error"
+            >
+              <p class="lb-card__state-title">数据加载失败</p>
+              <p class="lb-card__state-desc">{{ room._error }}</p>
+              <el-button
+                size="small"
+                :loading="room._inFlight"
+                data-testid="live-board-card-retry"
+                @click.stop="retryCard(room)"
+              >
+                重试
+              </el-button>
+            </div>
+            <template v-else>
+              <div class="lb-card__skeleton">
+                <div class="lb-skeleton__bar" />
+                <div class="lb-skeleton__bar lb-skeleton__bar--short" />
+                <div class="lb-skeleton__bar" />
+              </div>
+              <p class="lb-card__skeleton-text">
                 等待首次刷新（按该账户开播秒数错峰，之后每 60 秒一次）…
-              </template>
-            </p>
+              </p>
+            </template>
           </template>
           <template v-else>
 
@@ -433,8 +452,8 @@ const CARD_INTERVAL_MS = 60 * 1000
 const ACCOUNTS_INTERVAL_MS = 60 * 1000
 const MANUAL_STAGGER_MS = 1000
 const RESUME_STAGGER_MS = 400
-// 下播账户保留 2 分钟灰态，避免卡片突然消失
-const ENDED_KEEP_MS = 2 * 60 * 1000
+// 单卡请求上限：后端单账户构建最长 25 秒，前端 10 秒就给出错误态 + 重试，不留无限骨架
+const CARD_TIMEOUT_MS = 10 * 1000
 // 回退整屏模式仍按 30 秒轮询：服务端有 45 秒整份缓存，命中缓存不额外打千川接口
 const LEGACY_POLL_MS = 30 * 1000
 
@@ -1017,7 +1036,7 @@ const switchToLegacy = (reason) => {
 
 /* ---------- 按账户独立刷新 ---------- */
 
-// 账户列表每 60 秒刷新：新增在播账户建卡插入，下播账户保留 2 分钟灰态
+// 账户列表每 60 秒刷新：只给 status=LIVING 的账户建卡，不再返回的账户直接移除卡片
 const loadAccounts = async () => {
   if (accountsInFlight || mode.value !== 'per-account') return accountsInFlight
   accountsInFlight = (async () => {
@@ -1050,12 +1069,13 @@ const loadAccounts = async () => {
 }
 
 const applyAccounts = (accounts) => {
-  const now = Date.now()
   const prev = new Map(cards.value.map((card) => [String(card.advertiserId), card]))
   const next = []
   for (const account of accounts) {
     const id = String(account?.advertiserId || '')
     if (!id) continue
+    // 只给真正在播（status=LIVING）的账户建卡：未开播/已下播的账户不再占一张卡空转
+    if (String(account?.status || '').toUpperCase() !== 'LIVING') continue
     const card = prev.get(id)
     if (card) {
       prev.delete(id)
@@ -1073,11 +1093,7 @@ const applyAccounts = (accounts) => {
       next.push(createCard(account))
     }
   }
-  for (const card of prev.values()) {
-    // 本轮没返回 = 下播 / 停止投放：保留 2 分钟灰态，避免卡片突然消失
-    if (!card._endedAt) card._endedAt = now
-    if (now - card._endedAt < ENDED_KEEP_MS) next.push(card)
-  }
+  // 本轮不再返回的账户（下播/停投）直接移除卡片，不再保留 2 分钟灰态
   cards.value = next
 }
 
@@ -1095,12 +1111,13 @@ const fetchCard = async (card, { manual = false } = {}) => {
   try {
     const data = await fetchLiveBoardRoom(
       {
-        advertiserId: String(card.advertiserId),
+        // 后端查询参数是 snake_case（advertiser_id），写 camelCase 会被 FastAPI 当缺参返回 422
+        advertiser_id: String(card.advertiserId),
         material_sort: materialSort.value,
         material_limit: 20,
         ...(isManual ? { refresh: true } : {}),
       },
-      { silent: true },
+      { silent: true, timeout: CARD_TIMEOUT_MS },
     )
     const room = data?.room && typeof data.room === 'object' ? data.room : null
     if (room) {
@@ -1111,6 +1128,28 @@ const fetchCard = async (card, { manual = false } = {}) => {
       card._error = ''
       card._stale = data?.stale === true
       if (data?.screenStatus && !room.screenStatus) card.screenStatus = data.screenStatus
+      // isLive=false 或缺失：该场已下播，标灰态并停止这张卡的轮询，不再空转
+      if (room.isLive !== true) {
+        card._endedAt = Date.now()
+        card._stale = false
+        card._cooldownSeconds = 0
+        card._cooldownUntil = 0
+        card._cooldownReason = ''
+        card._nextRunAt = 0
+        return
+      }
+      card._endedAt = 0
+    }
+    // 后端在播判定已明确「不在播」：room=null + notLive=true，按已下播收尾并停轮询
+    if (!room && data?.notLive === true) {
+      card._endedAt = Date.now()
+      card._stale = false
+      card._error = ''
+      card._cooldownSeconds = 0
+      card._cooldownUntil = 0
+      card._cooldownReason = ''
+      card._nextRunAt = 0
+      return
     }
     const cool = readCooldown(data)
     if (cool) {
@@ -1125,7 +1164,10 @@ const fetchCard = async (card, { manual = false } = {}) => {
       card._cooldownReason = ''
     }
     if (!room && !cool) {
-      card._error = '接口未返回该账户数据'
+      // 后端明确回 room=null：把 errors 里的原因透出，卡片给错误态 + 重试，不留骨架
+      const firstError = Array.isArray(data?.errors) ? data.errors[0] : null
+      card._error =
+        firstError?.message || firstError?.platformMessage || '接口未返回该账户数据'
       card._stale = card._hasData
     }
     card._nextRunAt = nextRunFromServer(data?.nextRefreshAt, card._phase)
@@ -1143,6 +1185,14 @@ const fetchCard = async (card, { manual = false } = {}) => {
     if (isManual) finishManual(card)
     emitBoard()
   }
+}
+
+// 卡片内的「重试」：只对这张卡立即发一次请求，不等 60 秒节奏，也不影响其他卡
+const retryCard = (card) => {
+  if (!card || card._inFlight) return
+  card._error = ''
+  card._nextRunAt = 0
+  fetchCard(card)
 }
 
 // 到点且不在途、不在冷却的卡才发请求（每张卡独立 60 秒）
@@ -1523,6 +1573,42 @@ onUnmounted(() => {
   font-size: 11.5px;
   line-height: 1.6;
   color: var(--qc-ink-3);
+}
+
+/* 无数据时的明确状态：已下播 / 数据加载失败（带重试），不再用骨架冒充加载中 */
+.lb-card__state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-inset);
+}
+
+.lb-card__state--error {
+  border-color: rgba(179, 38, 30, 0.36);
+  background: var(--qc-danger-soft);
+}
+
+.lb-card__state-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--qc-ink-2);
+}
+
+.lb-card__state--error .lb-card__state-title {
+  color: var(--qc-danger);
+}
+
+.lb-card__state-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qc-ink-3);
+  word-break: break-word;
 }
 
 .lb-skeleton__bar {
