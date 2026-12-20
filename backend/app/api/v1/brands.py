@@ -1,10 +1,10 @@
-"""品牌管理接口（设计稿 v1.1 §4）。
+"""品牌管理接口（v2 简化结构）。
 
-权限：读 `brand:view`；画像写 `brand:profile_edit`；品牌/账号/绑定写 `brand:manage`。
-服务端是唯一安全边界；行级范围由 brand_service 按可见千川账号反查品牌。
+权限：读 `brand:view`；画像写 `brand:profile_edit`；品牌/抖音号/主播绑定写 `brand:manage`。
+品牌只挂抖音号；千川账号由「千川账号 ↔ 抖音号」关系派生，品牌详情只读展示。
 
-路由顺序：`/options`、`/by-advertiser/...` 必须声明在 `/{brand_id}` 之前，
-否则 "options" 会被当成品牌 ID 做整数校验。
+路由顺序：`/aweme-options`、`/aweme-sync`、`/by-advertiser/...` 必须声明在 `/{brand_id}` 之前，
+否则会被当成品牌 ID 做整数校验。
 """
 from __future__ import annotations
 
@@ -29,7 +29,40 @@ def _http(exc: svc.BrandError) -> HTTPException:
 
 
 # ---------------------------------------------------------------------------
-# 品牌列表 / 下拉 / 账户反查（放在 /{brand_id} 之前）
+# 抖音号同步 / 下拉 / 账户反查（放在 /{brand_id} 之前）
+# ---------------------------------------------------------------------------
+
+
+@router.get("/aweme-options")
+def aweme_options(
+    user: User = Depends(read_user),
+    db: Session = Depends(get_db),
+):
+    return svc.aweme_options(db, user)
+
+
+@router.post("/aweme-sync")
+def sync_aweme_accounts(
+    user: User = Depends(manage_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return svc.sync_aweme_accounts(db, user)
+    except svc.BrandError as exc:
+        raise _http(exc) from exc
+
+
+@router.get("/by-advertiser/{advertiser_id}")
+def brand_by_advertiser(
+    advertiser_id: str,
+    user: User = Depends(read_user),
+    db: Session = Depends(get_db),
+):
+    return svc.brand_by_advertiser(db, user, advertiser_id)
+
+
+# ---------------------------------------------------------------------------
+# 品牌
 # ---------------------------------------------------------------------------
 
 
@@ -59,28 +92,6 @@ def list_brands(
         )
     except svc.BrandError as exc:
         raise _http(exc) from exc
-
-
-@router.get("/options")
-def brand_options(
-    user: User = Depends(read_user),
-    db: Session = Depends(get_db),
-):
-    return svc.brand_options(db, user)
-
-
-@router.get("/by-advertiser/{advertiser_id}")
-def brand_by_advertiser(
-    advertiser_id: str,
-    user: User = Depends(read_user),
-    db: Session = Depends(get_db),
-):
-    return svc.brand_by_advertiser(db, user, advertiser_id)
-
-
-# ---------------------------------------------------------------------------
-# 品牌
-# ---------------------------------------------------------------------------
 
 
 @router.get("/{brand_id}")
@@ -146,160 +157,64 @@ def archive_brand(
 
 
 # ---------------------------------------------------------------------------
-# 账号
+# 品牌 ↔ 抖音号
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{brand_id}/accounts")
-def list_accounts(
-    brand_id: int,
-    account_type: str = Query("", alias="accountType"),
-    matrix_account_id: str = Query("", alias="matrixAccountId"),
-    user: User = Depends(read_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.list_accounts(
-            db,
-            user,
-            brand_id,
-            account_type=account_type,
-            matrix_account_id=matrix_account_id,
-        )
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-@router.post("/{brand_id}/accounts")
-def create_account(
+@router.post("/{brand_id}/awemes")
+def bind_aweme(
     brand_id: int,
     payload: dict,
     user: User = Depends(manage_user),
     db: Session = Depends(get_db),
 ):
     try:
-        return svc.create_account(db, user, brand_id, payload)
+        return svc.bind_aweme(db, user, brand_id, payload)
     except svc.BrandError as exc:
         raise _http(exc) from exc
 
 
-@router.patch("/{brand_id}/accounts/{account_id}")
-def update_account(
+@router.delete("/{brand_id}/awemes/{aweme_id}")
+def unbind_aweme(
     brand_id: int,
-    account_id: int,
-    payload: dict,
+    aweme_id: str,
     user: User = Depends(manage_user),
     db: Session = Depends(get_db),
 ):
     try:
-        return svc.update_account(db, user, brand_id, account_id, payload)
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-@router.delete("/{brand_id}/accounts/{account_id}")
-def delete_account(
-    brand_id: int,
-    account_id: int,
-    user: User = Depends(manage_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.delete_account(db, user, brand_id, account_id)
+        return svc.unbind_aweme(db, user, brand_id, aweme_id)
     except svc.BrandError as exc:
         raise _http(exc) from exc
 
 
 # ---------------------------------------------------------------------------
-# 矩阵号 ↔ 账号
+# 抖音号 ↔ 主播
 # ---------------------------------------------------------------------------
 
 
-@router.post("/{brand_id}/matrices/{matrix_account_id}/accounts")
-def bind_matrix_account(
+@router.post("/{brand_id}/awemes/{aweme_id}/hosts")
+def bind_aweme_host(
     brand_id: int,
-    matrix_account_id: int,
+    aweme_id: str,
     payload: dict,
     user: User = Depends(manage_user),
     db: Session = Depends(get_db),
 ):
     try:
-        return svc.bind_matrix_account(db, user, brand_id, matrix_account_id, payload)
+        return svc.bind_aweme_host(db, user, brand_id, aweme_id, payload)
     except svc.BrandError as exc:
         raise _http(exc) from exc
 
 
-@router.delete("/{brand_id}/matrices/{matrix_account_id}/accounts/{account_id}")
-def unbind_matrix_account(
+@router.delete("/{brand_id}/awemes/{aweme_id}/hosts/{host_id}")
+def unbind_aweme_host(
     brand_id: int,
-    matrix_account_id: int,
-    account_id: int,
-    user: User = Depends(manage_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.unbind_matrix_account(db, user, brand_id, matrix_account_id, account_id)
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-# ---------------------------------------------------------------------------
-# 主播
-# ---------------------------------------------------------------------------
-
-
-@router.get("/{brand_id}/hosts")
-def list_brand_hosts(
-    brand_id: int,
-    user: User = Depends(read_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.list_brand_hosts(db, user, brand_id)
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-@router.post("/{brand_id}/matrices/{matrix_account_id}/hosts")
-def bind_matrix_host(
-    brand_id: int,
-    matrix_account_id: int,
-    payload: dict,
-    user: User = Depends(manage_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.bind_matrix_host(db, user, brand_id, matrix_account_id, payload)
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-@router.patch("/{brand_id}/matrices/{matrix_account_id}/hosts/{host_id}")
-def update_matrix_host(
-    brand_id: int,
-    matrix_account_id: int,
-    host_id: str,
-    payload: dict,
-    user: User = Depends(manage_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.update_matrix_host(
-            db, user, brand_id, matrix_account_id, host_id, payload
-        )
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-@router.delete("/{brand_id}/matrices/{matrix_account_id}/hosts/{host_id}")
-def unbind_matrix_host(
-    brand_id: int,
-    matrix_account_id: int,
+    aweme_id: str,
     host_id: str,
     user: User = Depends(manage_user),
     db: Session = Depends(get_db),
 ):
     try:
-        return svc.unbind_matrix_host(db, user, brand_id, matrix_account_id, host_id)
+        return svc.unbind_aweme_host(db, user, brand_id, aweme_id, host_id)
     except svc.BrandError as exc:
         raise _http(exc) from exc
