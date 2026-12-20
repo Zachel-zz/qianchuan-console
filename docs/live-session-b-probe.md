@@ -305,7 +305,7 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 
 本次只改探针与只读返回字段，没有改 B 的 production 选字段规则，也没有改品牌管理代码。
 
-## 3.12 2026-12-20 23:14 运行机输出：旧脚本，AWEME 对照待复跑
+## 3.12 2026-12-20 23:14 运行机输出：旧脚本（已由 3.13 复跑替代）
 
 这次上传的输出**不是 3.11 的新探针**：
 
@@ -320,7 +320,7 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 - 36/36 场 `rows=1`、`分类=zero_cost`，cost/gmv/roi 全 0；分账户 8 / 9 / 7 / 9 / 3 场，非 0 场次为 0；
 - 与上一轮相同，说明当前跨 topic 混选在这批账户/窗口没有产出可用值。
 
-**结论（待复跑，不作最终口径）**：
+**当时结论（已被 3.13 复跑替代）**：
 
 - 事实：已执行的混选 36/36 场 `rows=1` 且 cost/gmv/roi 全 0；这只是混选结果，**不能据此写「B 不可用」定案**。
 - AWEME 单 topic 对照**本次未执行**，结论**待复跑**；不能用「AWEME 全 0」或「AWEME 非 0」下判断，也不能把 `stat_cost` 接进 production B。
@@ -334,6 +334,61 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 - 本次没有 `40100`，退避未被触发；旧的 45 处 `40000` 仍来自替代路径与标量降级，不是新异常。
 
 为避免再次出现「旧脚本当成新结果」，探针头已加 `探针版本=2026-12-21-b-aweme-control-v1`；没有这一行的输出一律视为旧版本。
+
+## 3.13 2026-12-21 新版探针：AWEME 对照 36/36 全 0，B 定案不可用
+
+第一行确认：
+
+```text
+探针版本=2026-12-21-b-aweme-control-v1  探测日期（北京）：2026-12-20 ...
+```
+
+### B：AWEME 对照已执行，仍全 0
+
+- `AWEME 单 topic 对照声明` 5 个账户都命中，字段为
+  `stat_cost(3)`、`total_pay_order_gmv_for_roi2(3)`、`total_prepay_and_pay_order_roi2(0)`。
+- 36 场都发出了 AWEME 单 topic 请求，顶层 `room_id`、无 `data_period`。
+- 36/36 场原始行只有：
+  `total_pay_order_gmv_for_roi2=0`、`total_prepay_and_pay_order_roi2=0`；
+  **`stat_cost` 字段完全不在返回行里**。
+- 同时混选 36/36 场 `rows=1`、`zero_cost`、cost/gmv/roi 全 0。
+
+当时 `fetch_room_metrics` 的「缺核心字段」分支没有把 `platformCode/request_id` 和已返回的
+gmv/roi 带出，所以探针显示 `code=None`、`request_id=-`、对照三项「无该字段」；这是探针
+输出缺陷，不是平台没返回行。已修正：该分支现在保留 `code/message/request_id`、
+`totals`（仅已命中字段）、`missingFields`，下一次输出会直接显示。
+
+**定案**：
+
+- AWEME 单 topic 对照 36/36 场没有非 0，且核心消耗字段 `stat_cost` 不返回；
+  **B 在这批账户/窗口不可用**。
+- production 不接 B 字段，固定用本地小时快照估算（`estimate=true` / `hour_bucket_sum`）。
+- **停止追 B**：不再扩 `dimension_data/room/get` 的字段/分区组合。
+
+### today_live config：拿到声明，但 topic 名是 board_* 别名
+
+5 个账户 config 均为：
+
+```text
+status=ok code=0 rateLimited=False request_id=<平台返回>
+raw.data.custom_config_datas[].data_topic = board_traffic_source / board_product_list
+```
+
+即运行机返回的是 `board_traffic_source`、`board_product_list`，不是 SDK 枚举
+`ROOM_FLOW_PERFORMANCE`、`ROOM_PRODUCT_LIST`。旧代码按枚举名查声明，查不到，
+所以 `room/data` **这轮没有真正发出**，`order_by/filters/dimensions` 是否接受仍未被验证。
+
+已按原文加别名归一：`board_traffic_source → ROOM_FLOW_PERFORMANCE`、
+`board_product_list → ROOM_PRODUCT_LIST`；声明查找用归一后的 key，
+`room/data` 请求仍按 SDK 枚举发 `ROOM_*`，不拿平台别名猜请求参数。下一次复跑才会真正发出
+`room/data`，届时看 `order_by` 对象数组/空数组降级是否被接受。
+
+### 画像与限流
+
+- `room/user`：5 个账户均 `code=0 rows=0`，保持 `empty`。
+- `product_list`：5 个账户均 `code=0 count=0`，保持 `empty`。
+- 无字段/单位/sample；不推断 0 人/0 商品。
+- 本次 **0 次 `40100`**，退避未触发；无 NameError/Traceback/超时。
 
 ## 4. 边界（不得违反）
 
