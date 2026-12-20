@@ -27,12 +27,6 @@ export const BRAND_PROFILE_STATUS = {
   confirmed: { label: '已确认', type: 'success' },
 }
 
-// 账号类型：矩阵号是容器，抖店/千川账号挂在矩阵号下
-export const BRAND_ACCOUNT_TYPE = {
-  doudian: { label: '抖店账号', short: '抖店' },
-  qianchuan: { label: '千川账号', short: '千川' },
-  matrix: { label: '矩阵号', short: '矩阵号' },
-}
 
 export const ACTION_OPTIONS = [
   { value: 'budget', label: '修改日预算', unit: '元', placeholder: '请输入新预算（100 ~ 1000000）' },

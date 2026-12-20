@@ -16,17 +16,17 @@
     />
 
     <el-form ref="formRef" :model="form" :rules="rules" label-width="88px">
-      <el-form-item label="矩阵号" prop="matrixId">
-        <el-select v-model="form.matrixId" placeholder="选择矩阵号" style="width: 100%">
+      <el-form-item label="抖音号" prop="awemeId">
+        <el-select v-model="form.awemeId" placeholder="选择抖音号" style="width: 100%">
           <el-option
-            v-for="matrix in matrices"
-            :key="matrix.id"
-            :label="matrix.displayName || matrix.awemeId || `矩阵号 ${matrix.id}`"
-            :value="matrix.id"
+            v-for="aweme in awemes"
+            :key="aweme.awemeId"
+            :label="aweme.nickname || `抖音号 ${aweme.awemeId}`"
+            :value="aweme.awemeId"
           />
         </el-select>
-        <p v-if="!matrices.length" class="dialog-hint dialog-hint--inline">
-          暂无矩阵号，请先在「账号矩阵」中添加矩阵号（抖音号）。
+        <p v-if="!awemes.length" class="dialog-hint dialog-hint--inline">
+          暂无抖音号，请先在「抖音号」区同步或绑定。
         </p>
       </el-form-item>
 
@@ -65,17 +65,17 @@
 
       <el-form-item label="主主播">
         <el-switch v-model="form.isPrimary" />
-        <span class="dialog-hint dialog-hint--inline">同一矩阵号仅一人为主，设为更正后其他人自动取消</span>
+        <span class="dialog-hint dialog-hint--inline">同一抖音号仅一人为主，设为更正后其他人自动取消</span>
       </el-form-item>
     </el-form>
 
     <p class="dialog-note">
-      绑定只新增「主播 × 矩阵号」关系；主播台账、排班与录屏匹配均不受影响。
+      绑定只新增「主播 × 抖音号」关系；主播台账、排班与录屏匹配均不受影响。
     </p>
 
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="submitting" :disabled="!matrices.length" @click="submit">
+      <el-button type="primary" :loading="submitting" :disabled="!awemes.length" @click="submit">
         绑定
       </el-button>
     </template>
@@ -86,15 +86,15 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { bindMatrixHost, brandErrorText } from '@/api/modules/brand'
+import { bindAwemeHost, brandErrorText } from '@/api/modules/brand'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
   brandId: { type: [Number, String], required: true },
-  matrices: { type: Array, default: () => [] },
-  defaultMatrixId: { type: [Number, String], default: null },
-  // /brands/options.hosts 或 /live-hosts 的主播台账
-  options: { type: Object, default: () => ({ hosts: [] }) },
+  awemes: { type: Array, default: () => [] },
+  defaultAwemeId: { type: String, default: '' },
+  // live_host 台账列表（GET /live-hosts）
+  hosts: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['update:modelValue', 'saved'])
 
@@ -102,7 +102,7 @@ const formRef = ref(null)
 const submitting = ref(false)
 const dialogError = ref('')
 const form = reactive({
-  matrixId: null,
+  awemeId: '',
   mode: 'existing',
   hostId: '',
   newHostId: '',
@@ -111,15 +111,13 @@ const form = reactive({
   isPrimary: false,
 })
 
-const hosts = computed(() => props.options.hosts || [])
-
-const selectedMatrix = computed(() =>
-  props.matrices.find((matrix) => matrix.id === form.matrixId),
+const selectedAweme = computed(() =>
+  props.awemes.find((aweme) => aweme.awemeId === form.awemeId),
 )
 
-// 已绑定到当前矩阵号的主播：直接禁用选项，提示「已绑定」而不是等后端报错
+// 已绑定到当前抖音号的主播：直接禁用选项，提示「已绑定」而不是等后端报错
 const boundHostIds = computed(() =>
-  (selectedMatrix.value?.hosts || []).map((host) => host.hostId),
+  (selectedAweme.value?.hosts || []).map((host) => host.hostId),
 )
 
 const hostLabel = (host) => {
@@ -129,7 +127,7 @@ const hostLabel = (host) => {
 }
 
 const rules = {
-  matrixId: [{ required: true, message: '请选择矩阵号', trigger: 'change' }],
+  awemeId: [{ required: true, message: '请选择抖音号', trigger: 'change' }],
   hostId: [{ required: true, message: '请选择主播', trigger: 'change' }],
   newHostId: [{ required: true, message: '请输入 host_id', trigger: 'blur' }],
   newHostName: [{ required: true, message: '请输入主播昵称', trigger: 'blur' }],
@@ -137,8 +135,8 @@ const rules = {
 
 const syncForm = () => {
   dialogError.value = ''
-  form.matrixId =
-    props.defaultMatrixId ?? (props.matrices.length === 1 ? props.matrices[0].id : null)
+  form.awemeId =
+    props.defaultAwemeId || (props.awemes.length === 1 ? props.awemes[0].awemeId : '')
   form.mode = 'existing'
   form.hostId = ''
   form.newHostId = ''
@@ -148,9 +146,9 @@ const syncForm = () => {
   formRef.value?.clearValidate()
 }
 
-// 切换矩阵号后，已选的「已绑定」主播需要重新校验
+// 切换抖音号后，已选的「已绑定」主播需要重新校验
 watch(
-  () => form.matrixId,
+  () => form.awemeId,
   () => {
     if (form.hostId && boundHostIds.value.includes(form.hostId)) form.hostId = ''
   },
@@ -176,8 +174,8 @@ const submit = async () => {
             },
             isPrimary: form.isPrimary,
           }
-    await bindMatrixHost(props.brandId, form.matrixId, payload)
-    ElMessage.success('主播已绑定到矩阵号')
+    await bindAwemeHost(props.brandId, form.awemeId, payload)
+    ElMessage.success('主播已绑定到抖音号')
     emit('update:modelValue', false)
     emit('saved')
   } catch (error) {

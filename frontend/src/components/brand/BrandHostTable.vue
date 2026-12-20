@@ -27,13 +27,13 @@
         <span v-else class="muted">无别名</span>
       </template>
     </el-table-column>
-    <el-table-column label="所属矩阵号" min-width="200">
+    <el-table-column label="所属抖音号" min-width="200">
       <template #default="{ row }">
-        <div class="matrix-tags">
-          <span v-for="matrix in row.matrices" :key="matrix.id" class="tag-soft">
-            {{ matrix.name }}
+        <div class="aweme-tags">
+          <span v-for="aweme in row.awemes" :key="aweme.id" class="tag-soft">
+            {{ aweme.name }}
           </span>
-          <QcUnavailable v-if="!row.matrices?.length" kind="empty" reason="没有矩阵号绑定关系" />
+          <QcUnavailable v-if="!row.awemes?.length" kind="empty" reason="没有抖音号绑定关系" />
         </div>
       </template>
     </el-table-column>
@@ -41,7 +41,7 @@
       <template #default="{ row }">
         <template v-if="row.isPrimary">
           <span class="tag-soft">主</span>
-          <span class="muted primary-matrix">{{ primaryMatrixNames(row) }}</span>
+          <span class="muted primary-aweme">{{ primaryAwemeNames(row) }}</span>
         </template>
         <span v-else class="muted">否</span>
       </template>
@@ -60,20 +60,20 @@
           <template #reference>
             <el-button link type="primary" size="small">管理绑定</el-button>
           </template>
-          <p class="popover-title">按矩阵号维护绑定关系</p>
-          <div v-for="matrix in row.matrices" :key="matrix.id" class="binding-line">
-            <span class="binding-line__name">{{ matrix.name }}</span>
-            <span v-if="matrix.isPrimary" class="tag-soft">主</span>
+          <p class="popover-title">按抖音号维护绑定关系</p>
+          <div v-for="aweme in row.awemes" :key="aweme.id" class="binding-line">
+            <span class="binding-line__name">{{ aweme.name }}</span>
+            <span v-if="aweme.isPrimary" class="tag-soft">主</span>
             <el-button
               v-else
               link
               type="primary"
               size="small"
-              @click="emit('set-primary', { host: row, matrix })"
+              @click="emit('set-primary', { host: row, aweme })"
             >
               设为主播
             </el-button>
-            <el-button link type="danger" size="small" @click="emit('unbind', { host: row, matrix })">
+            <el-button link type="danger" size="small" @click="emit('unbind', { host: row, aweme })">
               解绑
             </el-button>
           </div>
@@ -81,7 +81,7 @@
       </template>
     </el-table-column>
     <template #empty>
-      <el-empty description="暂无主播。主播从主播台账选择或新建，绑定到具体矩阵号。" :image-size="72" />
+      <el-empty description="暂无主播。主播从主播台账选择或新建，绑定到具体抖音号。" :image-size="72" />
     </template>
   </el-table>
 </template>
@@ -91,7 +91,7 @@ import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import StatusLight from '@/components/common/StatusLight.vue'
 
 defineProps({
-  // 按 hostId 去重后的主播列表：{ hostId, name, aliases[], isPrimary, status, enabled, matrices[] }
+  // 按 hostId 去重后的主播列表：{ hostId, name, aliases[], isPrimary, status, enabled, awemes[] }
   hosts: { type: Array, default: () => [] },
   canManage: { type: Boolean, default: false },
   loading: { type: Boolean, default: false },
@@ -100,10 +100,10 @@ const emit = defineEmits(['set-primary', 'unbind'])
 
 const visibleAliases = (aliases) => aliases.slice(0, 3).join('、')
 const hostActive = (row) => row.enabled !== false && row.status !== 'ended'
-const primaryMatrixNames = (row) =>
-  (row.matrices || [])
-    .filter((matrix) => matrix.isPrimary)
-    .map((matrix) => matrix.name)
+const primaryAwemeNames = (row) =>
+  (row.awemes || [])
+    .filter((aweme) => aweme.isPrimary)
+    .map((aweme) => aweme.name)
     .join('、')
 </script>
 
@@ -116,13 +116,13 @@ const primaryMatrixNames = (row) =>
   cursor: help;
 }
 
-.matrix-tags {
+.aweme-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
 }
 
-.primary-matrix {
+.primary-aweme {
   margin-left: 5px;
   font-size: 11px;
 }

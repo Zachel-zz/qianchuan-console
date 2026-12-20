@@ -1,11 +1,12 @@
 import request, { describeApiError } from '../request'
 
-// 品牌管理接口（设计稿 §4.2）：路径只在封装处维护，页面不出现硬编码
+// 品牌管理接口（简化口径：品牌 → 抖音号 → 主播；千川账户只读关联）
+// 路径只在封装处维护，页面不出现硬编码
 const BASE = '/brands'
 
 // 读接口统一 silent：页面自己区分 404 / 403 / 超时并保留旧数据，避免全局 toast 重复刷屏
 const readConfig = (params) => (params === undefined ? { silent: true } : { params, silent: true })
-// 写接口同样 silent：弹窗内联展示后端 409 原因（已属其他品牌 / 千川已绑矩阵号等）
+// 写接口同样 silent：弹窗内联展示后端 409 原因（已属其他品牌 / 重复绑定等）
 const writeConfig = (config = {}) => ({ silent: true, ...config })
 
 export const fetchBrands = (params, config = {}) =>
@@ -26,60 +27,48 @@ export const updateBrandProfile = (brandId, payload, config = {}) =>
 export const archiveBrand = (brandId, config = {}) =>
   request.post(`${BASE}/${brandId}/archive`, null, writeConfig(config))
 
-export const fetchBrandAccounts = (brandId, params, config = {}) =>
-  request.get(`${BASE}/${brandId}/accounts`, { ...readConfig(params), ...config })
+// 未绑定的抖音号候选（含头像、昵称、关联千川账户），供绑定弹窗搜索
+export const fetchAwemeOptions = (config = {}) =>
+  request.get(`${BASE}/aweme-options`, { ...readConfig(), ...config })
 
-export const createBrandAccount = (brandId, payload, config = {}) =>
-  request.post(`${BASE}/${brandId}/accounts`, payload, writeConfig(config))
+// 识别 / 同步抖音号：从千川账户侧拉取并回填品牌下的抖音号
+export const syncBrandAwemes = (payload = {}, config = {}) =>
+  request.post(`${BASE}/aweme-sync`, payload, writeConfig(config))
 
-export const updateBrandAccount = (brandId, accountId, payload, config = {}) =>
-  request.patch(`${BASE}/${brandId}/accounts/${accountId}`, payload, writeConfig(config))
+// 绑定已有抖音号（不手工输入 aweme_id 作为主路径）
+export const bindBrandAweme = (brandId, payload, config = {}) =>
+  request.post(`${BASE}/${brandId}/awemes`, payload, writeConfig(config))
 
-export const deleteBrandAccount = (brandId, accountId, config = {}) =>
-  request.delete(`${BASE}/${brandId}/accounts/${accountId}`, writeConfig(config))
-
-export const bindMatrixAccount = (brandId, matrixAccountId, payload, config = {}) =>
-  request.post(
-    `${BASE}/${brandId}/matrices/${matrixAccountId}/accounts`,
-    payload,
-    writeConfig(config),
-  )
-
-export const unbindMatrixAccount = (brandId, matrixAccountId, accountId, config = {}) =>
-  request.delete(
-    `${BASE}/${brandId}/matrices/${matrixAccountId}/accounts/${accountId}`,
-    writeConfig(config),
-  )
-
-export const fetchBrandHosts = (brandId, params, config = {}) =>
-  request.get(`${BASE}/${brandId}/hosts`, { ...readConfig(params), ...config })
-
-export const bindMatrixHost = (brandId, matrixAccountId, payload, config = {}) =>
-  request.post(`${BASE}/${brandId}/matrices/${matrixAccountId}/hosts`, payload, writeConfig(config))
-
-export const updateMatrixHost = (brandId, matrixAccountId, hostId, payload, config = {}) =>
-  request.patch(
-    `${BASE}/${brandId}/matrices/${matrixAccountId}/hosts/${encodeURIComponent(hostId)}`,
-    payload,
-    writeConfig(config),
-  )
-
-export const unbindMatrixHost = (brandId, matrixAccountId, hostId, config = {}) =>
-  request.delete(
-    `${BASE}/${brandId}/matrices/${matrixAccountId}/hosts/${encodeURIComponent(hostId)}`,
-    writeConfig(config),
-  )
-
-// 下拉数据：千川账户（含已属品牌）、主播台账、抖店店铺
-export const fetchBrandOptions = (config = {}) =>
-  request.get(`${BASE}/options`, { ...readConfig(), ...config })
-
-// 账户 → 品牌反查；无归属返回 brand: null
-export const fetchBrandByAdvertiser = (advertiserId, config = {}) =>
-  request.get(`${BASE}/by-advertiser/${encodeURIComponent(advertiserId)}`, {
-    ...readConfig(),
-    ...config,
+// 解绑抖音号：按后端约定 DELETE 同一集合路径，awemeId 放请求体
+export const unbindBrandAweme = (brandId, awemeId, config = {}) =>
+  request.delete(`${BASE}/${brandId}/awemes`, {
+    data: { awemeId },
+    ...writeConfig(config),
   })
+
+export const bindAwemeHost = (brandId, awemeId, payload, config = {}) =>
+  request.post(
+    `${BASE}/${brandId}/awemes/${encodeURIComponent(awemeId)}/hosts`,
+    payload,
+    writeConfig(config),
+  )
+
+export const updateAwemeHost = (brandId, awemeId, hostId, payload, config = {}) =>
+  request.patch(
+    `${BASE}/${brandId}/awemes/${encodeURIComponent(awemeId)}/hosts/${encodeURIComponent(hostId)}`,
+    payload,
+    writeConfig(config),
+  )
+
+export const unbindAwemeHost = (brandId, awemeId, hostId, config = {}) =>
+  request.delete(
+    `${BASE}/${brandId}/awemes/${encodeURIComponent(awemeId)}/hosts/${encodeURIComponent(hostId)}`,
+    writeConfig(config),
+  )
+
+// 主播台账沿用既有接口（live_host 唯一权威），绑定弹窗只读选择
+export const fetchLiveHosts = (params, config = {}) =>
+  request.get('/live-hosts', { ...readConfig(params), ...config })
 
 /**
  * 统一错误语义（设计稿 §2.3 / §7 风险）：
@@ -110,7 +99,7 @@ export const brandRequestState = (error) => {
   return { kind: 'error', text: describeApiError(error) }
 }
 
-// 写操作错误：把后端 409 的 detail 原文直接给用户（已属品牌 / 千川已绑矩阵号等）
+// 写操作错误：把后端 409 的 detail 原文直接给用户（已属品牌 / 重复绑定等）
 export const brandErrorText = (error) => {
   const status = error?.response?.status
   const detail = error?.response?.data?.detail

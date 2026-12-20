@@ -4,8 +4,8 @@
       <div>
         <h1 class="page__title">品牌管理</h1>
         <p class="page__subtitle">
-          品牌基础信息与画像来自《四大服饰品牌详细画像报告》；账号与主播在本模块维护绑定关系。
-          账号计数为接口返回的真实值，0 表示确实没有账号，不按缺数处理。
+          品牌基础信息与画像来自《四大服饰品牌详细画像报告》；抖音号与主播在本模块维护绑定关系。
+          抖音号计数为接口返回的真实值，0 表示确实没有抖音号，不按缺数处理。
         </p>
       </div>
       <div class="page__actions">
@@ -121,19 +121,9 @@
             <QcUnavailable v-else kind="empty" reason="品牌品类未维护" />
           </template>
         </el-table-column>
-        <el-table-column label="账号（抖店/千川/矩阵号）" width="188">
+        <el-table-column label="抖音号" width="84">
           <template #default="{ row }">
-            <div class="brand-counts">
-              <span class="brand-counts__item">
-                抖店 <b class="num">{{ accountCount(row, 'doudian') }}</b>
-              </span>
-              <span class="brand-counts__item">
-                千川 <b class="num">{{ accountCount(row, 'qianchuan') }}</b>
-              </span>
-              <span class="brand-counts__item">
-                矩阵号 <b class="num">{{ accountCount(row, 'matrix') }}</b>
-              </span>
-            </div>
+            <span class="num">{{ awemeCountOf(row) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="主播" width="70">
@@ -161,8 +151,8 @@
             </el-button>
             <el-tooltip
               v-if="canManage"
-              :disabled="!accountTotal(row)"
-              :content="`该品牌仍有 ${accountTotal(row)} 个账号，请先解绑或改为保留`"
+              :disabled="!awemeCountOf(row)"
+              :content="`该品牌仍有 ${awemeCountOf(row)} 个抖音号，请先解绑后再归档`"
               placement="top"
             >
               <span>
@@ -170,7 +160,7 @@
                   link
                   type="danger"
                   size="small"
-                  :disabled="Boolean(accountTotal(row))"
+                  :disabled="Boolean(awemeCountOf(row))"
                   @click="archive(row)"
                 >
                   归档
@@ -253,9 +243,8 @@ const editingBrand = ref(null)
 
 const profileMeta = (status) => BRAND_PROFILE_STATUS[status] || BRAND_PROFILE_STATUS.empty
 const initialOf = (name) => (name ? String(name).trim().slice(0, 1).toUpperCase() : '—')
-const accountCount = (row, type) => Number(row.accountCounts?.[type] ?? 0)
-const accountTotal = (row) =>
-  accountCount(row, 'doudian') + accountCount(row, 'qianchuan') + accountCount(row, 'matrix')
+// 抖音号计数：接口给 awemeCount；兼容旧结构 accountCounts.aweme，真实 0 正常显示
+const awemeCountOf = (row) => Number(row.awemeCount ?? row.accountCounts?.aweme ?? 0)
 const formatTime = (value) => (value ? String(value).replace('T', ' ').slice(0, 16) : '—')
 
 const emptyDescription = computed(() => {
@@ -331,8 +320,8 @@ const openDetail = (row) => {
 }
 
 const archive = async (row) => {
-  if (accountTotal(row)) {
-    ElMessage.warning(`该品牌仍有 ${accountTotal(row)} 个账号，请先解绑或改为保留`)
+  if (awemeCountOf(row)) {
+    ElMessage.warning(`该品牌仍有 ${awemeCountOf(row)} 个抖音号，请先解绑后再归档`)
     return
   }
   try {
@@ -422,24 +411,6 @@ onMounted(load)
   flex-direction: column;
   line-height: 1.35;
   min-width: 0;
-}
-
-.brand-counts {
-  display: flex;
-  gap: 10px;
-  flex-wrap: nowrap;
-}
-
-.brand-counts__item {
-  color: var(--qc-ink-3);
-  font-size: 11.5px;
-  white-space: nowrap;
-}
-
-.brand-counts__item b {
-  color: var(--qc-ink);
-  font-weight: 600;
-  margin-left: 2px;
 }
 
 .empty-actions {
