@@ -15,6 +15,7 @@
    三项指标单位元；并在能读到本地 SQLite 时并排打印同场次快照差分估算；
    另对固定历史场次（7720982503498435362，12-19）跑 data_period 三档
    （ALL_DATA / OVER_ALL_DATA / UNI_DATA），打印是否被接受、行数、三项指标；
+   并对 T-1 / T-7 的场次再各跑三档（最多 4 场），判断「换分区值历史场次是否有值」；
 6. report/uni_promotion/config/get：逐 topic 传 data_topics（OVERALL_ROI_* 五个），
    紧凑打印 dimensions（是否含 room_id）/ metrics（名称/单位）/ query_limit；
    被拒的 topic 打印 code/message 后继续，不当成「不支持 room 维度」；
@@ -1622,6 +1623,27 @@ def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> di
     result["bDataPeriod"] = (
         _print_b_data_period_variants(db, advertiser_id, target, token) if with_b else {}
     )
+    # T-1 / T-7 场次也各跑一次 data_period 三档：回答「换个分区值，历史场次是否有值」。
+    # 最多 4 场，避免探针对平台形成批量请求；与固定对照场次重复的跳过。
+    period_matrix = []
+    if with_b:
+        fixed_key = (
+            str((target or {}).get("room_id") or ""),
+            str((target or {}).get("day") or ""),
+        )
+        used: set[tuple[str, str]] = set()
+        for item in b_targets:
+            item_day = item.get("day")
+            if item_day not in (day - timedelta(days=1), day - timedelta(days=7)):
+                continue
+            key = (str(item.get("room_id") or ""), str(item_day))
+            if key == fixed_key or key in used or not key[0]:
+                continue
+            used.add(key)
+            period_matrix.append(_print_b_data_period_variants(db, advertiser_id, item, token))
+            if len(period_matrix) >= 4:
+                break
+    result["bPeriodMatrix"] = period_matrix
     result["uniRoomProbe"] = (
         _print_uni_room_dimension_probe(advertiser_id, token, uni_config, target)
         if with_b
@@ -1808,6 +1830,26 @@ def _print_conclusion(results: list[dict]) -> None:
                 ),
             )
         print("2) B 场次指标：{}".format(b_text))
+        matrix = item.get("bPeriodMatrix") or []
+        if matrix:
+            summary_parts = []
+            for row in matrix:
+                results = row.get("results") or []
+                summary_parts.append(
+                    "room_id={}：{}".format(
+                        row.get("roomId") or "-",
+                        "，".join(
+                            "{}={}/{}行/消耗{}".format(
+                                period["dataPeriod"],
+                                "接受" if period["accepted"] else "拒绝({})".format(period["code"]),
+                                period["rows"],
+                                period["cost"] if period["cost"] is not None else "-",
+                            )
+                            for period in results
+                        ),
+                    )
+                )
+            print("   T-1/T-7 data_period 三档：{}".format("；".join(summary_parts)))
 
         report = item.get("roomReport") or {}
         topics = report.get("topics") or []

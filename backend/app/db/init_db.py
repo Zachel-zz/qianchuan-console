@@ -244,6 +244,25 @@ def _ensure_query_indexes() -> None:
         "live_cost_snapshots": {
             "ix_live_snapshot_adv_scope_time": ("advertiser_id", "scope", "captured_at"),
             "ix_live_snapshot_adv_date": ("advertiser_id", "stat_date"),
+            # /m0/status 与绑定率：按 scope/source_key/stat_date 过滤，没有 advertiser 前缀
+            "ix_live_snapshot_scope_source_date": ("scope", "source_key", "stat_date"),
+            "ix_live_snapshot_scope_captured": ("scope", "captured_at"),
+        },
+        # 四要素绑定率要按 session_start_at 扫桥表，混口径检测再扫一次
+        "bridge_material_session": {
+            "ix_bridge_session_start": ("session_start_at",),
+            "ix_bridge_adv_material_start": (
+                "advertiser_id",
+                "material_id",
+                "session_start_at",
+            ),
+        },
+        # 商品覆盖统计只按 stat_date 过滤（不带 advertiser 前缀）
+        "fact_live_session_product": {
+            "ix_fact_live_product_date": ("stat_date",),
+        },
+        "dim_live_room_session": {
+            "ix_live_room_session_date": ("stat_date",),
         },
     }
     inspector = inspect(engine)
@@ -336,6 +355,43 @@ def _migrate_material_pool_join() -> None:
     except Exception as exc:
         db.rollback()
         print(f"入池时间口径迁移失败: {exc}")
+    finally:
+        db.close()
+
+
+def _migrate_legacy_v3_sync_runs(session_factory=None) -> None:
+    """一次性清理旧 v3 场次同步记录（幂等）。
+
+    更新前的调度调用过巨量引擎接口 report/live_room/analysis/get，
+    在 sync_runs 里留下 status=error/permission_denied + 40002 原文。
+    v3 已停用，这些行不改会让页面继续显示「场次同步失败」红条，
+    让人误以为现在还在调那个接口。这里统一归一成 local_only。
+    """
+    from sqlalchemy import text
+
+    db = (session_factory or SessionLocal)()
+    try:
+        result = db.execute(
+            text(
+                "UPDATE sync_runs "
+                "SET status = 'local_only', "
+                "    message = :message "
+                "WHERE source = 'qianchuan' AND granularity = 'room' "
+                "  AND message LIKE '%live_room/analysis%'"
+            ),
+            {
+                "message": (
+                    "历史 v3 直播场次接口已停用（跨平台无权限）；"
+                    "场次发现已切 today_live/room/get，历史场次仅保留本地观测"
+                )
+            },
+        )
+        db.commit()
+        if result.rowcount:
+            print(f"旧 v3 场次同步记录已归一为 local_only：{result.rowcount} 行")
+    except Exception as exc:  # 迁移失败不能挡住启动
+        db.rollback()
+        print(f"旧 v3 场次同步记录迁移失败: {exc}")
     finally:
         db.close()
 
@@ -560,6 +616,7 @@ def init_database(with_metrics: bool = True) -> None:
     _ensure_extra_columns()
     _ensure_query_indexes()
     _migrate_material_pool_join()
+    _migrate_legacy_v3_sync_runs()
     db = SessionLocal()
     try:
         seed_all(db, with_metrics=with_metrics)

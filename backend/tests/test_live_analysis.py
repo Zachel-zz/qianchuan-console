@@ -109,195 +109,13 @@ def _session(
 
 
 # ---------------------------------------------------------------------------
-# 场次同步：幂等 upsert / 双值保留
-# ---------------------------------------------------------------------------
-
-
-def test_sync_is_idempotent_and_updates_metrics(db, monkeypatch):
-    _advertiser(db, "1001", "账户一")
-    state = {"cost": 100.0, "ad_cost": 111.0}
-
-    class _FakeSource:
-        def __init__(self, _db, access_token=""):
-            pass
-
-        def fetch_aweme_authorized(self, advertiser_id):
-            return {"status": SourceStatus.OK, "data": {"awemes": [{"awemeId": "aw-1"}]}}
-
-    def fake_sessions(advertiser_id, aweme_ids, start_date, end_date, token):
-        return {
-            "status": SourceStatus.OK,
-            "sessions": [
-                {
-                    "room_id": "room-1",
-                    "room_create_time": "2026-12-18 10:00:00",
-                    "room_finish_time": "2026-12-18 12:00:00",
-                    "room_status": "END",
-                    "room_title": "首场",
-                    "fields": {"std_ad_cost_amount_td": state["ad_cost"]},
-                }
-            ],
-            "errors": [],
-        }
-
-    def fake_metrics(advertiser_id, room_id, start_local, end_local, token):
-        return {
-            "status": SourceStatus.OK,
-            "rows": [{"room_id": room_id, "stat_datetime": room_id}],
-            "totals": {
-                "stat_cost_for_roi2": state["cost"],
-                "total_pay_order_gmv_for_roi2": state["cost"] * 3,
-                "total_prepay_and_pay_order_roi2": 3.0,
-                "total_pay_order_count_for_roi2": 12,
-                "total_order_settle_amount_for_roi2_1h": 200.0,
-                "total_order_settle_count_for_roi2_1h": 8,
-                "total_prepay_and_pay_settle_roi2_1h": 2.5,
-                "total_refund_order_gmv_for_roi2_1h_all": 20.0,
-                "total_refund_order_count_for_roi2_1h": 2,
-            },
-            "stat_datetime": room_id,
-            "roi_from_platform": True,
-        }
-
-    monkeypatch.setattr(svc, "QianchuanSource", _FakeSource)
-    monkeypatch.setattr(svc, "fetch_room_sessions", fake_sessions)
-    monkeypatch.setattr(svc, "fetch_room_metrics", fake_metrics)
-    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-
-    first = svc.sync_advertiser(db, "1001", date(2026, 12, 18), date(2026, 12, 18))
-    assert first["sessions"]["created"] == 1
-    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 1
-    fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
-    assert fact.cost == 100.0
-    assert fact.ad_cost_raw == 111.0
-    assert fact.ad_cost_unit == "unknown"
-    assert fact.pull_status == "ok"
-    assert fact.stat_date == date(2026, 12, 18)
-    assert fact.stat_datetime_raw == "room-1"
-
-    state.update(cost=150.0, ad_cost=160.0)
-    second = svc.sync_advertiser(db, "1001", date(2026, 12, 18), date(2026, 12, 18))
-    assert second["sessions"]["updated"] == 1
-    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 1
-    assert db.scalar(select(func.count()).select_from(FactLiveRoomSessionMetrics)) == 1
-    fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
-    assert fact.cost == 150.0
-    assert fact.ad_cost_raw == 160.0
-
-
-def test_start_time_jitter_reuses_same_row(db, monkeypatch):
-    """A 把开播时间修正了几分钟：沿用原行，不能让同一场次出现两行。"""
-    _advertiser(db, "1001", "账户一")
-    start = {"value": "2026-12-18 10:00:00"}
-
-    class _FakeSource:
-        def __init__(self, _db, access_token=""):
-            pass
-
-        def fetch_aweme_authorized(self, advertiser_id):
-            return {"status": SourceStatus.OK, "data": {"awemes": [{"awemeId": "aw-1"}]}}
-
-    monkeypatch.setattr(svc, "QianchuanSource", _FakeSource)
-    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc,
-        "fetch_room_sessions",
-        lambda *args, **kwargs: {
-            "status": SourceStatus.OK,
-            "sessions": [
-                {
-                    "room_id": "room-j",
-                    "room_create_time": start["value"],
-                    "room_finish_time": "2026-12-18 12:00:00",
-                    "room_status": "END",
-                }
-            ],
-            "errors": [],
-        },
-    )
-    svc.sync_sessions(db, "1001", date(2026, 12, 18), date(2026, 12, 18), token="t")
-    start["value"] = "2026-12-18 10:03:00"
-    second = svc.sync_sessions(db, "1001", date(2026, 12, 18), date(2026, 12, 18), token="t")
-    assert second["created"] == 0
-    assert second["updated"] == 1
-    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 1
-    row = db.scalars(select(DimLiveRoomSession)).one()
-    assert row.room_start_at == _utc(datetime(2026, 12, 18, 10, 3))
-
-
-def test_window_mismatch_keeps_both_values(db, monkeypatch):
-    _advertiser(db, "1001", "账户一")
-    base = _utc(datetime(2026, 12, 18, 9, 40, 0))
-    db.add(
-        LivePlanStatusEvent(
-            advertiser_id="1001", status="DELIVERY_OK", prev_status="", observed_at=base
-        )
-    )
-    db.add(
-        LivePlanStatusEvent(
-            advertiser_id="1001",
-            status="LIVE_ROOM_OFF",
-            prev_status="DELIVERY_OK",
-            observed_at=base + timedelta(hours=2),
-        )
-    )
-    db.commit()
-
-    class _FakeSource:
-        def __init__(self, _db, access_token=""):
-            pass
-
-        def fetch_aweme_authorized(self, advertiser_id):
-            return {"status": SourceStatus.OK, "data": {"awemes": [{"awemeId": "aw-1"}]}}
-
-    monkeypatch.setattr(svc, "QianchuanSource", _FakeSource)
-    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc,
-        "fetch_room_sessions",
-        lambda *args, **kwargs: {
-            "status": SourceStatus.OK,
-            "sessions": [
-                {
-                    "room_id": "room-2",
-                    "room_create_time": "2026-12-18 10:00:00",
-                    "room_finish_time": "2026-12-18 12:00:00",
-                    "room_status": "END",
-                    "fields": {"std_ad_cost_amount_td": 10},
-                }
-            ],
-            "errors": [],
-        },
-    )
-    result = svc.sync_sessions(db, "1001", date(2026, 12, 18), date(2026, 12, 18), token="t")
-    assert result["created"] == 1
-    row = db.scalars(select(DimLiveRoomSession)).one()
-    assert row.window_mismatch is True
-    assert row.room_start_at == _utc(datetime(2026, 12, 18, 10, 0))
-    assert row.status_event_at == base
-    assert "相差 20 分钟" in row.mismatch_reason
-
-
-# ---------------------------------------------------------------------------
 # 时区：北京日切、跨零点归开播日
 # ---------------------------------------------------------------------------
 
 
 def test_cross_midnight_session_belongs_to_start_day(db):
     _advertiser(db, "1001", "账户一")
-    normalized = svc._normalize_session(
-        {
-            "room_id": "room-x",
-            "room_create_time": "2026-12-18 23:30:00",
-            "room_finish_time": "2026-12-19 00:20:00",
-            "room_status": "END",
-        },
-        date(2026, 12, 19),
-    )
-    assert normalized["stat_date"] == date(2026, 12, 18)
-    assert normalized["room_start_at"] == datetime(2026, 12, 18, 15, 30)
-    assert normalized["room_end_at"] == datetime(2026, 12, 18, 16, 20)
-
+    # 入库口径：stat_date 取北京开播日（跨零点仍归 12-18）
     _session(db, "1001", "room-x", datetime(2026, 12, 18, 23, 30), datetime(2026, 12, 19, 0, 20), cost=50)
     hit = svc.list_sessions(db, ["1001"], date(2026, 12, 18), date(2026, 12, 18))
     miss = svc.list_sessions(db, ["1001"], date(2026, 12, 19), date(2026, 12, 19))
@@ -306,14 +124,6 @@ def test_cross_midnight_session_belongs_to_start_day(db):
     assert hit["items"][0]["startAt"] == "2026-12-18 23:30:00"
     assert hit["items"][0]["durationMinutes"] == 50.0
     assert miss["total"] == 0
-
-
-def test_session_without_start_time_falls_back_to_query_day():
-    normalized = svc._normalize_session(
-        {"room_id": "room-y", "room_status": "LIVING"}, date(2026, 12, 18)
-    )
-    assert normalized["start_basis"] == "fallback_day"
-    assert normalized["room_start_at"] == _utc(datetime(2026, 12, 18, 0, 0))
 
 
 # ---------------------------------------------------------------------------
@@ -859,23 +669,6 @@ PERMISSION_MESSAGE = (
 )
 
 
-def test_fetch_room_sessions_permission_denied(db, monkeypatch):
-    _advertiser(db, "1001", "账户一")
-    monkeypatch.setattr(svc, "QianchuanSource", _FakeAwemeSource)
-    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
-    monkeypatch.setattr(
-        svc.material_board_service,
-        "_get",
-        lambda *args, **kwargs: (None, PERMISSION_MESSAGE),
-    )
-    result = svc.sync_sessions(db, "1001", date(2026, 12, 18), date(2026, 12, 18), token="t")
-    assert result["status"] == SourceStatus.PERMISSION_DENIED
-    assert result["platformCode"] == 40002
-    assert "does no grant you" in result["platformMessage"]
-    assert result["sessions"] == 0
-    assert db.scalar(select(func.count()).select_from(DimLiveRoomSession)) == 0
-
-
 def test_list_sessions_exposes_permission_denied_status(db):
     """历史 permission_denied 记录映射为 local_only，提示已切换 today_live，不显示 40002 红字。"""
     _advertiser(db, "1001", "账户一")
@@ -903,6 +696,90 @@ def test_list_sessions_exposes_permission_denied_status(db):
     assert "本地观测" in status["hint"]
     assert status["accounts"][0]["status"] == "local_only"
     assert any("today_live" in note for note in payload["notes"])
+
+
+def test_legacy_v3_error_status_row_is_mapped_to_local_only(db):
+    """12-19 那种 status=error + v3 40002 原文的旧 SyncRun：列表与详情都不再报红。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 19, 19, 56), datetime(2026, 12, 19, 20, 38))
+    db.add(
+        SyncRun(
+            source="qianchuan",
+            granularity="room",
+            stat_date=date(2026, 12, 19),
+            advertiser_id="1001",
+            status="error",
+            row_count=0,
+            message=(
+                "场次同步失败 (aweme=2458160859451767): code=40002 advertiser does not "
+                "grant you /report/live_room/analysis/get/ permission"
+            ),
+            finished_at=datetime(2026, 12, 19, 12, 0),
+        )
+    )
+    db.commit()
+
+    payload = svc.list_sessions(db, ["1001"], date(2026, 12, 19), date(2026, 12, 19))
+    status = payload["dataStatus"]
+    assert status["status"] == "local_only"
+    assert status["accounts"][0]["status"] == "local_only"
+    assert status["accounts"][0]["platformCode"] is None
+    assert "40002" not in status["accounts"][0]["message"]
+    assert "live_room/analysis" not in status["accounts"][0]["message"]
+    assert "已停用" in status["accounts"][0]["message"]
+
+    detail_status = svc.session_data_status(
+        db, ["1001"], date(2026, 12, 19), date(2026, 12, 19)
+    )
+    assert detail_status["status"] == "local_only"
+    assert detail_status["accounts"][0]["platformCode"] is None
+
+
+def test_legacy_v3_sync_run_migration_is_idempotent(db):
+    """一次性迁移只改 v3 40002 的行，跑两次结果一致。"""
+    from app.db import init_db as init_module
+
+    db.add(
+        SyncRun(
+            source="qianchuan",
+            granularity="room",
+            stat_date=date(2026, 12, 19),
+            advertiser_id="1001",
+            status="error",
+            row_count=0,
+            message="code=40002 /report/live_room/analysis/get/ permission",
+            finished_at=datetime(2026, 12, 19, 12, 0),
+        )
+    )
+    db.add(
+        SyncRun(
+            source="qianchuan",
+            granularity="room",
+            stat_date=date(2026, 12, 19),
+            advertiser_id="1002",
+            status="error",
+            row_count=0,
+            message="真实的其他错误：网络超时",
+            finished_at=datetime(2026, 12, 19, 12, 0),
+        )
+    )
+    db.commit()
+
+    init_module._migrate_legacy_v3_sync_runs(
+        session_factory=lambda: sessionmaker(bind=db.get_bind())()
+    )
+    init_module._migrate_legacy_v3_sync_runs(
+        session_factory=lambda: sessionmaker(bind=db.get_bind())()
+    )
+    db.expire_all()
+
+    rows = list(db.scalars(select(SyncRun).order_by(SyncRun.id)).all())
+    assert rows[0].status == "local_only"
+    assert "已停用" in rows[0].message
+    assert "40002" not in rows[0].message
+    # 与 v3 无关的真实错误不能被改写
+    assert rows[1].status == "error"
+    assert "网络超时" in rows[1].message
 
 
 def test_scheduler_local_only_does_not_report_40002(db, monkeypatch):
@@ -941,10 +818,9 @@ def test_scheduler_sessions_phase_stops_calling_v3_analysis(db, monkeypatch):
     _advertiser(db, "1001", "账户一")
     called = {"today": 0}
 
-    def _boom(*args, **kwargs):
-        raise AssertionError("v3 live_room/analysis 不应再被调用")
-
-    monkeypatch.setattr(live_analysis_scheduler.live_analysis_service, "sync_sessions", _boom)
+    # v3 的 fetch/sync 代码已整体删除，这里直接断言不存在，避免以后又被加回来
+    assert not hasattr(svc, "sync_sessions")
+    assert not hasattr(svc, "fetch_room_sessions")
     monkeypatch.setattr(
         live_analysis_scheduler.today_live_service,
         "sync_today_sessions",

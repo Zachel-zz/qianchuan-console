@@ -13,12 +13,20 @@ router = APIRouter(prefix="/m0", tags=["m0"])
 
 @router.get("/status")
 def m0_status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    """口径状态横幅：就绪 / 部分待核 / 未就绪，附绑定率与首要缺口。"""
-    report = m0_service.compute_binding_report(db)
+    """口径状态横幅：就绪 / 部分待核 / 未就绪，附绑定率与首要缺口。
+
+    统计口径要扫多张大表，这里走 TTL 缓存 + 限时等待；超时返回
+    `degraded=true` 的轻量摘要（绑定率为 null，商品覆盖等照常返回），
+    不再让整块横幅因为前端 30 秒超时变成「不可用」。
+    """
+    report = m0_service.status_payload(db)
     return {
         "generatedAt": report["generatedAt"],
         "window": report.get("window"),
         "readiness": report["readiness"],
+        "degraded": bool(report.get("degraded")),
+        "degradedReason": report.get("degradedReason") or "",
+        "cache": report.get("cache") or {},
         "binding": {
             "denominator": report["binding"]["denominator"],
             "allFour": report["binding"]["allFour"],
@@ -35,6 +43,9 @@ def m0_status(db: Session = Depends(get_db), _: User = Depends(get_current_user)
             "completenessRate": report["registry"]["completenessRate"],
         },
         "mixedScope": report["mixedScope"]["count"],
+        # 商品覆盖单列：历史场次天然拿不到，不能并入四要素绑定率
+        "productCoverage": report.get("productCoverage"),
+        "materialIdPlaceholders": report.get("materialIdPlaceholders"),
         "tableStats": report["tableStats"],
         "topGaps": report["gaps"][:3],
     }

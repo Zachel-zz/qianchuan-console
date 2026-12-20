@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import threading
+import time
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -1644,12 +1646,213 @@ def rebuild_all(
         db, since=since, until=until, advertiser_ids=advertiser_ids
     )
     report = compute_binding_report(db)
+    # 重建后状态缓存必须失效，否则横幅还是旧结果
+    clear_status_cache()
     return {
         "registrySeeded": seeded,
         "sessionHour": hour_stats,
         "bridge": bridge_stats,
         "report": report,
     }
+
+
+# ---------------------------------------------------------------------------
+# 口径状态横幅（/m0/status）：缓存 + 超时降级
+# ---------------------------------------------------------------------------
+
+# 全量报告要扫素材快照 / 桥表 / 商品事实表，672MB 级 SQLite 上可能超过前端 30 秒超时。
+# 这里做三件事：TTL 缓存、单飞后台刷新、超过预算先返回「统计中 + 商品覆盖等轻量部分」。
+STATUS_CACHE_TTL_SECONDS = 60.0
+STATUS_BUDGET_SECONDS = 6.0
+
+_STATUS_LOCK = threading.Lock()
+_STATUS: dict[str, Any] = {
+    "payload": None,
+    "at": 0.0,
+    "inflight": False,
+    "error": "",
+}
+
+
+def clear_status_cache() -> None:
+    """清空状态缓存（重建 / 测试用）。"""
+    with _STATUS_LOCK:
+        _STATUS.update(payload=None, at=0.0, error="")
+
+
+def _default_status_compute() -> dict[str, Any]:
+    """后台刷新必须用独立会话：请求会话在响应返回后会被关闭。"""
+    from app.db.session import SessionLocal
+
+    db = SessionLocal()
+    try:
+        return compute_binding_report(db)
+    finally:
+        db.close()
+
+
+def _start_status_compute(compute) -> None:
+    with _STATUS_LOCK:
+        if _STATUS["inflight"]:
+            return
+        _STATUS["inflight"] = True
+
+    def runner() -> None:
+        try:
+            payload = compute()
+            with _STATUS_LOCK:
+                _STATUS.update(payload=payload, at=time.monotonic(), error="")
+        except Exception as exc:  # noqa: BLE001 - 后台失败只记录，不影响接口返回
+            with _STATUS_LOCK:
+                _STATUS["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            with _STATUS_LOCK:
+                _STATUS["inflight"] = False
+
+    threading.Thread(target=runner, name="m0-status-compute", daemon=True).start()
+
+
+def _degraded_status_payload(db: Session, reason: str) -> dict[str, Any]:
+    """统计超时/失败时的降级响应：只给轻量且已确认的部分，绑定率明确标 null。
+
+    绝不把绑定率写成 0：null 表示「还没算完」，前端显示「—」而不是「0%」。
+    """
+    today = (utcnow() + BEIJING_OFFSET).date()
+    registry = registry_report(db)
+    element_names = {
+        "materialId": "素材ID",
+        "planId": "计划ID",
+        "sessionId": "场次ID",
+        "skuVersion": "SKU版本",
+    }
+    return {
+        "generatedAt": utcnow().isoformat(timespec="seconds"),
+        "window": None,
+        "degraded": True,
+        "degradedReason": reason,
+        "readiness": {
+            "state": "统计中",
+            "label": "口径统计中",
+            "bindingRate": None,
+            "thresholds": {"alert": BINDING_ALERT, "stop": BINDING_STOP},
+            "message": (
+                f"四要素绑定率统计超过 {int(STATUS_BUDGET_SECONDS)} 秒，后台继续计算；"
+                f"商品覆盖/口径登记/表行数已返回，绑定率稍后刷新再看。原因：{reason}"
+            ),
+        },
+        "binding": {
+            "denominator": None,
+            "allFour": None,
+            "rate": None,
+            "threeOfFour": {"bound": None, "rate": None, "note": "统计未完成"},
+            "elements": {
+                key: {"name": name, "bound": None, "rate": None}
+                for key, name in element_names.items()
+            },
+            "sessionConfidence": {
+                "bound": None,
+                "highConfidence": None,
+                "inferred": None,
+                "highConfidenceRate": None,
+                "note": "统计未完成",
+            },
+            "byAdvertiser": [],
+            "samples": [],
+        },
+        "mixedScope": {"count": None, "rate": None, "top": []},
+        "productCoverage": _product_coverage(db, today, today),
+        "materialIdPlaceholders": _placeholder_material_stats(db),
+        "bindingRules": BINDING_RULES,
+        "gaps": [
+            {
+                "code": "timeout",
+                "item": "四要素绑定率统计超时",
+                "impact": "本次只返回轻量摘要，绑定率显示「—」，不代表 0",
+                "detail": reason,
+            }
+        ],
+        "freshness": _freshness(db),
+        "registry": registry,
+        "fieldInventory": field_inventory(),
+        "tableStats": _table_stats(db),
+        "acceptance": _acceptance(registry, 0.0, {"count": 0}, 0, 0),
+        "cache": {"hit": False, "ageSeconds": 0.0},
+    }
+
+
+def status_payload(
+    db: Session,
+    *,
+    budget_seconds: float = STATUS_BUDGET_SECONDS,
+    background: bool | None = None,
+    compute=None,
+) -> dict[str, Any]:
+    """`/m0/status` 专用：优先读缓存，未命中则限时等待后台计算，超时降级。
+
+    - 内存库（测试 / 嵌入式）没有跨连接共享，必须同步算，不能起后台会话；
+    - 文件库走后台线程 + 限时等待，任何情况下都不会把请求拖到 30 秒；
+    - 有旧缓存时超时返回旧结果并标 `degraded=true`，不会整块变「不可用」。
+    """
+    url = getattr(db.get_bind(), "url", None)
+    in_memory = (
+        url is not None
+        and url.get_backend_name() == "sqlite"
+        and (not url.database or url.database == ":memory:")
+    )
+    if background is None:
+        background = not in_memory
+    if not background:
+        payload = compute() if compute is not None else compute_binding_report(db)
+        with _STATUS_LOCK:
+            _STATUS.update(payload=payload, at=time.monotonic(), error="")
+        return {**payload, "degraded": False, "cache": {"hit": False, "ageSeconds": 0.0}}
+
+    with _STATUS_LOCK:
+        cached = _STATUS["payload"]
+        cached_at = float(_STATUS["at"] or 0.0)
+        error = str(_STATUS["error"] or "")
+    now = time.monotonic()
+    if cached is not None and cached_at and now - cached_at < STATUS_CACHE_TTL_SECONDS:
+        return {
+            **cached,
+            "degraded": False,
+            "cache": {"hit": True, "ageSeconds": round(now - cached_at, 1)},
+        }
+
+    _start_status_compute(compute or _default_status_compute)
+    deadline = now + max(float(budget_seconds), 0.0)
+    while time.monotonic() < deadline:
+        with _STATUS_LOCK:
+            latest = _STATUS["payload"]
+            latest_at = float(_STATUS["at"] or 0.0)
+            error = str(_STATUS["error"] or "")
+        if latest is not None and latest_at > cached_at:
+            return {
+                **latest,
+                "degraded": False,
+                "cache": {
+                    "hit": False,
+                    "ageSeconds": round(time.monotonic() - latest_at, 1),
+                },
+            }
+        if error:
+            break
+        time.sleep(0.02)
+
+    with _STATUS_LOCK:
+        cached = _STATUS["payload"]
+        cached_at = float(_STATUS["at"] or 0.0)
+        error = str(_STATUS["error"] or "")
+    if cached is not None:
+        return {
+            **cached,
+            "degraded": True,
+            "degradedReason": "统计超时，展示上次结果（后台继续刷新）",
+            "cache": {"hit": True, "ageSeconds": round(time.monotonic() - cached_at, 1)},
+        }
+    return _degraded_status_payload(
+        db, error or f"统计超过 {budget_seconds:g} 秒，后台继续计算"
+    )
 
 
 __all__ = [
@@ -1664,4 +1867,6 @@ __all__ = [
     "rebuild_bridge_material_session",
     "compute_binding_report",
     "rebuild_all",
+    "status_payload",
+    "clear_status_cache",
 ]

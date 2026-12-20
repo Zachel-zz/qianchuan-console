@@ -278,6 +278,8 @@ const stateText = computed(() => {
 const tone = computed(() => {
   if (statusError.value) return 'unknown'
   if (!readiness.value) return 'unknown'
+  // 统计超时/后台刷新中：降级不是「不可用」，用黄色提示，不把整块判红
+  if (status.value?.degraded) return 'warn'
   if (readiness.value.state === '就绪') return 'ok'
   if (readiness.value.state === '部分待核') return 'warn'
   return 'danger'

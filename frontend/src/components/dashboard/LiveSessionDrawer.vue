@@ -1061,6 +1061,15 @@ const PULL_STATUS_LABEL = {
   permission_denied: '无权限（平台 40002）',
 }
 
+// 指标状态优先看 metricsStatus：zero_cost 时 pullStatus 仍是 ok（平台调用成功），
+// 不能显示「已就绪」，否则和全「-」的数值自相矛盾。
+const METRICS_STATUS_LABEL = {
+  nonzero: '已就绪',
+  zero_cost: '平台返回全 0，待核验',
+  no_rows: '接口无可用数据行',
+  error: '拉取失败或无权限',
+}
+
 const STATUS_DOT = {
   LIVING: '',
   END: 'led--off',
@@ -1263,8 +1272,15 @@ const metricStatusText = computed(() => {
     const source = m.roiSource === 'computed' ? 'ROI 由 GMV ÷ 消耗计算' : 'ROI 取平台原值'
     return `场次指标已就绪 · ${source} · 取数时间 ${fetched}`
   }
-  const status = PULL_STATUS_LABEL[m.pullStatus] || m.pullStatus || '未就绪'
-  const reason = m.pullError ? ` · ${m.pullError}` : ''
+  const state = m.metricsStatus
+  const status =
+    METRICS_STATUS_LABEL[state] || PULL_STATUS_LABEL[m.pullStatus] || m.pullStatus || '未就绪'
+  let reason = ''
+  if (state === 'zero_cost') {
+    reason = ' · 平台返回了行但消耗/GMV/订单全 0，不作为真实 0'
+  } else if (m.pullError) {
+    reason = ` · ${m.pullError}`
+  }
   return `场次指标未就绪：${status}${reason}；指标显示「-」不代表 0`
 })
 

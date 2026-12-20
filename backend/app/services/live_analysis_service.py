@@ -1,11 +1,10 @@
 """直播分析：场次同步（A 发现 + B 指标）与查询（场次列表 / 场次下钻）。
 
-【已停用】A：GET /open_api/v3.0/report/live_room/analysis/get/
+【已停用并删除】A：GET /open_api/v3.0/report/live_room/analysis/get/
 官方核实（2026-12）：该接口属巨量引擎（labels/7），权限点「数据报表-电商直播数据」、
 接入能力「巨量PC」；本应用是千川应用，千川权限点表无此项，40002 是跨平台权限，
-不是路径/版本/账户问题。所以调度与探针都不再调用 A，场次发现统一走
-today_live/room/get（见 today_live_service）。下方 A 相关代码只保留给历史数据核对，
-新链路不得再调用。
+不是路径/版本/账户问题。旧 A 的 fetch/normalize/落库代码已删除，
+场次发现统一走 today_live/room/get（见 today_live_service）。
 
 - 场次指标 B：GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/
   · room_id 来自 today_live/room/get，start_time=开播时间、end_time=now（在播）；
@@ -33,12 +32,10 @@ from app.core.clock import utcnow
 from app.core.config import settings
 from app.datasource.auth import resolve_access_token
 from app.datasource.base import (
-    PERMISSION_DENIED_CODE,
     SourceStatus,
     error_code,
     is_permission_denied,
 )
-from app.datasource.qianchuan import QianchuanSource
 from app.db.session import run_write
 from app.models.advertising import Advertiser
 from app.models.live import LiveMaterialPoolItem
@@ -53,18 +50,8 @@ from app.services import (
 
 logger = logging.getLogger(__name__)
 
-LIVE_ROOM_ANALYSIS_PATH = "/open_api/v3.0/report/live_room/analysis/get/"
 ROOM_METRICS_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/"
 
-# A 的请求字段：消耗 + 少量互动指标；全部取自官方应答字段清单，不传未知字段
-LIVE_ROOM_FIELDS = [
-    "std_ad_cost_amount_td",
-    "std_ad_show_cnt_td",
-    "std_ad_click_cnt_td",
-    "all_live_watch_ucnt_td",
-    "all_live_enter_room_urate_td",
-    "all_avg_live_watch_duration_seconds_td",
-]
 # B 的请求指标：消耗 / GMV / 支付ROI / 订单 / 净成交 / 退款。
 # 字段名来自官方应答字段清单，单位：金额=元、ROI=倍。
 # 待核对（2026-12，运行机实测 B 返回 1 行但前 3 项全 0）：room 维度到底该用哪个
@@ -84,13 +71,7 @@ ROOM_METRIC_FIELDS = [
 ]
 
 MAX_SPAN_DAYS = 62  # 官方：最大时间范围 62 天
-AWEME_ID_LIMIT = 10  # 官方：aweme_ids 最多 10 个
-ROOM_ID_LIMIT = 100  # 官方：room_ids 最多 100 个
-ROOM_PAGE_SIZE = 100  # 官方：page_size 最大 100
-ROOM_MAX_PAGES = 20
 BACKFILL_DAYS = 30
-MISMATCH_TOLERANCE = timedelta(minutes=10)
-STATUS_EVENT_MATCH_WINDOW = timedelta(hours=3)
 DRILLDOWN_MIN_MINUTES = 10
 MATERIAL_PAGE_SIZE = 200
 MATERIAL_MAX_PAGES = 20
@@ -173,314 +154,10 @@ def _clamp_days(start_date: date, end_date: date) -> tuple[date, date]:
 
 
 # ---------------------------------------------------------------------------
-# A：场次发现
+# A：场次发现（已停用 v3）
 # ---------------------------------------------------------------------------
-
-
-def _session_rows(data: dict) -> list[dict]:
-    if not isinstance(data, dict):
-        return []
-    rows = data.get("list")
-    if rows is None:
-        rows = data.get("rows")
-    return [item for item in (rows or []) if isinstance(item, dict)]
-
-
-def fetch_room_sessions(
-    advertiser_id: str,
-    aweme_ids: list[str],
-    start_date: date,
-    end_date: date,
-    token: str,
-) -> dict:
-    """按抖音号批量发现场次（逐账户调用；aweme_ids 按 10 个一组切分）。"""
-    sessions: list[dict] = []
-    errors: list[str] = []
-    ids = [str(item) for item in aweme_ids if str(item)]
-    for offset in range(0, len(ids), AWEME_ID_LIMIT):
-        chunk = ids[offset : offset + AWEME_ID_LIMIT]
-        for page in range(1, ROOM_MAX_PAGES + 1):
-            params = {
-                "advertiser_id": advertiser_id,
-                "start_time": f"{start_date.isoformat()} 00:00:00",
-                "end_time": f"{end_date.isoformat()} 23:59:59",
-                "fields": json.dumps(LIVE_ROOM_FIELDS),
-                "filtering": json.dumps({"aweme_ids": chunk}),
-                "order_field": "std_ad_cost_amount_td",
-                "order_type": "DESC",
-                "page": page,
-                "page_size": ROOM_PAGE_SIZE,
-            }
-            body, error = material_board_service._get(
-                LIVE_ROOM_ANALYSIS_PATH, params, token, retries=2, ttl=0
-            )
-            if body is None:
-                message = error or "未知错误"
-                if is_permission_denied(message):
-                    # 用户实测：5 个账户全部返回
-                    # code=40002 advertiser does no grant you ... permission。
-                    # 这不是「今天没有场次」，必须原样保留平台原文并单独标记，
-                    # 页面提示「缺少直播场次报表权限」；B 依赖 A 的 room_id，也随之中断。
-                    logger.warning(
-                        "直播场次报表无权限 advertiser_id=%s aweme=%s：%s",
-                        advertiser_id,
-                        chunk[0],
-                        message,
-                    )
-                    return {
-                        "status": SourceStatus.PERMISSION_DENIED,
-                        "sessions": [],
-                        "errors": [message],
-                        "platformCode": error_code(message) or PERMISSION_DENIED_CODE,
-                        "platformMessage": message,
-                    }
-                errors.append(f"场次接口失败（aweme={chunk[0]}）：{message}")
-                break
-            rows = _session_rows(body.get("data") or {})
-            for item in rows:
-                item["_aweme_id"] = chunk[0] if len(chunk) == 1 else ""
-                sessions.append(item)
-            if len(rows) < ROOM_PAGE_SIZE:
-                break
-            if page == ROOM_MAX_PAGES:
-                errors.append(f"场次翻页达到上限 {ROOM_MAX_PAGES} 页，结果可能不完整")
-    if errors and not sessions:
-        return {
-            "status": SourceStatus.ERROR,
-            "sessions": [],
-            "errors": errors,
-            "platformMessage": errors[0] if errors else "",
-        }
-    return {
-        "status": SourceStatus.OK if sessions else SourceStatus.EMPTY,
-        "sessions": sessions,
-        "errors": errors,
-    }
-
-
-def _normalize_session(item: dict, fallback_day: date) -> dict | None:
-    """A 原始行 → 入库字段（时间转 UTC，stat_date 取北京开播日）。"""
-    room_id = str(item.get("room_id") or "").strip()
-    if not room_id:
-        return None
-    start_local = _parse_bj_time(item.get("room_create_time"))
-    end_local = _parse_bj_time(item.get("room_finish_time"))
-    basis = "platform"
-    if start_local is None:
-        # 接口没给开播时间时按查询日 00:00 兜底，并显式标记，不能当成平台原值
-        start_local = bj_day(fallback_day)
-        basis = "fallback_day"
-    start_utc = to_utc(start_local)
-    end_utc = to_utc(end_local) if end_local else None
-    if end_utc is not None and end_utc < start_utc:
-        end_utc = None
-    fields = item.get("fields") or {}
-    return {
-        "room_id": room_id,
-        "aweme_id": str(item.get("_aweme_id") or ""),
-        "anchor_nick": str(item.get("anchor_nick") or "")[:128],
-        "room_title": str(item.get("room_title") or "")[:255],
-        "room_cover": str(item.get("room_cover") or "")[:500],
-        "room_start_at": start_utc,
-        "room_end_at": end_utc,
-        "room_status": str(item.get("room_status") or "")[:16],
-        "stat_date": start_local.date(),
-        "start_basis": basis,
-        "start_time_raw": str(item.get("room_create_time") or "")[:32],
-        "end_time_raw": str(item.get("room_finish_time") or "")[:32],
-        "ad_cost_raw": _num(fields.get("std_ad_cost_amount_td")),
-    }
-
-
-def _status_windows(db, advertiser_id: str) -> list[tuple[datetime, datetime | None, str]]:
-    """本地计划状态事件切出的场次起点，只用于与 A 的开播时间交叉校准。"""
-    from app.services.m0_service import build_session_windows
-
-    try:
-        windows = build_session_windows(db, advertiser_ids=[advertiser_id])
-    except Exception:  # 交叉校准失败不能挡住场次同步
-        logger.debug("构建状态事件场次失败 advertiser_id=%s", advertiser_id, exc_info=True)
-        return []
-    return [(item.start_at, item.end_at, item.end_status) for item in windows]
-
-
-def _match_status_event(
-    windows: list[tuple[datetime, datetime | None, str]], start_utc: datetime
-) -> tuple[datetime | None, str, str, bool]:
-    """返回（本地状态事件时间, 事件结束态, 不一致原因, 是否不一致）。"""
-    candidates = [
-        item
-        for item in windows
-        if abs((item[0] - start_utc).total_seconds()) <= STATUS_EVENT_MATCH_WINDOW.total_seconds()
-    ]
-    if not candidates:
-        return None, "", "本地无同账户状态事件可比对", False
-    event = min(candidates, key=lambda item: abs((item[0] - start_utc).total_seconds()))
-    diff = abs((event[0] - start_utc).total_seconds())
-    if diff > MISMATCH_TOLERANCE.total_seconds():
-        return (
-            event[0],
-            event[2],
-            f"与本地状态事件相差 {int(diff // 60)} 分钟（>10 分钟）",
-            True,
-        )
-    return event[0], event[2], "", False
-
-
-def _apply_sessions(db, advertiser_id: str, items: list[dict], windows) -> tuple[int, int]:
-    created = 0
-    updated = 0
-
-    def _apply() -> None:
-        nonlocal created, updated
-        created = 0
-        updated = 0
-        rows = db.scalars(
-            select(DimLiveRoomSession).where(
-                DimLiveRoomSession.advertiser_id == advertiser_id
-            )
-        ).all()
-        existing = {(row.room_id, row.room_start_at): row for row in rows}
-        by_room_date = {(row.room_id, row.stat_date): row for row in rows}
-        for item in items:
-            event_at, event_status, reason, mismatch = _match_status_event(
-                windows, item["room_start_at"]
-            )
-            row = existing.get((item["room_id"], item["room_start_at"]))
-            if row is not None:
-                updated += 1
-            else:
-                # 平台把开播时间修正了几分钟时沿用原行，避免同一场次出现两行
-                # （两行会共用一条事实记录，列表里同一场消耗被重复展示）。
-                # 间隔 >30 分钟视为同一直播间的另一场，照常新建。
-                same_day = by_room_date.get((item["room_id"], item["stat_date"]))
-                if same_day is not None and abs(
-                    (same_day.room_start_at - item["room_start_at"]).total_seconds()
-                ) <= 1800:
-                    row = same_day
-                    row.room_start_at = item["room_start_at"]
-                    existing[(item["room_id"], item["room_start_at"])] = row
-                    updated += 1
-                else:
-                    row = DimLiveRoomSession(
-                        advertiser_id=advertiser_id,
-                        room_id=item["room_id"],
-                        room_start_at=item["room_start_at"],
-                        stat_date=item["stat_date"],
-                    )
-                    db.add(row)
-                    by_room_date[(item["room_id"], item["stat_date"])] = row
-                    created += 1
-            row.aweme_id = item["aweme_id"] or row.aweme_id
-            row.anchor_nick = item["anchor_nick"]
-            row.room_title = item["room_title"]
-            row.room_cover = item["room_cover"]
-            row.room_end_at = item["room_end_at"]
-            row.room_status = item["room_status"]
-            row.stat_date = item["stat_date"]
-            row.start_basis = item["start_basis"]
-            row.start_time_raw = item["start_time_raw"]
-            row.end_time_raw = item["end_time_raw"]
-            row.source = "live_room_analysis"
-            row.window_mismatch = mismatch
-            row.status_event_at = event_at
-            row.status_event_status = event_status
-            row.mismatch_reason = reason
-            row.fetched_at = utcnow()
-
-    if not run_write(db, _apply, label="直播分析场次落库"):
-        return 0, 0
-    return created, updated
-
-
-def _apply_session_costs(db, advertiser_id: str, items: list[dict]) -> None:
-    """A 的消耗原值先落事实表占位行（pull_status=pending），等 B 指标补齐。"""
-
-    def _apply() -> None:
-        for item in items:
-            if item["ad_cost_raw"] is None:
-                continue
-            row = db.scalars(
-                select(FactLiveRoomSessionMetrics).where(
-                    FactLiveRoomSessionMetrics.advertiser_id == advertiser_id,
-                    FactLiveRoomSessionMetrics.room_id == item["room_id"],
-                    FactLiveRoomSessionMetrics.stat_date == item["stat_date"],
-                )
-            ).first()
-            if row is None:
-                row = FactLiveRoomSessionMetrics(
-                    advertiser_id=advertiser_id,
-                    room_id=item["room_id"],
-                    stat_date=item["stat_date"],
-                    pull_status="pending",
-                )
-                db.add(row)
-            row.ad_cost_raw = item["ad_cost_raw"]
-            row.ad_cost_unit = LIVE_ROOM_COST_UNIT
-
-    run_write(db, _apply, label="直播分析场次消耗占位")
-
-
-def sync_sessions(
-    db, advertiser_id: str, start_date: date, end_date: date, *, token: str = ""
-) -> dict:
-    """A：场次发现 + 维表 upsert（幂等，按 账户+room_id+开播时间 唯一）。"""
-    token = token or resolve_access_token(db)
-    if not token:
-        return {
-            "advertiserId": advertiser_id,
-            "sessions": 0,
-            "created": 0,
-            "updated": 0,
-            "errors": ["缺少千川 access_token"],
-            "status": SourceStatus.ERROR,
-        }
-    start_date, end_date = _clamp_days(start_date, end_date)
-    source = QianchuanSource(db, access_token=token)
-    awemes = source.fetch_aweme_authorized(advertiser_id)
-    if awemes.get("status") != SourceStatus.OK:
-        message = str(awemes.get("message") or "接口不可用")
-        denied = is_permission_denied(message)
-        return {
-            "advertiserId": advertiser_id,
-            "sessions": 0,
-            "created": 0,
-            "updated": 0,
-            "errors": [f"授权抖音号拉取失败：{message}"],
-            "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
-            "platformCode": error_code(message) if denied else None,
-            "platformMessage": message if denied else "",
-        }
-    aweme_ids = [item["awemeId"] for item in (awemes.get("data") or {}).get("awemes") or []]
-    if not aweme_ids:
-        return {
-            "advertiserId": advertiser_id,
-            "sessions": 0,
-            "created": 0,
-            "updated": 0,
-            "errors": ["账户下无授权抖音号，无法发现直播间"],
-            "status": SourceStatus.EMPTY,
-        }
-
-    fetched = fetch_room_sessions(advertiser_id, aweme_ids, start_date, end_date, token)
-    items = []
-    for item in fetched.get("sessions") or []:
-        normalized = _normalize_session(item, end_date)
-        if normalized is not None:
-            items.append(normalized)
-    windows = _status_windows(db, advertiser_id) if items else []
-    created, updated = _apply_sessions(db, advertiser_id, items, windows)
-    _apply_session_costs(db, advertiser_id, items)
-    return {
-        "advertiserId": advertiser_id,
-        "sessions": len(items),
-        "created": created,
-        "updated": updated,
-        "errors": list(fetched.get("errors") or []),
-        "status": fetched.get("status") or SourceStatus.EMPTY,
-        "platformCode": fetched.get("platformCode"),
-        "platformMessage": fetched.get("platformMessage") or "",
-    }
+# 旧 A 的 fetch/normalize/apply 代码已删除：v3 report/live_room/analysis/get 是
+# 巨量引擎接口，千川应用无权限（40002）。场次发现统一走 today_live_service。
 
 
 # ---------------------------------------------------------------------------
@@ -867,23 +544,6 @@ def sync_metrics(
     }
 
 
-def sync_advertiser(
-    db, advertiser_id: str, start_date: date, end_date: date, *, only_living: bool = False
-) -> dict:
-    """单账户一次完整同步：先 A 落场次，再 B 落指标。失败只影响本账户。"""
-    token = resolve_access_token(db)
-    sessions = sync_sessions(db, advertiser_id, start_date, end_date, token=token)
-    metrics = sync_metrics(
-        db, advertiser_id, start_date, end_date, only_living=only_living, token=token
-    )
-    return {
-        "advertiserId": advertiser_id,
-        "sessions": sessions,
-        "metrics": metrics,
-        "errors": list(sessions.get("errors") or []) + list(metrics.get("errors") or []),
-    }
-
-
 # ---------------------------------------------------------------------------
 # 素材归场：开播小时 → 下播小时逐桶整桶求和（跨零点含次日 0 点）
 # ---------------------------------------------------------------------------
@@ -1244,6 +904,22 @@ SWITCH_HINT = (
     "场次发现已切换 today_live/room/get；历史场次仅保留本地已观测记录（本地观测，无法回补）。"
 )
 
+# 历史 SyncRun 里 v3 40002 的识别标记：更新前的调度写过 error + 平台原文，
+# 这里统一归一成 local_only，避免用户以为现在还在调巨量引擎接口。
+V3_LEGACY_MARKERS = ("live_room/analysis",)
+LEGACY_V3_MESSAGE = (
+    "历史 v3 直播场次接口已停用（跨平台无权限）；"
+    "场次发现已切 today_live/room/get，历史场次仅保留本地观测"
+)
+
+
+def is_legacy_v3_error(status: str, message: str) -> bool:
+    """历史记录是否是旧 v3 接口的 40002（不是当前链路在调用）。"""
+    if status == SourceStatus.PERMISSION_DENIED:
+        return True
+    text = str(message or "")
+    return any(marker in text for marker in V3_LEGACY_MARKERS)
+
 
 PLATFORM_CODE_PATTERN = re.compile(r"code=(\d{3,6})")
 
@@ -1289,18 +965,26 @@ def session_data_status(
             rows = 0
         else:
             raw_status = str(run.status or "unknown")
-            # 历史 permission_denied 是 v3 跨平台权限，已停用：映射成本地观测，不再报红
-            if raw_status == SourceStatus.PERMISSION_DENIED:
+            raw_message = str(run.message or "")
+            # 历史 permission_denied / v3 40002 都是旧链路：统一映射成本地观测，不再报红
+            if is_legacy_v3_error(raw_status, raw_message):
                 status = "local_only"
-                message = "v3 直播场次接口已停用，历史场次仅保留本地观测记录"
+                message = LEGACY_V3_MESSAGE
             else:
                 status = raw_status
-                message = str(run.message or "")
+                message = raw_message
+                if status == "local_only" and any(
+                    marker in raw_message for marker in V3_LEGACY_MARKERS
+                ):
+                    # 已标 local_only 但 message 还留着 v3 原文：同样替换，避免 40002 出现在横幅
+                    message = LEGACY_V3_MESSAGE
             checked_at = utc_iso(run.finished_at)
             rows = int(run.row_count or 0)
         # 平台 code / request_id：不吞掉错误原文，前端红条要能显示具体原因
         platform_code, request_id = _parse_run_message(message)
         if status == "local_only":
+            # local_only 不是当前平台错误，带 40002 会让人误以为现在还在调 v3
+            platform_code, request_id = None, ""
             local_only = True
         accounts.append(
             {

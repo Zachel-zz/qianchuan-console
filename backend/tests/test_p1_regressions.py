@@ -92,6 +92,51 @@ def test_m0_status_on_empty_db_returns_full_structure(db):
     assert payload["readiness"]["state"] == "未就绪"
     # 空库与有数据分支的 readiness 结构必须一致，否则前端阈值提示会缺字段
     assert payload["readiness"]["thresholds"] == {"alert": 0.95, "stop": 0.80}
+    # 商品覆盖必须随 /m0/status 返回（旧实现漏了这个键，前端整块显示「不可用」）
+    assert "productCoverage" in payload
+    assert payload["productCoverage"] is not None
+    assert payload["degraded"] is False
+
+
+def test_m0_status_degrades_instead_of_timing_out(db):
+    """统计超预算：返回 partial/degraded（绑定率 null，不写 0），后台算完后面命中缓存。"""
+    import time
+
+    from app.services import m0_service
+
+    m0_service.clear_status_cache()
+
+    def slow_compute():
+        time.sleep(0.5)
+        return {
+            "generatedAt": "2026-12-20T12:00:00",
+            "window": None,
+            "readiness": {"state": "就绪", "label": "口径就绪", "bindingRate": 1.0},
+            "binding": {"denominator": 1, "allFour": 1, "rate": 1.0, "elements": {}},
+            "mixedScope": {"count": 0, "rate": 0.0, "top": []},
+            "productCoverage": {"todayCoverageRate": 1.0},
+            "registry": {"total": 0, "complete": 0, "ready": 0, "pending": 0},
+            "tableStats": {},
+            "gaps": [],
+        }
+
+    started = time.monotonic()
+    degraded = m0_service.status_payload(
+        db, budget_seconds=0.05, background=True, compute=slow_compute
+    )
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.4  # 不会被慢统计拖住
+    assert degraded["degraded"] is True
+    assert degraded["readiness"]["state"] == "统计中"
+    assert degraded["readiness"]["bindingRate"] is None
+    assert degraded["binding"]["rate"] is None
+    assert degraded["productCoverage"] is not None
+
+    time.sleep(0.7)
+    cached = m0_service.status_payload(db, budget_seconds=0.05, background=True)
+    assert cached["cache"]["hit"] is True
+    assert cached["readiness"]["state"] == "就绪"
+    m0_service.clear_status_cache()
 
 
 # ---------------- 2. /batch/control-tasks 恒带 partial ----------------
