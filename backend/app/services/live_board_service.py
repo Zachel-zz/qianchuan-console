@@ -78,6 +78,12 @@ BOARD_ACCOUNT_STAGGER_SECONDS = 0.25
 # 前端建议轮询间隔与手动刷新最短间隔：refresh=true 在 10 秒内重复点只回缓存，不再叠刷
 BOARD_REFRESH_INTERVAL_SECONDS = 30
 BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS = 10
+# 单账户卡片：按账户独立 45 秒缓存，谁先抓完谁先显示（不再等整屏一起返回）
+ROOM_CARD_CACHE_TTL_SECONDS = 45
+# 全局账户构建并发上限：整屏构建与单卡构建共用，防止前端异常刷屏把平台打满
+BOARD_GLOBAL_CONCURRENCY = 4
+ACCOUNT_WORK_WAIT_SECONDS = 3.0
+BOARD_ACCOUNT_WORK_WAIT_SECONDS = 10.0
 NEW_MATERIAL_NOTE = (
     "当天新增素材 = 各账户今天新入池素材数之和（按素材 ID 去重），分「已加入投放」与「未加入投放」两档。"
     "入池时间（pool_joined_at）是写入一次后固定的值：老素材取素材报表创建时间"
@@ -126,6 +132,20 @@ _BOARD_CACHE: dict[str, dict] = {}
 _BOARD_BUILD_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="live-board-build")
 _BOARD_INFLIGHT: dict[str, object] = {}
 _BOARD_INFLIGHT_LOCK = threading.Lock()
+# 单账户卡片：缓存 + 同账户同参数在途任务（single-flight），不同账户互不阻塞
+_ROOM_CARD_CACHE: dict[str, dict] = {}
+_ROOM_CARD_INFLIGHT: dict[str, object] = {}
+_ROOM_CARD_LOCK = threading.Lock()
+_ROOM_CARD_POOL = ThreadPoolExecutor(
+    max_workers=BOARD_GLOBAL_CONCURRENCY, thread_name_prefix="live-room-card"
+)
+_ACCOUNT_WORK_SEMAPHORE = threading.BoundedSemaphore(BOARD_GLOBAL_CONCURRENCY)
+
+
+class BoardBusyError(RuntimeError):
+    """后端同时构建的账户数达到全局上限（前端刷得太猛时返回 429）。"""
+
+
 # 分段耗时：单个直播间超过该秒数就按 WARNING 打日志，方便定位卡在哪一步
 BOARD_SLOW_ROOM_SECONDS = 8.0
 # 计划级直播画面素材 ID 缓存：control_task/list 里的 room_info.material_id 不是
@@ -3338,6 +3358,194 @@ def build_board(
     )
 
 
+# ---------------------------------------------------------------------------
+# 单账户卡片：按账户独立刷新（谁先抓完谁先显示，慢账户不拖整屏）
+# ---------------------------------------------------------------------------
+
+
+def _room_card_key(advertiser_id: str, material_sort: str, material_limit: int) -> str:
+    return f"{advertiser_id}|{material_sort}|{material_limit}"
+
+
+def _build_room_card_with_own_session(advertiser_id: str, material_sort: str, material_limit: int) -> dict:
+    """后台线程构建单账户卡片：独立 DB 会话 + 全局并发槽位。"""
+    db = SessionLocal()
+    try:
+        account = db.scalars(
+            select(Advertiser).where(Advertiser.advertiser_id == advertiser_id)
+        ).first()
+        if account is None:
+            raise LookupError(f"本地没有账户 {advertiser_id}（尚未同步账户）")
+        if not _ACCOUNT_WORK_SEMAPHORE.acquire(timeout=ACCOUNT_WORK_WAIT_SECONDS):
+            raise BoardBusyError(
+                f"后端同时构建的账户已达上限 {BOARD_GLOBAL_CONCURRENCY} 个，请稍后刷新"
+            )
+        try:
+            return _build_room(db, account, material_sort, material_limit)
+        finally:
+            _ACCOUNT_WORK_SEMAPHORE.release()
+    finally:
+        db.close()
+
+
+def _on_room_card_done(key: str, future) -> None:
+    with _ROOM_CARD_LOCK:
+        if _ROOM_CARD_INFLIGHT.get(key) is future:
+            _ROOM_CARD_INFLIGHT.pop(key, None)
+    try:
+        room = future.result()
+    except Exception:  # 构建失败由等待方记录；这里只负责清理在途标记
+        return
+    with _ROOM_CARD_LOCK:
+        _ROOM_CARD_CACHE[key] = {
+            "at": time.time(),
+            "builtAt": utcnow().isoformat(timespec="seconds"),
+            "room": room,
+        }
+
+
+def _submit_room_card_build(key: str, advertiser_id: str, material_sort: str, material_limit: int):
+    """同账户同参数只跑一个构建：并发请求直接等同一个 future，不叠加平台请求。"""
+    with _ROOM_CARD_LOCK:
+        future = _ROOM_CARD_INFLIGHT.get(key)
+        if future is None or future.done():
+            future = _ROOM_CARD_POOL.submit(
+                _build_room_card_with_own_session, advertiser_id, material_sort, material_limit
+            )
+            _ROOM_CARD_INFLIGHT[key] = future
+            future.add_done_callback(lambda done, k=key: _on_room_card_done(k, done))
+    return future
+
+
+def _room_card_error(advertiser_id: str, stage: str, message: str, degraded: bool = True) -> dict:
+    row = today_live_service._account_errors(advertiser_id, stage, message)
+    row["degraded"] = degraded
+    return row
+
+
+def _room_card_payload(
+    room: dict | None,
+    advertiser_id: str,
+    *,
+    built_at: str = "",
+    cache_at: float | None = None,
+    cache_hit: bool = False,
+    stale: bool = False,
+    throttled: bool = False,
+    errors: list[dict] | None = None,
+) -> dict:
+    """单账户响应：room 与整屏 rooms[] 同结构，另带刷新/冷却元数据。"""
+    now = utcnow()
+    cooldown = material_board_service.screen_cooldown_state(advertiser_id)
+    age = max(time.time() - cache_at, 0.0) if cache_at else 0.0
+    wait_seconds = (
+        max(BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS - age, 0)
+        if throttled
+        else max(ROOM_CARD_CACHE_TTL_SECONDS - age, 0)
+    )
+    screen_status = (room or {}).get("screenStatus") or {
+        "available": False,
+        "error": cooldown.get("lastError") or "",
+        "rowCount": 0,
+        "degraded": bool(cooldown.get("active")),
+        "cooldownUntil": cooldown.get("until") or "",
+        "nextRetryAt": cooldown.get("until") or "",
+    }
+    return {
+        "room": room,
+        "advertiserId": advertiser_id,
+        "refreshedAt": built_at or now.isoformat(timespec="seconds"),
+        "nextRefreshAt": (now + timedelta(seconds=wait_seconds)).isoformat(timespec="seconds"),
+        "serverTime": now.isoformat(timespec="seconds"),
+        "refreshIntervalSeconds": ROOM_CARD_CACHE_TTL_SECONDS,
+        "manualRefreshMinIntervalSeconds": BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS,
+        "cacheHit": cache_hit,
+        "cacheAgeSeconds": int(age),
+        "stale": stale,
+        "refreshThrottled": throttled,
+        "cooldown": {"source": "live_screen", **cooldown},
+        "screenStatus": screen_status,
+        "errors": errors or [],
+    }
+
+
+def build_room_card(
+    db,
+    advertiser_id: str,
+    material_sort: str = "cost",
+    material_limit: int = DEFAULT_MATERIAL_LIMIT,
+    refresh: bool = False,
+) -> dict:
+    """单账户大屏卡片：只等这一个账户，慢账户不再拖住其他直播间。
+
+    - 每账户 45 秒缓存；refresh=true 时 10 秒内重复只回缓存（refreshThrottled）；
+    - 同账户同参数 single-flight，不同账户各自构建、互不阻塞；
+    - 构建超时/失败时回退该账户上一次成功卡片并标 stale，没有缓存则 room=null + errors。
+    """
+    sort = material_sort if material_sort in material_board_service.SORT_FIELDS else "cost"
+    limit = max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT))
+    key = _room_card_key(advertiser_id, sort, limit)
+    with _ROOM_CARD_LOCK:
+        cached = _ROOM_CARD_CACHE.get(key)
+    if cached is not None:
+        age = time.time() - float(cached["at"])
+        if refresh and age < BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS:
+            return _room_card_payload(
+                cached["room"],
+                advertiser_id,
+                built_at=cached.get("builtAt") or "",
+                cache_at=cached["at"],
+                cache_hit=True,
+                throttled=True,
+            )
+        if not refresh and age < ROOM_CARD_CACHE_TTL_SECONDS:
+            return _room_card_payload(
+                cached["room"],
+                advertiser_id,
+                built_at=cached.get("builtAt") or "",
+                cache_at=cached["at"],
+                cache_hit=True,
+            )
+
+    timeout = float(getattr(settings, "live_board_build_timeout_seconds", 25.0) or 25.0)
+    future = _submit_room_card_build(key, advertiser_id, sort, limit)
+    try:
+        room = future.result(timeout=timeout)
+    except FuturesTimeoutError:
+        logger.warning("单账户卡片构建超时 %.0fs advertiser_id=%s", timeout, advertiser_id)
+        return _room_card_payload(
+            (cached or {}).get("room"),
+            advertiser_id,
+            built_at=(cached or {}).get("builtAt") or "",
+            cache_at=(cached or {}).get("at"),
+            cache_hit=cached is not None,
+            stale=True,
+            errors=[
+                _room_card_error(
+                    advertiser_id, "build", f"单账户构建超过 {timeout:.0f} 秒，已回退上一次结果"
+                )
+            ],
+        )
+    except Exception as exc:  # noqa: BLE001 - 单账户失败只降级这一张卡
+        logger.exception("单账户卡片构建失败 advertiser_id=%s", advertiser_id)
+        return _room_card_payload(
+            (cached or {}).get("room"),
+            advertiser_id,
+            built_at=(cached or {}).get("builtAt") or "",
+            cache_at=(cached or {}).get("at"),
+            cache_hit=cached is not None,
+            stale=True,
+            errors=[_room_card_error(advertiser_id, "build", str(exc)[:300])],
+        )
+
+    built_at = utcnow().isoformat(timespec="seconds")
+    with _ROOM_CARD_LOCK:
+        _ROOM_CARD_CACHE[key] = {"at": time.time(), "builtAt": built_at, "room": room}
+    return _room_card_payload(
+        room, advertiser_id, built_at=built_at, cache_at=time.time(), cache_hit=False
+    )
+
+
 def _build_board_uncached(
     db,
     advertiser_ids: list[str] | None = None,
@@ -3379,13 +3587,21 @@ def _build_board_uncached(
         thread_db = SessionLocal()
         try:
             # 逐账户错峰发车：一轮里不把所有在播账户同时打出去（并发见 BOARD_ACCOUNT_WORKERS）
-            return _build_room(
-                thread_db,
-                account,
-                sort,
-                limit,
-                stagger_seconds=index * BOARD_ACCOUNT_STAGGER_SECONDS,
-            ), None
+            # 全局并发槽：与单账户卡片共用上限，整屏 2 路 + 单卡合起来不超过 BOARD_GLOBAL_CONCURRENCY
+            if not _ACCOUNT_WORK_SEMAPHORE.acquire(timeout=BOARD_ACCOUNT_WORK_WAIT_SECONDS):
+                raise BoardBusyError(
+                    f"后端同时构建的账户已达上限 {BOARD_GLOBAL_CONCURRENCY} 个"
+                )
+            try:
+                return _build_room(
+                    thread_db,
+                    account,
+                    sort,
+                    limit,
+                    stagger_seconds=index * BOARD_ACCOUNT_STAGGER_SECONDS,
+                ), None
+            finally:
+                _ACCOUNT_WORK_SEMAPHORE.release()
         except Exception as exc:  # 单账户失败不影响其它直播间
             logger.exception("构建账户 %s 大屏失败", account.advertiser_id)
             thread_db.rollback()
@@ -3583,4 +3799,13 @@ def build_material_ranking(
     }
 
 
-__all__ = ["build_board", "build_control_tasks", "WINDOW_MINUTES", "MAX_BOARD_ACCOUNTS"]
+__all__ = [
+    "build_board",
+    "build_room_card",
+    "build_control_tasks",
+    "BoardBusyError",
+    "WINDOW_MINUTES",
+    "MAX_BOARD_ACCOUNTS",
+    "ROOM_CARD_CACHE_TTL_SECONDS",
+    "BOARD_GLOBAL_CONCURRENCY",
+]
