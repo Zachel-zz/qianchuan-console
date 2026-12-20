@@ -318,8 +318,15 @@
             @click="openTasks(room)"
             @keydown.enter.prevent="openTasks(room)"
           >
-            <span>在投调控任务 <strong class="num">{{ formatNumber(room.controlTaskCount) }}</strong> 个</span>
-            <span>调控中素材 <strong class="num">{{ formatNumber(room.boostingMaterialCount) }}</strong> 个</span>
+            <span>在投调控任务 <strong class="num">{{ formatNumber(pendingTaskCountOf(room)) }}</strong> 个</span>
+            <span>调控中素材 <strong class="num">{{ formatNumber(pendingMaterialCountOf(room)) }}</strong> 个</span>
+            <span
+              v-if="endedNoteOf(room)"
+              class="lb-card__tasks-ended"
+              :title="'本页刚结束的任务仍在平台处理，计数已按结束扣减；后端快照跟上后自动恢复'"
+            >
+              {{ endedNoteOf(room) }}
+            </span>
             <span v-if="!isNil(room.controlTaskCount)" class="lb-card__tasks-more">
               查看明细 <el-icon><ArrowRight /></el-icon>
             </span>
@@ -388,6 +395,7 @@
       :room-name="taskDialogRoomName"
       show-batch-link
       @batch-link="goBatchControl"
+      @changed="onTaskChanged"
     />
   </section>
 </template>
@@ -771,6 +779,58 @@ const goBatchControl = () => {
   router.push({ name: 'batch', query: { advertiserId, tab: 'live' } })
 }
 
+// 卡片计数来自 rooms[] 快照（后端 45/60 秒缓存），面板里结束任务后必须自己先扣减：
+// 已结束但平台仍在处理的任务不能继续算作「在调」，等后端快照跟上再清掉本地标记
+const TASK_END_ACTIONS = new Set(['DISABLE', 'DELETE', 'PAUSE'])
+const endedTaskCountOf = (room) =>
+  Array.isArray(room._endedTaskIds) ? room._endedTaskIds.length : 0
+const pendingTaskCountOf = (room) => {
+  if (isNil(room.controlTaskCount)) return room.controlTaskCount
+  return Math.max(0, Number(room.controlTaskCount) - endedTaskCountOf(room))
+}
+const pendingMaterialCountOf = (room) => {
+  if (isNil(room.boostingMaterialCount)) return room.boostingMaterialCount
+  return Math.max(0, Number(room.boostingMaterialCount) - Number(room._endedMaterials || 0))
+}
+const endedNoteOf = (room) =>
+  endedTaskCountOf(room) ? `已结束 ${endedTaskCountOf(room)} 个 · 平台处理中` : ''
+
+// 面板里任务状态变更成功 → 只动这一张卡：先本地扣减，再 refresh=true 立即重拉
+const onTaskChanged = (payload) => {
+  const advertiserId = String(payload?.advertiserId || taskDialogAdvertiserId.value || '')
+  const card = cards.value.find((item) => String(item.advertiserId) === advertiserId)
+  if (!card) return
+  const action = String(payload?.action || '').toUpperCase()
+  if (!TASK_END_ACTIONS.has(action)) {
+    // 恢复/编辑等：结束标记失效，清掉后按服务端最新值展示
+    card._endedTaskIds = []
+    card._endedMaterials = 0
+    card._endedBaseCount = 0
+  } else {
+    if (!isNil(card.controlTaskCount) && !card._endedBaseCount) {
+      card._endedBaseCount = Number(card.controlTaskCount)
+    }
+    const merged = new Set([...(card._endedTaskIds || []), ...(payload?.taskIds || []).map(String)])
+    card._endedTaskIds = [...merged]
+    card._endedMaterials = Number(card._endedMaterials || 0) + Number(payload?.materialCount || 0)
+  }
+  // 在途时等它落地，再把下次到点提前到最近一拍，避免丢失这次刷新
+  card._nextRunAt = 0
+  fetchCard(card, { force: true })
+}
+
+// 服务端计数已扣掉这些任务（快照跟上）→ 清本地标记，避免长期少算
+const reconcileEndedTasks = (card) => {
+  const ended = endedTaskCountOf(card)
+  if (!ended || isNil(card.controlTaskCount)) return
+  const base = Number(card._endedBaseCount || 0)
+  if (base && Number(card.controlTaskCount) <= base - ended) {
+    card._endedTaskIds = []
+    card._endedMaterials = 0
+    card._endedBaseCount = 0
+  }
+}
+
 // 与直播大屏卡片一致：没有在投调控任务计数（未在播/读取失败）时不打开
 const openTasks = (room) => {
   if (isNil(room.controlTaskCount)) return
@@ -1098,10 +1158,12 @@ const applyAccounts = (accounts) => {
 }
 
 // 单卡刷新：失败/冷却只影响这张卡，保留上次成功数据并标「数据可能过期」
-const fetchCard = async (card, { manual = false } = {}) => {
+const fetchCard = async (card, { manual = false, force = false } = {}) => {
   if (mode.value !== 'per-account' || card._endedAt) return
   // 手动批次里的卡由计时器到点触发，所以以卡上的 _manual 标记为准
   const isManual = manual || card._manual === true
+  // force：面板内结束任务后的定向重拉，必须绕过后端 45/60 秒快照缓存
+  const bypassCache = isManual || force
   if (card._inFlight) {
     // 在途不发：同一张卡不叠加请求
     if (isManual) finishManual(card)
@@ -1115,7 +1177,7 @@ const fetchCard = async (card, { manual = false } = {}) => {
         advertiser_id: String(card.advertiserId),
         material_sort: materialSort.value,
         material_limit: 20,
-        ...(isManual ? { refresh: true } : {}),
+        ...(bypassCache ? { refresh: true } : {}),
       },
       { silent: true, timeout: CARD_TIMEOUT_MS },
     )
@@ -1139,6 +1201,7 @@ const fetchCard = async (card, { manual = false } = {}) => {
         return
       }
       card._endedAt = 0
+      reconcileEndedTasks(card)
     }
     // 后端在播判定已明确「不在播」：room=null + notLive=true，按已下播收尾并停轮询
     if (!room && data?.notLive === true) {
@@ -1838,6 +1901,16 @@ onUnmounted(() => {
   font-size: 11.5px;
   color: var(--qc-ink-3);
   font-variant-numeric: tabular-nums;
+}
+
+/* 本页刚结束的任务：不再算在调，但仍提示平台在处理，避免和面板状态打架 */
+.lb-card__tasks-ended {
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--qc-warning-soft);
+  font-size: 11px;
+  color: var(--qc-warning);
+  white-space: nowrap;
 }
 
 .lb-top__head {
