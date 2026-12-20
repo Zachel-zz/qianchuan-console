@@ -58,6 +58,28 @@ export const fetchLiveAnalysisSessions = (params, config = {}) =>
 // 直播分析：场次详情（场次指标 + 素材消耗估算下钻 + 未归属 + 口径说明）
 export const fetchLiveAnalysisSession = (roomId, params, config = {}) =>
   request.get(`/live-analysis/sessions/${encodeURIComponent(roomId)}`, { params, ...config })
+// 录屏底座：按场次列录屏元数据（后端 DTO 只回文件名，不含绝对路径）
+export const fetchLiveRecordings = (params, config = {}) =>
+  request.get('/live-recordings', { params, silent: true, ...config })
+// 录屏详情：assets + segments（AI 拆解，按 analysisVersion 隔离）
+export const fetchLiveRecording = (recordingId, config = {}) =>
+  request.get(`/live-recordings/${recordingId}`, { silent: true, ...config })
+// 未匹配录屏人工绑定场次（advertiserId + roomId）；错误由抽屉内联提示，不弹全局 toast
+export const matchLiveRecording = (recordingId, payload, config = {}) =>
+  request.post(`/live-recordings/${recordingId}/match`, payload, { silent: true, ...config })
+// 本地目录 / 插件 ZIP 导入：dryRun 只预检不写库；403 由页面收起入口，不刷错误提示
+export const importLiveRecordingPath = (payload, config = {}) =>
+  request.post('/live-recordings/import-path', payload, { silent: true, ...config })
+// 上传文件入口（仅作补充路径，大文件仍建议走本地目录导入）
+export const uploadLiveRecording = (form, config = {}) =>
+  request.post('/live-recordings/import', form, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    silent: true,
+    ...config,
+  })
+// 目标人群画像：scope=room&scopeId=<roomId>，默认取最新版本，没有返回 persona=null
+export const fetchPersona = (params, config = {}) =>
+  request.get('/personas', { params, silent: true, ...config })
 // 商品主图走后端代理：规整相对地址 + 白名单 CDN + 本地缓存，避免商品库/商品视图破图
 export const fetchProductCover = (params, config = {}) =>
   request.get('/catalog-library/product-cover', {

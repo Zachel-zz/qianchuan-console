@@ -312,8 +312,30 @@
           </div>
         </details>
 
-        <!-- 场次 × 商品：只有当日场次可得；历史场次 unavailable，绝不用 0 补 -->
-        <section class="panel lsd__drill" data-testid="live-session-products">
+        <!-- 商品 / 人群 / 录屏与内容收口成 tab，避免抽屉过长；商品、人群内容保持原样 -->
+        <div class="lsd__seg" role="tablist" aria-label="场次详情分组">
+          <button
+            v-for="tab in sectionTabs"
+            :key="tab.name"
+            type="button"
+            role="tab"
+            class="lsd__seg-btn"
+            :class="{ 'lsd__seg-btn--active': activeSection === tab.name }"
+            :aria-selected="activeSection === tab.name"
+            :data-testid="`live-session-tab-${tab.name}`"
+            @click="activeSection = tab.name"
+          >
+            {{ tab.label }}
+            <span v-if="tab.count" class="lsd__seg-count">{{ tab.count }}</span>
+          </button>
+        </div>
+
+          <!-- 场次 × 商品：只有当日场次可得；历史场次 unavailable，绝不用 0 补 -->
+        <section
+          v-show="activeSection === 'products'"
+          class="panel lsd__drill"
+          data-testid="live-session-products"
+        >
           <div class="panel__head">
             <h3 class="panel__title">
               商品
@@ -453,7 +475,11 @@
         </section>
 
         <!-- 直播间人群：城市 / 性别 / 年龄，进入与成交人数 + 占比 -->
-        <section class="panel lsd__drill" data-testid="live-session-audience">
+        <section
+          v-show="activeSection === 'audience'"
+          class="panel lsd__drill"
+          data-testid="live-session-audience"
+        >
           <div class="panel__head">
             <h3 class="panel__title">
               人群
@@ -507,6 +533,422 @@
               人群为最新一次快照（每场按需拉取）；占比按同维度同事件现算。
               某一侧人数或占比缺失时显示「—」，不用 0 填。
             </p>
+          </div>
+        </section>
+
+        <!-- 录屏与内容：本场录屏列表 + 本机目录导入 + AI 拆解 + 目标人群画像 -->
+        <section
+          v-show="activeSection === 'recordings'"
+          class="panel lsd__drill"
+          data-testid="live-session-recordings"
+        >
+          <div class="panel__head">
+            <h3 class="panel__title">
+              录屏与内容
+              <span class="tag-soft">本场录屏 / 拆解 / 画像</span>
+            </h3>
+            <span class="lsd__drill-meta">
+              录屏 {{ recordingsCountText }} · 最近导入 {{ latestRecordingText }} · 拆解
+              {{ analysisStatusText }}
+            </span>
+          </div>
+
+          <div class="panel__body lsd__rec">
+            <!-- 本场录屏列表：加载 / 无权限 / 错误 / 空 四态分开 -->
+            <div class="lsd__rec-block" data-testid="live-recording-list">
+              <div class="lsd__rec-head">
+                <span class="lsd__rec-title">本场录屏</span>
+                <el-button
+                  size="small"
+                  text
+                  type="primary"
+                  :loading="recordingsLoading"
+                  @click="loadRecordings"
+                >
+                  刷新
+                </el-button>
+              </div>
+
+              <div v-if="recordingsLoading && !recordings.length" class="lsd__rec-loading">
+                <el-icon class="is-loading"><Loading /></el-icon>
+                录屏列表加载中…
+              </div>
+
+              <el-alert
+                v-else-if="recordingsDenied"
+                type="warning"
+                :closable="false"
+                show-icon
+                title="无权限查看录屏"
+                description="当前账号缺少 dashboard:view / live:view 权限，录屏列表不可见。"
+                data-testid="live-recording-denied"
+              />
+
+              <el-alert
+                v-else-if="recordingsError"
+                type="error"
+                :closable="false"
+                show-icon
+                title="录屏列表加载失败"
+                data-testid="live-recording-error"
+              >
+                <div class="lsd__alert-body">
+                  <span class="lsd__alert-text">{{ recordingsError }}</span>
+                  <el-button size="small" type="primary" plain @click="loadRecordings">重试</el-button>
+                </div>
+              </el-alert>
+
+              <div
+                v-else-if="!recordings.length"
+                class="lsd__state"
+                data-testid="live-recording-empty"
+              >
+                <p class="lsd__state-title">本场还没有录屏</p>
+                <p class="lsd__state-desc">
+                  用插件产物（BrandBAI_*.zip）或本机目录导入后，这里会显示文件名、来源、录制起止与拆解状态。
+                </p>
+              </div>
+
+              <el-table
+                v-else
+                :data="recordings"
+                size="small"
+                max-height="300"
+                row-key="id"
+                highlight-current-row
+                :current-row-key="selectedRecording?.id"
+                data-testid="live-recording-table"
+                @row-click="selectRecording"
+              >
+                <el-table-column label="文件名" min-width="200">
+                  <template #default="{ row }">
+                    <span class="lsd__material-title" :title="recordFileName(row)">
+                      {{ recordFileName(row) }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="来源" width="120">
+                  <template #default="{ row }">
+                    <span>{{ sourceLabel(row.source) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="时长" width="82" align="right">
+                  <template #default="{ row }">
+                    <span class="num">{{ secondsText(row.duration) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="大小" width="92" align="right">
+                  <template #default="{ row }">
+                    <span class="num">{{ sizeText(row.size) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="录制起止" width="190">
+                  <template #default="{ row }">
+                    <span class="num">
+                      {{ bjMinute(row.recordedStart) }} ~ {{ bjMinute(row.recordedEnd, '未记录') }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态" width="96">
+                  <template #default="{ row }">
+                    <el-tag size="small" effect="plain" :type="statusTagType(row.status)">
+                      {{ statusLabel(row.status) }}
+                    </el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="匹配状态" min-width="170">
+                  <template #default="{ row }">
+                    <span v-if="row.matchStatus === 'matched'" class="lsd__match-ok">已匹配场次</span>
+                    <span v-else class="lsd__match-unmatched">
+                      <el-tag size="small" type="warning" effect="plain">未匹配场次</el-tag>
+                      <el-button
+                        size="small"
+                        text
+                        type="primary"
+                        :loading="bindingId === row.id"
+                        :disabled="!canWriteLive"
+                        data-testid="live-recording-bind"
+                        @click.stop="bindRecording(row)"
+                      >
+                        绑定到本场
+                      </el-button>
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="导入时间" width="150">
+                  <template #default="{ row }">
+                    <span class="num">{{ bjMinute(row.importedAt) }}</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+
+            <!-- 从本机目录导入：预检只读不写库；无权限（403）直接隐藏入口 -->
+            <div v-if="importVisible" class="lsd__rec-block" data-testid="live-recording-import">
+              <div class="lsd__rec-head">
+                <span class="lsd__rec-title">从本机目录导入</span>
+                <el-upload
+                  :show-file-list="false"
+                  :http-request="uploadRecording"
+                  :disabled="uploading"
+                  class="lsd__upload"
+                >
+                  <el-button size="small" :loading="uploading" data-testid="live-recording-upload">
+                    上传文件
+                  </el-button>
+                </el-upload>
+              </div>
+              <div class="lsd__import-row">
+                <el-input
+                  v-model="importPath"
+                  size="small"
+                  clearable
+                  placeholder="运行机上的绝对路径，如 D:\qianchuan\recordings 或 BrandBAI_*.zip"
+                  data-testid="live-recording-import-path"
+                />
+                <el-button
+                  size="small"
+                  :loading="importDryLoading"
+                  :disabled="!importPath.trim()"
+                  @click="runImportPath(true)"
+                >
+                  预检
+                </el-button>
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="importLoading"
+                  :disabled="!importPath.trim()"
+                  @click="runImportPath(false)"
+                >
+                  导入
+                </el-button>
+              </div>
+              <p class="lsd__import-hint">
+                预检只扫描目录里的 manifest.json、不写库；导入按 manifest 幂等写入，重复文件记「已存在」。
+                上传仅作补充，大文件建议走本机目录。
+              </p>
+
+              <el-alert
+                v-if="importError"
+                class="lsd__import-error"
+                type="error"
+                :closable="false"
+                show-icon
+                title="导入未完成"
+                data-testid="live-recording-import-error"
+              >
+                <span class="lsd__alert-text">{{ importError }}</span>
+              </el-alert>
+
+              <div
+                v-if="importResult"
+                class="lsd__import-result"
+                data-testid="live-recording-import-result"
+              >
+                <template v-if="importResult.dryRun">
+                  <p class="lsd__import-counts">预检结果</p>
+                  <ul class="lsd__import-list">
+                    <li v-for="(line, index) in importResult.preview" :key="index">{{ line }}</li>
+                  </ul>
+                </template>
+                <template v-else>
+                  <p class="lsd__import-counts">
+                    导入 {{ importResult.imported }} · 已存在 {{ importResult.exists }} · 未匹配
+                    {{ importResult.unmatched }} · 错误 {{ importResult.errors.length }}
+                  </p>
+                  <ul v-if="importResult.items.length" class="lsd__import-list">
+                    <li v-for="(item, index) in importResult.items" :key="`item-${index}`">
+                      <span class="mono">{{ item.name }}</span>
+                      <span class="lsd__import-status">{{ item.statusText }}</span>
+                      <span v-if="item.reason" class="lsd__import-reason">{{ item.reason }}</span>
+                    </li>
+                  </ul>
+                  <ul v-if="importResult.errors.length" class="lsd__import-list">
+                    <li v-for="(item, index) in importResult.errors" :key="`err-${index}`">
+                      <span class="mono">{{ item.name }}</span>
+                      <span class="lsd__import-reason">{{ item.message }}</span>
+                    </li>
+                  </ul>
+                </template>
+              </div>
+            </div>
+
+            <p
+              v-else
+              class="lsd__rec-deny"
+              data-testid="live-recording-import-denied"
+            >
+              当前账号无录屏导入 / 绑定权限（需 live:task_edit 或 live:view），已隐藏导入入口。
+            </p>
+
+            <!-- AI 拆解：按 recording + analysisVersion 隔离，没有片段就说「尚未拆解」 -->
+            <div class="lsd__rec-block" data-testid="live-recording-segments">
+              <div class="lsd__rec-head">
+                <span class="lsd__rec-title">
+                  AI 拆解
+                  <span v-if="selectedRecording" class="lsd__rec-file">
+                    {{ recordFileName(selectedRecording) }}
+                  </span>
+                </span>
+                <el-select
+                  v-if="segmentVersions.length > 1"
+                  v-model="segmentVersion"
+                  size="small"
+                  class="lsd__version-select"
+                  data-testid="live-recording-version"
+                >
+                  <el-option
+                    v-for="version in segmentVersions"
+                    :key="version"
+                    :label="`版本 ${version}`"
+                    :value="version"
+                  />
+                </el-select>
+              </div>
+
+              <div v-if="!selectedRecording" class="lsd__state">
+                <p class="lsd__state-title">尚未选择录屏</p>
+                <p class="lsd__state-desc">在上方录屏列表点一行，即可查看该文件的拆解片段。</p>
+              </div>
+              <div v-else-if="segmentsLoading" class="lsd__rec-loading">
+                <el-icon class="is-loading"><Loading /></el-icon>
+                拆解片段加载中…
+              </div>
+              <el-alert
+                v-else-if="segmentsError"
+                type="error"
+                :closable="false"
+                show-icon
+                title="拆解片段加载失败"
+                data-testid="live-recording-segments-error"
+              >
+                <div class="lsd__alert-body">
+                  <span class="lsd__alert-text">{{ segmentsError }}</span>
+                  <el-button size="small" type="primary" plain @click="selectRecording(selectedRecording)">
+                    重试
+                  </el-button>
+                </div>
+              </el-alert>
+              <div
+                v-else-if="!segments.length"
+                class="lsd__state"
+                data-testid="live-recording-segments-empty"
+              >
+                <p class="lsd__state-title">{{ segmentEmptyTitle }}</p>
+                <p class="lsd__state-desc">{{ segmentEmptyDesc }}</p>
+              </div>
+              <el-table
+                v-else
+                :data="segments"
+                size="small"
+                max-height="320"
+                data-testid="live-recording-segment-table"
+              >
+                <el-table-column label="起止" width="128">
+                  <template #default="{ row }">
+                    <span class="num">
+                      {{ secondsText(row.startSec) }} ~ {{ secondsText(row.endSec) }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="主播" width="110">
+                  <template #default="{ row }">
+                    <span class="mono">{{ row.hostId || '—' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="类型" width="82">
+                  <template #default="{ row }">
+                    <span>{{ segmentTypeLabel(row.segmentType) }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="商品 ID" width="130">
+                  <template #default="{ row }">
+                    <span class="mono">{{ row.productId || '—' }}</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="转写" min-width="260">
+                  <template #default="{ row }">
+                    <span v-if="row.transcript" class="lsd__transcript" :title="row.transcript">
+                      {{ row.transcript }}
+                    </span>
+                    <span v-else class="muted">—</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="标签" min-width="140">
+                  <template #default="{ row }">
+                    <span v-if="segmentTags(row).length" class="lsd__tags">
+                      <span v-for="tag in segmentTags(row)" :key="tag" class="tag-soft">{{ tag }}</span>
+                    </span>
+                    <span v-else class="muted">—</span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="置信度" width="88" align="right">
+                  <template #default="{ row }">
+                    <span class="num">{{ ratioText(row.confidence) }}</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </div>
+
+            <!-- 目标人群画像：底座只保管版本，AI 推断来源不写成平台数据 -->
+            <div class="lsd__rec-block" data-testid="live-session-persona">
+              <div class="lsd__rec-head">
+                <span class="lsd__rec-title">目标人群画像</span>
+                <span v-if="persona" class="lsd__drill-meta">
+                  生成 {{ formatUtcDateTime(persona.createdAt) }}
+                </span>
+              </div>
+
+              <div v-if="personaLoading" class="lsd__rec-loading">
+                <el-icon class="is-loading"><Loading /></el-icon>
+                画像加载中…
+              </div>
+              <el-alert
+                v-else-if="personaError"
+                type="error"
+                :closable="false"
+                show-icon
+                title="目标人群画像加载失败"
+                data-testid="live-persona-error"
+              >
+                <div class="lsd__alert-body">
+                  <span class="lsd__alert-text">{{ personaError }}</span>
+                  <el-button size="small" type="primary" plain @click="loadPersona">重试</el-button>
+                </div>
+              </el-alert>
+              <div
+                v-else-if="!persona"
+                class="lsd__state"
+                data-testid="live-persona-empty"
+              >
+                <p class="lsd__state-title">尚未生成目标人群画像</p>
+                <p class="lsd__state-desc">
+                  底座只保管画像版本，不自行推断；等 AI / 官方 / 插件写入结论后在这里展示。
+                </p>
+              </div>
+              <div v-else class="lsd__persona" data-testid="live-persona-card">
+                <div class="lsd__persona-meta">
+                  <span class="tag-soft">{{ personaView.source.label }}</span>
+                  <span>置信度 {{ personaView.confidenceText }}</span>
+                  <span>模型版本 {{ personaView.modelVersion || '未标注' }}</span>
+                </div>
+                <p v-if="personaView.source.inferred" class="lsd__persona-tip">
+                  来源为 AI 推断，不是平台返回的官方人群数据；仅作参考，不要当作平台口径。
+                </p>
+                <div v-if="personaGroups.length" class="lsd__persona-dims">
+                  <div v-for="group in personaGroups" :key="group.key" class="lsd__persona-group">
+                    <div class="lsd__persona-group-title">{{ group.label }}</div>
+                    <div v-for="item in group.items" :key="item.label" class="lsd__persona-row">
+                      <span class="lsd__persona-label">{{ item.label }}</span>
+                      <span class="lsd__persona-bar"><i :style="{ width: item.width }" /></span>
+                      <span class="num lsd__persona-share">{{ item.shareText }}</span>
+                    </div>
+                  </div>
+                </div>
+                <p v-else class="lsd__state-desc">画像没有可展示的维度分布。</p>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -568,11 +1010,21 @@
 
 <script setup>
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 
 import MaterialCover from '@/components/common/MaterialCover.vue'
 import ProductCover from '@/components/common/ProductCover.vue'
-import { fetchLiveAnalysisSession } from '@/api/modules/ops'
+import {
+  fetchLiveAnalysisSession,
+  fetchLiveRecording,
+  fetchLiveRecordings,
+  fetchPersona,
+  importLiveRecordingPath,
+  matchLiveRecording,
+  uploadLiveRecording,
+} from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
+import { useAuthStore } from '@/stores/auth'
 import {
   formatMoney,
   formatNumber,
@@ -580,7 +1032,7 @@ import {
   formatRoi,
   formatUtcDateTime,
 } from '@/utils/format'
-import { InfoFilled, WarningFilled } from '@element-plus/icons-vue'
+import { InfoFilled, Loading, WarningFilled } from '@element-plus/icons-vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -963,11 +1415,486 @@ const audienceMessage = computed(() => {
   )
 })
 
+// ---------- 分组 tab：商品 / 人群 / 录屏与内容 ----------
+const activeSection = ref('products')
+
+// ---------- 录屏与内容 ----------
+const auth = useAuthStore()
+// 录屏读接口要 dashboard:view 或 live:view，写接口要 live:task_edit 或 live:view
+const canWriteLive = computed(
+  () => auth.can('live:task_edit') || auth.can('live:view'),
+)
+
+const recordings = ref([])
+const recordingsLoading = ref(false)
+const recordingsError = ref('')
+const recordingsDenied = ref(false)
+const writeDenied = ref(false)
+const bindingId = ref(0)
+
+const recordingsCount = computed(() => {
+  const count = Number(detail.value?.recordingsCount)
+  return Number.isFinite(count) && count > 0 ? count : 0
+})
+const recordingsCountText = computed(() =>
+  recordingsCount.value ? `${recordingsCount.value} 条` : '无',
+)
+const latestRecordingText = computed(() =>
+  detail.value?.latestRecordingAt ? formatUtcDateTime(detail.value.latestRecordingAt) : '—',
+)
+const ANALYSIS_STATUS_LABEL = {
+  analyzed: '已拆解',
+  analyzing: '拆解中',
+  failed: '拆解失败',
+  imported: '待拆解',
+  none: '无',
+}
+const analysisStatusText = computed(
+  () => ANALYSIS_STATUS_LABEL[detail.value?.analysisStatus] || '未标注',
+)
+const sectionTabs = computed(() => [
+  {
+    name: 'products',
+    label: '商品',
+    count: productsAvailable.value ? products.value.length : 0,
+  },
+  { name: 'audience', label: '人群', count: 0 },
+  { name: 'recordings', label: '录屏与内容', count: recordingsCount.value },
+])
+
+const RECORDING_SOURCE_LABEL = {
+  plugin_brandbai: '插件 BrandBAI',
+  manual: '手动导入',
+  obs: 'OBS',
+}
+const RECORDING_STATUS_LABEL = {
+  imported: '已导入',
+  analyzing: '拆解中',
+  analyzed: '已拆解',
+  failed: '失败',
+}
+const RECORDING_STATUS_TAG = {
+  imported: 'info',
+  analyzing: 'warning',
+  analyzed: 'success',
+  failed: 'danger',
+}
+const sourceLabel = (value) => RECORDING_SOURCE_LABEL[value] || value || '—'
+const statusLabel = (value) => RECORDING_STATUS_LABEL[value] || value || '—'
+const statusTagType = (value) => RECORDING_STATUS_TAG[value] || 'info'
+// 后端 DTO 已隐藏绝对路径：只展示文件名，取不到时再回退
+const recordFileName = (row) => row?.fileNameOnly || row?.fileName || '未命名录屏'
+const baseName = (value) => String(value || '').split(/[\\/]/).filter(Boolean).pop() || ''
+
+// 秒 → mm:ss / h:mm:ss（时长与拆解起止共用）
+const secondsText = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) {
+    return '—'
+  }
+  const total = Math.round(number)
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const pad = (item) => String(item).padStart(2, '0')
+  return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
+}
+
+// 文件大小：按 TB/MB 展示，缺失显示「—」
+const sizeText = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || !Number.isFinite(number) || number <= 0) return '—'
+  if (number >= 1024 * 1024 * 1024) return `${formatMoney(number / (1024 * 1024 * 1024), 2)} GB`
+  if (number >= 1024 * 1024) return `${formatMoney(number / (1024 * 1024), 1)} MB`
+  return `${formatMoney(number / 1024, 0)} KB`
+}
+
+// 库内时间列是无时区 UTC：按本地时区折算后只显示 MM-DD HH:mm
+const bjMinute = (value, fallback = '—') => {
+  if (!value) return fallback
+  const text = String(value)
+  const normalized = /[zZ]|[+-]\d{2}:\d{2}$/.test(text) ? text : `${text}Z`
+  const date = new Date(normalized)
+  if (Number.isNaN(date.getTime())) return text
+  const pad = (item) => String(item).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+const loadRecordings = async () => {
+  const roomId = props.session?.roomId || detail.value?.roomId
+  const advertiserId = props.session?.advertiserId || detail.value?.advertiserId
+  if (!roomId) return
+  const seq = loadSeq
+  recordingsLoading.value = true
+  recordingsError.value = ''
+  try {
+    const data = await fetchLiveRecordings({
+      roomId,
+      advertiserId: advertiserId || undefined,
+      pageSize: 50,
+    })
+    if (seq !== loadSeq) return
+    recordingsDenied.value = false
+    recordings.value = Array.isArray(data?.items) ? data.items : []
+    // 默认展开最近一条已拆解的录屏，其次第一条
+    const preferred =
+      recordings.value.find((item) => item.status === 'analyzed') || recordings.value[0] || null
+    if (preferred) await selectRecording(preferred)
+    else {
+      selectedRecording.value = null
+      recordingDetail.value = null
+      segmentVersion.value = ''
+    }
+  } catch (err) {
+    if (seq !== loadSeq) return
+    recordings.value = []
+    selectedRecording.value = null
+    recordingDetail.value = null
+    segmentSeq += 1
+    if (err?.response?.status === 403) {
+      recordingsDenied.value = true
+      // 读接口 403 说明两个读权限都没有，写入口也一并收起
+      writeDenied.value = true
+    } else {
+      recordingsError.value = describeApiError(err)
+    }
+  } finally {
+    if (seq === loadSeq) recordingsLoading.value = false
+  }
+}
+
+// ---------- AI 拆解 ----------
+const selectedRecording = ref(null)
+const recordingDetail = ref(null)
+const segmentsLoading = ref(false)
+const segmentsError = ref('')
+const segmentVersion = ref('')
+let segmentSeq = 0
+const SEGMENT_TYPE_LABEL = {
+  host: '主播',
+  product: '商品',
+  interaction: '互动',
+  other: '其他',
+}
+const segmentTypeLabel = (value) => SEGMENT_TYPE_LABEL[value] || value || '其他'
+const segmentTags = (row) => (Array.isArray(row?.tags) ? row.tags.map(String).filter(Boolean) : [])
+const segmentVersions = computed(() => {
+  const items = Array.isArray(recordingDetail.value?.segments) ? recordingDetail.value.segments : []
+  const versions = []
+  items.forEach((item) => {
+    const version = item?.analysisVersion || ''
+    if (version && !versions.includes(version)) versions.push(version)
+  })
+  return versions
+})
+// 多版本时默认最新（列表行上的 analysisVersion = 最近一次写入），其余按所选版本过滤
+const segments = computed(() => {
+  const items = Array.isArray(recordingDetail.value?.segments) ? recordingDetail.value.segments : []
+  if (!segmentVersion.value) return items
+  return items.filter((item) => (item.analysisVersion || '') === segmentVersion.value)
+})
+const segmentEmptyTitle = computed(() => {
+  const status = selectedRecording.value?.status
+  if (status === 'analyzing') return 'AI 拆解中'
+  if (status === 'failed') return '拆解失败'
+  return '尚未拆解'
+})
+const segmentEmptyDesc = computed(() => {
+  const status = selectedRecording.value?.status
+  if (status === 'analyzing') return '后台正在拆解这条录屏，稍后刷新查看。'
+  if (status === 'failed') return '本条录屏拆解失败，可重新提交拆解任务后再看。'
+  return '这条录屏还没有 AI 拆解片段；拆解结果写入后按 analysisVersion 展示，这里不做伪造。'
+})
+
+const selectRecording = async (row) => {
+  if (!row?.id) return
+  selectedRecording.value = row
+  recordingDetail.value = null
+  segmentsError.value = ''
+  segmentVersion.value = ''
+  // 单独一个序号：连点两行时只认最后一次，避免先发后到的片段盖住当前行
+  const seq = ++segmentSeq
+  segmentsLoading.value = true
+  try {
+    const data = await fetchLiveRecording(row.id)
+    if (seq !== segmentSeq) return
+    recordingDetail.value = data || null
+    const versions = (data?.segments || [])
+      .map((item) => item?.analysisVersion || '')
+      .filter(Boolean)
+    const preferred = row.analysisVersion
+    segmentVersion.value =
+      preferred && versions.includes(preferred) ? preferred : versions[versions.length - 1] || ''
+  } catch (err) {
+    if (seq !== segmentSeq) return
+    segmentsError.value = describeApiError(err)
+  } finally {
+    if (seq === segmentSeq) segmentsLoading.value = false
+  }
+}
+
+const bindRecording = async (row) => {
+  const advertiserId = detail.value?.advertiserId || props.session?.advertiserId
+  const roomId = detail.value?.roomId || props.session?.roomId
+  if (!row?.id || !advertiserId || !roomId) {
+    ElMessage.error('缺少账户或场次号，无法绑定')
+    return
+  }
+  bindingId.value = row.id
+  try {
+    await matchLiveRecording(row.id, { advertiserId, roomId })
+    ElMessage.success('已绑定到本场')
+    await loadRecordings()
+  } catch (err) {
+    if (err?.response?.status === 403) writeDenied.value = true
+    ElMessage.error(`绑定失败：${describeApiError(err)}`)
+  } finally {
+    bindingId.value = 0
+  }
+}
+
+// ---------- 本机目录导入 / 上传 ----------
+const importPath = ref('')
+const importDryLoading = ref(false)
+const importLoading = ref(false)
+const importResult = ref(null)
+const importError = ref('')
+const uploading = ref(false)
+// 403 后立刻收起入口：只提示一次无权限，不刷错误 toast
+const importVisible = computed(() => canWriteLive.value && !writeDenied.value)
+
+const IMPORT_STATUS_LABEL = {
+  imported: '已导入',
+  exists: '已存在（跳过）',
+  unmatched: '未匹配场次',
+  skipped: '未导入',
+  analyzing: '拆解中',
+  analyzed: '已拆解',
+}
+const normalizeImportResult = (raw) => {
+  if (!raw) return null
+  // 预检：目录只回 manifest 清单，单文件只回插件文件名线索
+  if (raw.dryRun) {
+    const manifests = Array.isArray(raw.manifests) ? raw.manifests : []
+    const plugin = raw.pluginName || null
+    return {
+      dryRun: true,
+      preview: [
+        manifests.length ? `发现 ${manifests.length} 个 manifest.json，可导入` : '',
+        plugin
+          ? `插件 ZIP：主体 ${plugin.subject_id || '—'}（${plugin.subject_kind || 'unknown'}）`
+          : '',
+        !manifests.length && !plugin
+          ? '该路径下没有 manifest.json 或 BrandBAI_* ZIP，导入会没有可处理文件'
+          : '',
+      ].filter(Boolean),
+    }
+  }
+  // 目录扫描结果：imported / exists / unmatched / errors + 逐条
+  if (Array.isArray(raw.items) || raw.imported !== undefined) {
+    return {
+      dryRun: false,
+      imported: Number(raw.imported || 0),
+      exists: Number(raw.exists || 0),
+      unmatched: Number(raw.unmatched || 0),
+      errors: (Array.isArray(raw.errors) ? raw.errors : []).map((item) => ({
+        name: baseName(item.path),
+        message: [item.field, item.message].filter(Boolean).join('：') || '未说明原因',
+      })),
+      items: (Array.isArray(raw.items) ? raw.items : []).map((item) => ({
+        name: baseName(item.path),
+        statusText: [
+          IMPORT_STATUS_LABEL[item.status] || item.status || '—',
+          item.matchStatus === 'unmatched' ? '未匹配场次' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        reason: item.reason || item.matchNote || '',
+      })),
+    }
+  }
+  // 单个插件 ZIP / 上传结果
+  const status = raw.status || ''
+  const matched = raw.matchStatus === 'unmatched' ? '未匹配场次' : ''
+  return {
+    dryRun: false,
+    imported: status === 'imported' ? 1 : 0,
+    exists: status === 'exists' ? 1 : 0,
+    unmatched: status === 'unmatched' || matched ? 1 : 0,
+    errors:
+      status === 'skipped'
+        ? [{ name: baseName(importPath.value), message: raw.reason || '未导入' }]
+        : [],
+    items: [
+      {
+        name: baseName(importPath.value),
+        statusText: [IMPORT_STATUS_LABEL[status] || status || '—', matched]
+          .filter(Boolean)
+          .join(' · '),
+        reason: raw.reason || raw.matchNote || (raw.subjectId ? `主体 ${raw.subjectId}` : ''),
+      },
+    ],
+  }
+}
+
+const handleImportError = (err) => {
+  importResult.value = null
+  if (err?.response?.status === 403) {
+    writeDenied.value = true
+    importError.value = '无权限执行录屏导入（需 live:task_edit 或 live:view），已隐藏导入入口。'
+    return
+  }
+  importError.value = describeApiError(err)
+}
+
+const runImportPath = async (dryRun) => {
+  const path = importPath.value.trim()
+  if (!path) return
+  const flag = dryRun ? importDryLoading : importLoading
+  flag.value = true
+  importError.value = ''
+  try {
+    const data = await importLiveRecordingPath({
+      path,
+      dryRun,
+      advertiserId: detail.value?.advertiserId || '',
+      roomId: detail.value?.roomId || '',
+    })
+    importResult.value = normalizeImportResult(data)
+    if (!dryRun && (importResult.value.imported || importResult.value.exists)) {
+      await loadRecordings()
+    }
+  } catch (err) {
+    handleImportError(err)
+  } finally {
+    flag.value = false
+  }
+}
+
+const uploadRecording = async (options) => {
+  const file = options?.file
+  if (!file) return
+  uploading.value = true
+  importError.value = ''
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('source', 'manual')
+    if (detail.value?.advertiserId) form.append('advertiserId', detail.value.advertiserId)
+    if (detail.value?.roomId) form.append('roomId', detail.value.roomId)
+    const data = await uploadLiveRecording(form)
+    importResult.value = normalizeImportResult(data)
+    ElMessage.success('上传已登记，可在录屏列表查看')
+    await loadRecordings()
+  } catch (err) {
+    handleImportError(err)
+  } finally {
+    uploading.value = false
+  }
+}
+
+// ---------- 目标人群画像 ----------
+const persona = ref(null)
+const personaLoading = ref(false)
+const personaError = ref('')
+const PERSONA_SOURCE = {
+  ai_inferred: { label: 'AI 推断', inferred: true },
+  official: { label: '平台官方', inferred: false },
+  plugin: { label: '插件采集', inferred: false },
+}
+const PERSONA_DIM_LABEL = {
+  age: '年龄',
+  gender: '性别',
+  city: '城市',
+  consumption: '消费力',
+  interest: '兴趣',
+  price: '价格带',
+}
+const personaView = computed(() => {
+  const data = persona.value
+  if (!data) return null
+  const source = PERSONA_SOURCE[data.source] || {
+    label: data.source || '来源未标注',
+    inferred: false,
+  }
+  const confidence = Number(data.confidence)
+  return {
+    source,
+    confidenceText:
+      data.confidence === null || data.confidence === undefined || !Number.isFinite(confidence)
+        ? '—'
+        : ratioText(confidence),
+    modelVersion: data.modelVersion || '',
+  }
+})
+const personaGroups = computed(() => {
+  const dimensions = persona.value?.dimensions
+  const toItems = (list) =>
+    (Array.isArray(list) ? list : [])
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => {
+        const raw = Number(item.share)
+        const ratio = Number.isFinite(raw) ? Math.max(0, Math.min(raw > 1 ? raw / 100 : raw, 1)) : null
+        return {
+          label: String(item.label ?? item.value ?? item.name ?? '—'),
+          shareText: ratio === null ? '—' : ratioText(ratio),
+          width: ratio === null ? '0%' : `${(ratio * 100).toFixed(1)}%`,
+        }
+      })
+  const groups = []
+  if (Array.isArray(dimensions)) {
+    const items = toItems(dimensions)
+    if (items.length) groups.push({ key: 'default', label: '维度分布', items })
+  } else if (dimensions && typeof dimensions === 'object') {
+    Object.keys(dimensions).forEach((key) => {
+      const items = toItems(dimensions[key])
+      if (items.length) groups.push({ key, label: PERSONA_DIM_LABEL[key] || key, items })
+    })
+  }
+  return groups
+})
+
+const loadPersona = async () => {
+  const roomId = detail.value?.roomId || props.session?.roomId
+  if (!roomId) return
+  const seq = loadSeq
+  personaLoading.value = true
+  personaError.value = ''
+  try {
+    const data = await fetchPersona({ scope: 'room', scopeId: roomId })
+    if (seq !== loadSeq) return
+    persona.value = data?.persona || null
+  } catch (err) {
+    if (seq !== loadSeq) return
+    persona.value = null
+    personaError.value = describeApiError(err)
+  } finally {
+    if (seq === loadSeq) personaLoading.value = false
+  }
+}
+
 const reset = () => {
   detail.value = null
   error.value = ''
   loading.value = false
   loadSeq += 1
+  // 录屏 / 拆解 / 画像都按场次独立，关抽屉时清掉，避免下一场串数据
+  activeSection.value = 'products'
+  recordings.value = []
+  recordingsError.value = ''
+  recordingsDenied.value = false
+  writeDenied.value = false
+  bindingId.value = 0
+  selectedRecording.value = null
+  recordingDetail.value = null
+  segmentsError.value = ''
+  segmentVersion.value = ''
+  segmentSeq += 1
+  importResult.value = null
+  importError.value = ''
+  importPath.value = ''
+  persona.value = null
+  personaError.value = ''
 }
 
 const load = async () => {
@@ -993,6 +1920,10 @@ const load = async () => {
     )
     if (seq !== loadSeq) return
     detail.value = data
+    // 录屏与画像都是本地库读，不等用户切 tab；各自独立的三态，互不影响
+    activeSection.value = 'products'
+    loadRecordings()
+    loadPersona()
   } catch (err) {
     if (seq !== loadSeq) return
     detail.value = null
@@ -1392,12 +2323,276 @@ const load = async () => {
   }
 }
 
+/* 分组 tab：商品 / 人群 / 录屏与内容用分段按钮收口，避免抽屉过长 */
+.lsd__seg {
+  display: flex;
+  width: fit-content;
+  gap: 2px;
+  margin-top: 16px;
+  padding: 3px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-inset);
+}
+
+.lsd__seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--qc-radius-sm);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--qc-ink-2);
+  cursor: pointer;
+}
+
+.lsd__seg-btn:hover {
+  color: var(--qc-ink);
+}
+
+.lsd__seg-btn--active {
+  background: var(--qc-card);
+  color: var(--qc-ink);
+  box-shadow: inset 0 0 0 1px var(--qc-line-strong);
+}
+
+.lsd__seg-count {
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--qc-bg-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--qc-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 录屏与内容：列表 / 导入 / 拆解 / 画像四块用虚线分隔 */
+.lsd__rec {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lsd__rec-block + .lsd__rec-block {
+  padding-top: 12px;
+  border-top: 1px dashed var(--qc-line);
+}
+
+.lsd__rec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.lsd__rec-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--qc-ink);
+}
+
+.lsd__rec-file {
+  font-family: var(--qc-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--qc-ink-3);
+}
+
+.lsd__rec-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 2px;
+  font-size: 11.5px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__match-ok {
+  font-size: 11.5px;
+  color: var(--qc-ink-3);
+}
+
+.lsd__match-unmatched {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lsd__transcript {
+  display: block;
+  max-width: 560px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lsd__tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.lsd__import-row {
+  display: flex;
+  gap: 8px;
+}
+
+.lsd__import-row .el-input {
+  flex: 1;
+}
+
+.lsd__import-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+.lsd__import-error {
+  margin-top: 8px;
+}
+
+.lsd__import-result {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--qc-line);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-inset);
+  font-size: 11.5px;
+}
+
+.lsd__import-counts {
+  margin: 0;
+  font-weight: 700;
+  color: var(--qc-ink-2);
+}
+
+.lsd__import-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--qc-ink-2);
+}
+
+.lsd__import-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lsd__import-status {
+  color: var(--qc-ink-3);
+}
+
+.lsd__import-reason {
+  color: var(--qc-warning);
+}
+
+.lsd__rec-deny {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--qc-line-strong);
+  border-radius: var(--qc-radius-sm);
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+.lsd__version-select {
+  width: 150px;
+}
+
+.lsd__upload {
+  display: inline-flex;
+}
+
+/* 目标人群画像：AI 推断来源单独标注，不写成平台口径 */
+.lsd__persona-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 11.5px;
+  color: var(--qc-ink-2);
+}
+
+.lsd__persona-tip {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--qc-warning);
+}
+
+.lsd__persona-dims {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px 20px;
+  margin-top: 10px;
+}
+
+.lsd__persona-group-title {
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--qc-line);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--qc-ink);
+}
+
+.lsd__persona-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 11.5px;
+}
+
+.lsd__persona-label {
+  flex: none;
+  width: 64px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--qc-ink-2);
+}
+
+.lsd__persona-bar {
+  flex: 1;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--qc-bg-soft);
+}
+
+.lsd__persona-bar i {
+  display: block;
+  height: 100%;
+  background: var(--qc-ink-3);
+}
+
+.lsd__persona-share {
+  flex: none;
+  width: 56px;
+  text-align: right;
+  color: var(--qc-ink-2);
+}
+
 .lsd__notes {
   margin-top: 16px;
   padding-top: 10px;
   border-top: 1px dashed var(--qc-line);
 }
-
 .lsd__notes-title {
   margin: 0 0 6px;
   font-size: 12.5px;
