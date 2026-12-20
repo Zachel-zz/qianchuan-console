@@ -265,6 +265,27 @@
                   roomId {{ row.roomId }}
                   <template v-if="row.anchorNick"> · {{ row.anchorNick }}</template>
                 </span>
+                <!-- 轻量标识：有商品维度 / 有人群数据才显示，没有就整行不占位 -->
+                <span
+                  v-if="row.productCount > 0 || row.audienceAvailable"
+                  class="la__flags"
+                  data-testid="live-session-flags"
+                >
+                  <span
+                    v-if="row.productCount > 0"
+                    class="la__flag"
+                    :title="`本场有 ${row.productCount} 个商品维度记录，详情里可看商品表`"
+                  >
+                    商品 {{ row.productCount }}
+                  </span>
+                  <span
+                    v-if="row.audienceAvailable"
+                    class="la__flag"
+                    title="本场有直播间人群数据（城市 / 性别 / 年龄）"
+                  >
+                    人群
+                  </span>
+                </span>
               </div>
             </div>
           </template>
@@ -951,6 +972,25 @@ onUnmounted(() => {
   white-space: nowrap;
   font-size: 11px;
   color: var(--qc-ink-3);
+}
+
+/* 商品 / 人群标识：只占一小行，不撑宽直播间列 */
+.la__flags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.la__flag {
+  padding: 0 5px;
+  border: 1px solid var(--qc-line);
+  border-radius: 999px;
+  background: var(--qc-inset);
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--qc-ink-2);
+  white-space: nowrap;
 }
 
 .la__mismatch {

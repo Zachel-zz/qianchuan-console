@@ -312,6 +312,204 @@
           </div>
         </details>
 
+        <!-- 场次 × 商品：只有当日场次可得；历史场次 unavailable，绝不用 0 补 -->
+        <section class="panel lsd__drill" data-testid="live-session-products">
+          <div class="panel__head">
+            <h3 class="panel__title">
+              商品
+              <span class="tag-soft">{{ productTag }}</span>
+            </h3>
+            <span class="lsd__drill-meta">
+              <template v-if="productsAvailable">共 {{ products.length }} 个</template>
+              <template v-else>{{ productStatusText }}</template>
+              <template v-if="detail.productsFetchedAt">
+                · 取数 {{ formatUtcDateTime(detail.productsFetchedAt) }}
+              </template>
+            </span>
+          </div>
+
+          <div v-if="productsAvailable && productUnitUnknown" class="lsd__unit-note">
+            <el-icon><InfoFilled /></el-icon>
+            <span>
+              单位未标注：平台未返回金额 / 价格单位（productUnit=unknown），
+              表格按平台原值展示，未按元或分换算。
+            </span>
+          </div>
+
+          <el-table
+            v-if="productsAvailable"
+            :data="products"
+            size="small"
+            max-height="360"
+            row-key="productId"
+            data-testid="live-session-products-table"
+          >
+            <el-table-column label="封面" width="56">
+              <template #default="{ row }">
+                <ProductCover
+                  :advertiser-id="detail.advertiserId"
+                  :product-id="row.productId"
+                  :size="32"
+                  :radius="4"
+                  eager
+                />
+              </template>
+            </el-table-column>
+            <el-table-column label="商品 ID" min-width="132">
+              <template #default="{ row }">
+                <span class="mono">{{ row.productId }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="标题" min-width="200">
+              <template #default="{ row }">
+                <span class="lsd__material-title" :title="row.title || row.productId">
+                  {{ row.title || '未命名商品' }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column width="112" align="right">
+              <template #header>
+                消耗
+                <el-tooltip
+                  v-if="productUnitUnknown"
+                  content="单位未标注（productUnit=unknown），未做元/分换算"
+                  placement="top"
+                  :show-after="100"
+                >
+                  <el-icon class="lsd__unit-help"><InfoFilled /></el-icon>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span class="num">{{ unitValue(row.cost) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column width="112" align="right">
+              <template #header>
+                GMV
+                <el-tooltip
+                  v-if="productUnitUnknown"
+                  content="单位未标注（productUnit=unknown），未做元/分换算"
+                  placement="top"
+                  :show-after="100"
+                >
+                  <el-icon class="lsd__unit-help"><InfoFilled /></el-icon>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span class="num">{{ unitValue(row.gmv) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="ROI" width="82" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ roiText(row.roi) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="成交订单" width="96" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ countText(row.payOrderCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="讲解次数" width="96" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ countText(row.explainCount) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column width="112" align="right">
+              <template #header>
+                价格
+                <el-tooltip
+                  v-if="productUnitUnknown"
+                  content="单位未标注（productUnit=unknown），未做元/分换算"
+                  placement="top"
+                  :show-after="100"
+                >
+                  <el-icon class="lsd__unit-help"><InfoFilled /></el-icon>
+                </el-tooltip>
+              </template>
+              <template #default="{ row }">
+                <span class="num">{{ unitValue(row.price) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="库存" width="90" align="right">
+              <template #default="{ row }">
+                <span class="num">{{ countText(row.inventory) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="上架/绑定时间" width="150">
+              <template #default="{ row }">
+                <span class="num">{{ displayTime(row.bindTime) }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <!-- 未就绪：历史场次 / 拉取失败 / 平台返回空 / 尚未拉取 分开说，都不显示 0 -->
+          <div v-else class="panel__body" data-testid="live-session-products-state">
+            <div class="lsd__state">
+              <p class="lsd__state-title">{{ productStateTitle }}</p>
+              <p class="lsd__state-desc">{{ productStateDesc }}</p>
+              <p v-if="productErrorMeta" class="lsd__state-meta">{{ productErrorMeta }}</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- 直播间人群：城市 / 性别 / 年龄，进入与成交人数 + 占比 -->
+        <section class="panel lsd__drill" data-testid="live-session-audience">
+          <div class="panel__head">
+            <h3 class="panel__title">
+              人群
+              <span class="tag-soft">城市 / 性别 / 年龄</span>
+            </h3>
+            <span class="lsd__drill-meta">
+              <template v-if="audienceAvailable">
+                采集 {{ formatUtcDateTime(audience.capturedAt) }}
+              </template>
+              <template v-else>— 不可用</template>
+            </span>
+          </div>
+
+          <div v-if="!audienceAvailable" class="panel__body" data-testid="live-session-audience-state">
+            <div class="lsd__state">
+              <p class="lsd__state-title">— 不可用</p>
+              <p class="lsd__state-desc">{{ audienceMessage }}</p>
+            </div>
+          </div>
+
+          <div v-else class="panel__body lsd__aud" data-testid="live-session-audience-table">
+            <div v-for="group in audienceGroups" :key="group.key" class="lsd__aud-group">
+              <div class="lsd__aud-head">
+                <span class="lsd__aud-title">{{ group.label }}</span>
+                <span class="lsd__aud-total">
+                  进入 {{ group.totalEnter }} · 成交 {{ group.totalPay }}
+                </span>
+              </div>
+              <table class="lsd__aud-table">
+                <thead>
+                  <tr>
+                    <th>取值</th>
+                    <th class="num">进入人数</th>
+                    <th class="num">成交人数</th>
+                    <th class="num">进入占比</th>
+                    <th class="num">成交占比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="item in group.items" :key="item.label">
+                    <td>{{ item.label }}</td>
+                    <td class="num">{{ countText(item.enter) }}</td>
+                    <td class="num">{{ countText(item.pay) }}</td>
+                    <td class="num">{{ ratioText(item.enterShare) }}</td>
+                    <td class="num">{{ ratioText(item.payShare) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="lsd__aud-note">
+              人群为最新一次快照（每场按需拉取）；占比按同维度同事件现算。
+              某一侧人数或占比缺失时显示「—」，不用 0 填。
+            </p>
+          </div>
+        </section>
+
         <section class="lsd__notes">
           <h4 class="lsd__notes-title">口径与说明</h4>
           <ul class="lsd__notes-list">
@@ -372,6 +570,7 @@
 import { computed, ref } from 'vue'
 
 import MaterialCover from '@/components/common/MaterialCover.vue'
+import ProductCover from '@/components/common/ProductCover.vue'
 import { fetchLiveAnalysisSession } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import {
@@ -381,7 +580,7 @@ import {
   formatRoi,
   formatUtcDateTime,
 } from '@/utils/format'
-import { WarningFilled } from '@element-plus/icons-vue'
+import { InfoFilled, WarningFilled } from '@element-plus/icons-vue'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -637,6 +836,132 @@ const mismatchText = computed(() => {
 })
 
 const materials = computed(() => detail.value?.materials || [])
+
+// ---------- 场次 × 商品 ----------
+const products = computed(() => detail.value?.products || [])
+const productsStatus = computed(() => detail.value?.productsStatus || 'not_pulled')
+// available=false 一律不渲染表格，也不把「0 个」当成取数结果
+const productsAvailable = computed(
+  () => detail.value?.productsAvailable === true && products.value.length > 0,
+)
+const PRODUCT_STATUS_LABEL = {
+  ok: '已就绪',
+  not_pulled: '尚未拉取',
+  empty: '平台返回空',
+  unavailable: '历史场次不可用',
+  error: '拉取失败',
+}
+const productStatusText = computed(
+  () => PRODUCT_STATUS_LABEL[productsStatus.value] || productsStatus.value,
+)
+const productTag = computed(() =>
+  productsAvailable.value ? '平台商品维度' : productStatusText.value,
+)
+// product_list 没有金额单位：unknown 时只展示平台原值，绝不按元/分换算
+const productUnitUnknown = computed(() => {
+  const unit = detail.value?.productUnit
+  return !unit || unit === 'unknown'
+})
+const unitValue = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) return '—'
+  return formatMoney(number)
+}
+const countText = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) return '—'
+  return formatNumber(number)
+}
+const roiText = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) return '—'
+  return formatRoi(number)
+}
+// 占比：真实 0 显示 0.00%，只有缺失才显示「—」
+const ratioText = (value) => {
+  const number = Number(value)
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) return '—'
+  return `${formatMoney(number * 100, 2)}%`
+}
+const productEmpty = computed(
+  () =>
+    productsStatus.value === 'empty' ||
+    (productsStatus.value === 'ok' && !products.value.length),
+)
+const productStateTitle = computed(() => {
+  if (productsStatus.value === 'unavailable') return '历史场次商品维度不可用（已实测一次）'
+  if (productsStatus.value === 'error') return '商品维度拉取失败'
+  if (productEmpty.value) return '平台返回空：本场没有商品维度记录'
+  return '尚未拉取商品维度'
+})
+const productStateDesc = computed(() => {
+  const message = detail.value?.productsMessage || ''
+  if (productsStatus.value === 'unavailable') {
+    return (
+      message ||
+      '商品接口 product_list 没有 date_time，只有当日场次能按场取到商品；历史场次不做回补，也不按 0 个商品计。'
+    )
+  }
+  if (productsStatus.value === 'error') {
+    return message || '平台接口返回失败，商品表暂不可用；显示「—」不代表 0。'
+  }
+  if (productEmpty.value) {
+    return message || '接口调用成功但没有返回商品行；这不等于「本场 0 个商品消耗」。'
+  }
+  return message || '打开详情时会按需补齐商品维度，稍后重试或等后台同步完成。'
+})
+// 错误里带平台 code / request_id（后端返回了才展示，不自己编）
+const productErrorMeta = computed(() => {
+  const data = detail.value || {}
+  const parts = []
+  const code = data.productsCode ?? data.productsPlatformCode
+  const requestId = data.productsRequestId
+  if (code !== null && code !== undefined && code !== '') parts.push(`平台 code=${code}`)
+  if (requestId) parts.push(`request_id=${requestId}`)
+  return parts.join(' · ')
+})
+
+// ---------- 直播间人群 ----------
+const audience = computed(() => detail.value?.audience || {})
+const AUDIENCE_STATUS_LABEL = {
+  ok: '已就绪',
+  not_pulled: '尚未拉取',
+  empty: '接口返回空',
+  unavailable: '历史场次不可用',
+  error: '拉取失败',
+}
+const AUDIENCE_GROUPS = [
+  { key: 'city', label: '城市' },
+  { key: 'gender', label: '性别' },
+  { key: 'age', label: '年龄' },
+]
+const audienceGroups = computed(() => {
+  const data = audience.value
+  return AUDIENCE_GROUPS.map((group) => {
+    const items = Array.isArray(data[group.key]) ? data[group.key] : []
+    const totals = data.totals?.[group.key] || {}
+    return {
+      key: group.key,
+      label: group.label,
+      items,
+      totalEnter: countText(totals.enter),
+      totalPay: countText(totals.pay),
+    }
+  }).filter((group) => group.items.length)
+})
+// available=false 一律「— 不可用」，不渲染 0 行
+const audienceAvailable = computed(() => {
+  if (detail.value?.audienceAvailable === false) return false
+  return audience.value.available === true && audienceGroups.value.length > 0
+})
+const audienceMessage = computed(() => {
+  const status = audience.value.status || detail.value?.audienceStatus || 'not_pulled'
+  const label = AUDIENCE_STATUS_LABEL[status] || status
+  return (
+    [label, audience.value.message].filter(Boolean).join('；') ||
+    '直播间人群接口暂未返回数据'
+  )
+})
 
 const reset = () => {
   detail.value = null
@@ -944,6 +1269,127 @@ const load = async () => {
   background: var(--qc-bg-soft);
   font-size: 10px;
   color: var(--qc-ink-3);
+}
+
+/* 商品：单位未标注提示 + 未就绪四态（历史/失败/空/未拉取） */
+.lsd__unit-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 14px 8px;
+  padding: 6px 10px;
+  border: 1px solid rgba(162, 98, 0, 0.3);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-warning-soft);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qc-warning);
+}
+
+.lsd__unit-help {
+  margin-left: 2px;
+  font-size: 11px;
+  color: var(--qc-ink-3);
+  cursor: help;
+  vertical-align: -1px;
+}
+
+.lsd__state {
+  padding: 10px 2px;
+}
+
+.lsd__state-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--qc-ink-2);
+}
+
+.lsd__state-desc {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+.lsd__state-meta {
+  margin: 6px 0 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--qc-ink-3);
+}
+
+/* 人群：城市 / 性别 / 年龄三组并排，窄屏自动单列 */
+.lsd__aud {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.lsd__aud-group {
+  min-width: 0;
+}
+
+.lsd__aud-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--qc-line);
+}
+
+.lsd__aud-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--qc-ink);
+}
+
+.lsd__aud-total {
+  font-size: 10.5px;
+  color: var(--qc-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.lsd__aud-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.lsd__aud-table th,
+.lsd__aud-table td {
+  padding: 3px 4px;
+  text-align: left;
+  font-weight: 400;
+  color: var(--qc-ink-2);
+  border-bottom: 1px dashed var(--qc-line);
+}
+
+.lsd__aud-table th {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--qc-ink-3);
+}
+
+.lsd__aud-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.lsd__aud-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: var(--qc-ink-3);
+}
+
+@media (max-width: 1100px) {
+  .lsd__aud {
+    grid-template-columns: 1fr;
+  }
 }
 
 .lsd__notes {
