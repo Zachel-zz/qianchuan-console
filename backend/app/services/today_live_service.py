@@ -267,6 +267,50 @@ def _last_delivery_ok_event(db, advertiser_id: str) -> LivePlanStatusEvent | Non
     ).first()
 
 
+def _close_absent_sessions(
+    db, advertiser_id: str, day: date, seen_room_ids: set[str], *, min_age_hours: int = 2
+) -> int:
+    """消失即收尾：今日仍在 LIVING、但平台本次列表已不再返回的场次标 FINISH。
+
+    today_live/room/get 默认返回 LIVING + FINISH，正常下播会带 FINISH 行并被
+    `_apply_sessions` 更新；这里兜底平台「整场消失」的情况，否则 DB 会永久停在
+    LIVING，直播大屏会一直拉旧场。只收尾开播超过 min_age_hours 的场次，
+    避免平台偶发空列表把刚开播的场次误关。不伪造 end_time，只改状态并留原因。
+    """
+    cutoff = utcnow() - timedelta(hours=min_age_hours)
+    closed = 0
+
+    def _apply() -> None:
+        nonlocal closed
+        closed = 0
+        rows = db.scalars(
+            select(DimLiveRoomSession).where(
+                DimLiveRoomSession.advertiser_id == advertiser_id,
+                DimLiveRoomSession.stat_date == day,
+                DimLiveRoomSession.room_status == "LIVING",
+            )
+        ).all()
+        for row in rows:
+            if row.room_id in seen_room_ids:
+                continue
+            if row.room_start_at is not None and row.room_start_at > cutoff:
+                continue
+            row.room_status = "FINISH"
+            row.end_time_raw = row.end_time_raw or "platform_absent"
+            row.fetched_at = utcnow()
+            closed += 1
+            logger.info(
+                "场次消失收尾 advertiser_id=%s room_id=%s 开播=%s（列表已不再返回，标 FINISH）",
+                advertiser_id,
+                row.room_id,
+                row.room_start_at,
+            )
+
+    if run_write(db, _apply, label="场次消失收尾"):
+        return closed
+    return 0
+
+
 def _apply_sessions(db, advertiser_id: str, items: list[dict], day: date) -> tuple[int, int]:
     """今日场次 upsert：同一 room + 同一天 + 开播时间相差 <=30 分钟视为同一场。"""
     created = 0
@@ -429,7 +473,8 @@ def _sync_day(
             rooms[room_id] = row
     if not rooms:
         # 当天没有 LIVING / FINISH 场次是正常空结果，不写进 errors（避免被记成同步失败）
-        return {**base, "errors": errors, **platform_error}
+        closed = _close_absent_sessions(db, advertiser_id, day, set())
+        return {**base, "errors": errors, "closed": closed, **platform_error}
 
     last_event = _last_delivery_ok_event(db, advertiser_id)
     items: list[dict] = []
@@ -497,11 +542,13 @@ def _sync_day(
             }
         )
     created, updated = _apply_sessions(db, advertiser_id, items, day)
+    closed = _close_absent_sessions(db, advertiser_id, day, set(rooms))
     return {
         **base,
         "rooms": len(items),
         "created": created,
         "updated": updated,
+        "closed": closed,
         "platformStarts": platform_starts,
         "errors": errors,
         "status": SourceStatus.OK if items else SourceStatus.EMPTY,
@@ -1058,6 +1105,8 @@ def sync_today_metrics(
 # ---------------------------------------------------------------------------
 
 ACCOUNTS_CACHE_TTL_SECONDS = 30
+# 平台失败时，上次成功「在播」结果最多沿用的时长；超过就不再当在播（避免旧场常驻）
+BOARD_STALE_MAX_SECONDS = 15 * 60
 # 手动刷新（refresh=true）最短间隔：与整屏一致，避免前端连点把上游打满
 BOARD_ACCOUNTS_MANUAL_MIN_SECONDS = 10
 
@@ -1090,11 +1139,17 @@ def _account_aweme_ids(account: Advertiser, db, token: str) -> tuple[list[str], 
 
 
 def _collect_account_live(account: Advertiser, day: date, token: str, db) -> tuple[dict | None, list[dict]]:
-    """单账户：today_live/room/get 找 LIVING 场次，detail/get 取实际开播。
+    """单账户：today_live/room/get 找 LIVING 场次，detail/get 取实际开播/结束。
 
     返回 (在播账户项 or None, 错误列表)；同一账户多个 LIVING 场次取开播最早的那场。
+
+    在播判定不只信 `room_status=LIVING`：平台可能返回陈旧的 LIVING 行，
+    必须用 detail 的 `end_time` 与当前北京时间交叉校验；`end_time` 已过、
+    detail 状态为 FINISH、开播时间在未来（>5 分钟）都排除。每个候选都写
+    `直播大屏在播判定` 日志（account/room/status/start/end/是否计入/原因）。
     """
     advertiser_id = account.advertiser_id
+    now_local = bj_now()
     aweme_ids, aweme_error = _account_aweme_ids(account, db, token)
     if aweme_error:
         return None, [
@@ -1121,26 +1176,63 @@ def _collect_account_live(account: Advertiser, day: date, token: str, db) -> tup
             )
             continue
         for row in fetched.get("rows") or []:
-            if str(row.get("room_status") or "").upper() != "LIVING":
-                continue
             room_id = str(row.get("room_id") or "").strip()
-            if not room_id:
-                continue
-            detail = fetch_room_detail(advertiser_id, room_id, token)
-            detail_data = detail.get("data") or {}
-            if detail.get("status") == SourceStatus.ERROR:
-                # 详情失败不丢场次：退回列表 start_time（是创建时间，非实际开播），并标明
-                errors.append(
-                    _account_errors(
-                        advertiser_id,
-                        "room_detail",
-                        detail.get("platformMessage") or "today_live/room/detail/get 调用失败",
-                    )
-                )
-            detail_start = str(detail_data.get("start_time") or "").strip()
+            platform_status = str(row.get("room_status") or "").upper()
             list_start = str(row.get("start_time") or "").strip()
-            start_local = _parse_bj_time(detail_start) or _parse_bj_time(list_start)
-            basis = "platform_detail" if _parse_bj_time(detail_start) else "today_live_list"
+            list_end = str(row.get("end_time") or "").strip()
+            reason = ""
+            detail_data: dict = {}
+            detail_start_text = ""
+            end_text = list_end
+            if not room_id:
+                reason = "room_id 为空"
+            elif platform_status != "LIVING":
+                reason = f"平台状态 {platform_status or '-'} 非 LIVING"
+            else:
+                detail = fetch_room_detail(advertiser_id, room_id, token)
+                detail_data = detail.get("data") or {}
+                if detail.get("status") == SourceStatus.ERROR:
+                    # 详情失败不丢场次：退回列表 start_time（是创建时间，非实际开播），并标明
+                    errors.append(
+                        _account_errors(
+                            advertiser_id,
+                            "room_detail",
+                            detail.get("platformMessage") or "today_live/room/detail/get 调用失败",
+                        )
+                    )
+                detail_status = str(detail_data.get("room_status") or "").upper()
+                detail_start_text = str(detail_data.get("start_time") or "").strip()
+                end_text = str(detail_data.get("end_time") or list_end or "").strip()
+                if detail_status == "FINISH":
+                    reason = "detail 状态 FINISH"
+                elif platform_status != "LIVING":
+                    reason = f"平台状态 {platform_status or '-'} 非 LIVING"
+            start_local = _parse_bj_time(detail_start_text) or _parse_bj_time(list_start)
+            end_local = _parse_bj_time(end_text)
+            if end_local is not None and start_local is not None and end_local < start_local:
+                end_local = None
+            if not reason:
+                if end_local is not None and end_local <= now_local:
+                    reason = f"end_time {end_local:%H:%M} 已过当前 {now_local:%H:%M}"
+                elif start_local is not None and start_local > now_local + timedelta(minutes=5):
+                    reason = f"开播时间 {start_local:%H:%M} 在未来"
+                elif start_local is None:
+                    reason = "缺少可解析的开播时间"
+            counted = not reason
+            logger.info(
+                "直播大屏在播判定 advertiser_id=%s room_id=%s platform_status=%s "
+                "start=%s end=%s counted=%s reason=%s",
+                advertiser_id,
+                room_id or "-",
+                platform_status or "-",
+                start_local.strftime("%Y-%m-%d %H:%M:%S") if start_local else "-",
+                end_local.strftime("%Y-%m-%d %H:%M:%S") if end_local else "-",
+                counted,
+                reason or "在播",
+            )
+            if not counted:
+                continue
+            basis = "platform_detail" if _parse_bj_time(detail_start_text) else "today_live_list"
             candidate = {
                 "advertiserId": advertiser_id,
                 "advertiserName": account.name or "",
@@ -1150,9 +1242,12 @@ def _collect_account_live(account: Advertiser, day: date, token: str, db) -> tup
                 if (account.aweme_avatar or aweme_id)
                 else "",
                 "roomId": room_id,
-                "startAt": start_local.strftime("%Y-%m-%d %H:%M:%S") if start_local else None,
+                "startAt": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+                "endAt": end_local.strftime("%Y-%m-%d %H:%M:%S") if end_local else None,
                 "startAtBasis": basis,
                 "status": "LIVING",
+                "platformRoomStatus": platform_status,
+                "observedAt": now_local.strftime("%Y-%m-%d %H:%M:%S"),
                 "degraded": False,
             }
             if best is None or (
@@ -1160,6 +1255,33 @@ def _collect_account_live(account: Advertiser, day: date, token: str, db) -> tup
             ):
                 best, best_local = candidate, start_local
     return best, errors
+
+
+def _stale_account_still_live(item: dict, now_local: datetime) -> bool:
+    """平台失败时，上次成功结果还能不能当「在播」用（保守，不让旧 LIVING 复活）。
+
+    - endAt 已过 → 不能；
+    - 缓存超过 15 分钟 → 不能（无法证明还在播）；
+    - 开播超过 24 小时 → 不能（跨天旧场）。
+    """
+    if str(item.get("status") or "").upper() != "LIVING":
+        return False
+    end_text = str(item.get("endAt") or "").strip()
+    end_local = _parse_bj_time(end_text) if end_text else None
+    if end_local is not None and end_local <= now_local:
+        return False
+    cached_at = str(item.get("cachedAt") or "").strip()
+    if cached_at:
+        try:
+            age = (utcnow() - datetime.fromisoformat(cached_at)).total_seconds()
+        except ValueError:
+            return False
+        if age > BOARD_STALE_MAX_SECONDS:
+            return False
+    start_local = _parse_bj_time(str(item.get("startAt") or ""))
+    if start_local is not None and (now_local - start_local).total_seconds() > 24 * 3600:
+        return False
+    return True
 
 
 def _accounts_response(
@@ -1243,16 +1365,20 @@ def live_board_accounts(db, advertiser_ids: list[str], refresh: bool = False) ->
         live_ids = {item["advertiserId"] for item in items}
         errored = {row["advertiserId"] for row in errors}
         merged = list(items)
+        now_local = bj_now()
         for advertiser_id in ids:
             if advertiser_id in live_ids or advertiser_id not in errored:
                 continue
             last = _ACCOUNTS_LAST_OK.get(advertiser_id)
-            if last:
+            if last and _stale_account_still_live(last, now_local):
                 # 平台失败：保留上次成功结果，标 degraded，绝不清空列表
                 merged.append({**last, "degraded": True})
+            elif last:
+                # 上次成功已结束/过期：不能拿旧 LIVING 继续当在播，直接丢弃
+                _ACCOUNTS_LAST_OK.pop(advertiser_id, None)
         merged.sort(key=lambda item: (item.get("startAt") or "9999", item["advertiserId"]))
         for item in items:
-            _ACCOUNTS_LAST_OK[item["advertiserId"]] = item
+            _ACCOUNTS_LAST_OK[item["advertiserId"]] = {**item, "cachedAt": utcnow().isoformat(timespec="seconds")}
         value = {
             "accounts": merged,
             "errors": errors,

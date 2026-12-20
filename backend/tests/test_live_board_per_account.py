@@ -21,9 +21,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  注册全部 ORM 表
+from app.core.clock import utcnow
 from app.datasource.base import SourceStatus
 from app.db.base import Base
 from app.models.advertising import Advertiser
+from app.models.live_analysis import DimLiveRoomSession
 from app.services import live_board_service, material_board_service, today_live_service
 
 
@@ -92,8 +94,16 @@ def _clean_state():
 # ---------------------------------------------------------------------------
 
 
-def _patch_accounts_platform(monkeypatch, *, living: dict, detail_start: dict, failure: str = ""):
+def _patch_accounts_platform(
+    monkeypatch,
+    *,
+    living: dict,
+    detail_start: dict,
+    detail_end: dict | None = None,
+    failure: str = "",
+):
     monkeypatch.setattr(today_live_service, "resolve_access_token", lambda db: "token")
+    detail_end = detail_end or {}
 
     def fake_rooms(advertiser_id, aweme_id, day, token, room_status="ALL", ad_status="ALL"):
         if failure:
@@ -124,7 +134,11 @@ def _patch_accounts_platform(monkeypatch, *, living: dict, detail_start: dict, f
             }
         return {
             "status": SourceStatus.OK,
-            "data": {"start_time": detail_start[room_id], "room_status": "LIVING"},
+            "data": {
+                "start_time": detail_start[room_id],
+                "end_time": detail_end.get(room_id, ""),
+                "room_status": "LIVING",
+            },
             "errors": [],
         }
 
@@ -244,6 +258,12 @@ def room_env(monkeypatch, engine, db):
         return _canned_room(account.advertiser_id)
 
     monkeypatch.setattr(live_board_service, "_build_room", fake_build)
+    # 单卡在播判定单独测；缓存/冷却/超时用例默认视为在播，避免每个用例都打平台
+    monkeypatch.setattr(
+        live_board_service,
+        "_room_live_gate",
+        lambda db, aid: {"live": True, "reason": "", "degraded": False, "entry": {}},
+    )
     return {"calls": calls, "db": db}
 
 
@@ -494,3 +514,118 @@ def test_room_card_expired_cache_still_used_on_timeout(monkeypatch, room_env):
 def test_accounts_helper_keeps_timedelta_import_used():
     """保证测试文件自身的时间工具可用（避免误删 import 后静默通过）。"""
     assert datetime(2026, 12, 20) + timedelta(days=1) == datetime(2026, 12, 21)
+
+
+# ---------------------------------------------------------------------------
+# 在播判定：不信陈旧 LIVING，用 start/end 与当前时间交叉校验
+# ---------------------------------------------------------------------------
+
+
+def test_accounts_excludes_living_row_with_end_time_passed(monkeypatch, db):
+    """平台返回 LIVING 但 detail 的 end_time 已过：必须排除，不能当在播。"""
+    now = today_live_service.bj_now()
+    start = (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+    end = (now - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+    _patch_accounts_platform(
+        monkeypatch,
+        living={"A": [_living_row("r-a", start=start)], "B": []},
+        detail_start={"r-a": start},
+        detail_end={"r-a": end},
+    )
+    payload = today_live_service.live_board_accounts(db, ["A"])
+    assert payload["accounts"] == []
+    assert payload["errors"] == []
+
+
+def test_accounts_keeps_living_row_with_future_end_and_exposes_end(monkeypatch, db):
+    now = today_live_service.bj_now()
+    start = (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    end = (now + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+    _patch_accounts_platform(
+        monkeypatch,
+        living={"A": [_living_row("r-a", start=start)]},
+        detail_start={"r-a": start},
+        detail_end={"r-a": end},
+    )
+    payload = today_live_service.live_board_accounts(db, ["A"])
+    assert [item["advertiserId"] for item in payload["accounts"]] == ["A"]
+    assert payload["accounts"][0]["endAt"] == end
+    assert payload["accounts"][0]["platformRoomStatus"] == "LIVING"
+
+
+def test_accounts_does_not_revive_stale_living_after_end(monkeypatch, db):
+    """平台报错时，上次成功已过 end_time 的结果不能再当在播复活。"""
+    now = today_live_service.bj_now()
+    today_live_service._ACCOUNTS_LAST_OK["A"] = {
+        "advertiserId": "A",
+        "roomId": "r-a",
+        "status": "LIVING",
+        "startAt": (now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"),
+        "endAt": (now - timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S"),
+        "cachedAt": utcnow().isoformat(timespec="seconds"),
+    }
+    _patch_accounts_platform(
+        monkeypatch,
+        living={"A": []},
+        detail_start={},
+        failure="code=50000 平台内部错误 request_id=rid-x",
+    )
+    payload = today_live_service.live_board_accounts(db, ["A"])
+    assert payload["accounts"] == []
+    assert payload["errors"][0]["code"] == 50000
+
+
+def test_room_card_not_live_returns_null_room_with_reason(monkeypatch, room_env):
+    """非在播账户：room=null + reason，不返回旧缓存卡片。"""
+    db = room_env["db"]
+    live_board_service.build_room_card(db, "A")
+    monkeypatch.setattr(
+        live_board_service,
+        "_room_live_gate",
+        lambda db, aid: {
+            "live": False,
+            "degraded": False,
+            "reason": "平台未返回在播场次（可能已下播）",
+            "entry": None,
+        },
+    )
+    payload = live_board_service.build_room_card(db, "A", refresh=True)
+    assert payload["room"] is None
+    assert payload["notLive"] is True
+    assert "已下播" in payload["reason"]
+    assert payload["errors"][0]["stage"] == "not_live"
+    assert room_env["calls"] == ["A"]  # 没有再触发平台建卡
+
+
+def test_close_absent_sessions_marks_old_living_finish(db):
+    """消失即收尾：平台列表不再返回的旧 LIVING 场次标 FINISH。"""
+    old_start = utcnow() - timedelta(hours=3)
+    db.add(
+        DimLiveRoomSession(
+            advertiser_id="A",
+            room_id="r-old",
+            room_start_at=old_start,
+            stat_date=today_live_service.bj_today(),
+            room_status="LIVING",
+        )
+    )
+    db.add(
+        DimLiveRoomSession(
+            advertiser_id="A",
+            room_id="r-new",
+            room_start_at=utcnow() - timedelta(minutes=10),
+            stat_date=today_live_service.bj_today(),
+            room_status="LIVING",
+        )
+    )
+    db.commit()
+    closed = today_live_service._close_absent_sessions(db, "A", today_live_service.bj_today(), set())
+    assert closed == 1
+    rows = {
+        row.room_id: row
+        for row in db.query(DimLiveRoomSession).filter(DimLiveRoomSession.advertiser_id == "A").all()
+    }
+    assert rows["r-old"].room_status == "FINISH"
+    assert rows["r-old"].end_time_raw == "platform_absent"
+    # 刚开播 10 分钟的场次不收尾，避免平台偶发空列表误关
+    assert rows["r-new"].room_status == "LIVING"

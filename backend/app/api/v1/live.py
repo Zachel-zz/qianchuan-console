@@ -94,7 +94,8 @@ def get_live_board_accounts(
 
 @router.get("/dashboard/live-board/room")
 def get_live_board_room(
-    advertiser_id: str = Query(..., description="账户 ID"),
+    advertiser_id: str | None = Query(None, description="账户 ID"),
+    advertiserId: str | None = Query(None, description="兼容前端驼峰参数名"),
     refresh: bool = Query(
         False, description="跳过 45 秒缓存强制重算；10 秒内重复传只回缓存（防叠刷）"
     ),
@@ -106,14 +107,20 @@ def get_live_board_room(
     """单账户大屏卡片：与 /live-board 的 rooms[] 同结构，只等待这一个账户。
 
     每账户 45 秒缓存、10 秒手动刷新节流、画面冷却按账户独立；同一账户并发请求合并为
-    一次构建（single-flight），不同账户互不阻塞。
+    一次构建（single-flight），不同账户互不阻塞。非在播账户返回 room=null + reason。
+
+    兼容 `advertiser_id` 与 `advertiserId` 两种参数名：此前前端传驼峰导致 422
+    `Field required`，卡片一直「尚未更新」。
     """
-    allowed = scoped_ids(db, user, advertiser_id)
-    if advertiser_id not in allowed:
+    resolved = (advertiser_id or advertiserId or "").strip()
+    if not resolved:
+        raise HTTPException(status_code=422, detail="缺少账户参数 advertiser_id")
+    allowed = scoped_ids(db, user, resolved)
+    if resolved not in allowed:
         raise HTTPException(status_code=403, detail="无权访问该账户")
     try:
         return live_board_service.build_room_card(
-            db, advertiser_id, material_sort, material_limit, refresh
+            db, resolved, material_sort, material_limit, refresh
         )
     except live_board_service.BoardBusyError as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc

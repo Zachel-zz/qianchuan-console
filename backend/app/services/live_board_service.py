@@ -3433,6 +3433,7 @@ def _room_card_payload(
     stale: bool = False,
     throttled: bool = False,
     errors: list[dict] | None = None,
+    reason: str = "",
 ) -> dict:
     """单账户响应：room 与整屏 rooms[] 同结构，另带刷新/冷却元数据。"""
     now = utcnow()
@@ -3466,7 +3467,60 @@ def _room_card_payload(
         "cooldown": {"source": "live_screen", **cooldown},
         "screenStatus": screen_status,
         "errors": errors or [],
+        "reason": reason,
+        "notLive": room is None and bool(reason),
     }
+
+
+def _room_live_gate(db, advertiser_id: str) -> dict:
+    """单账户在播判定：复用 /live-board/accounts 的平台口径，不信旧卡片缓存。
+
+    返回 {"live": bool, "reason": str, "degraded": bool, "entry": dict|None}。
+    平台失败时宁可返回 room=null + 原因，也不拿旧 LIVING 卡片当在播。
+    """
+    try:
+        payload = today_live_service.live_board_accounts(db, [advertiser_id], False)
+    except Exception as exc:  # noqa: BLE001 - 判定失败只降级这一张卡
+        logger.warning("大屏在播判定失败 advertiser_id=%s：%s", advertiser_id, exc)
+        return {"live": False, "degraded": True, "reason": f"在播判定失败：{exc}", "entry": None}
+    entry = next(
+        (
+            item
+            for item in (payload.get("accounts") or [])
+            if str(item.get("advertiserId") or "") == advertiser_id
+        ),
+        None,
+    )
+    if entry is None:
+        errors = payload.get("errors") or []
+        message = str((errors[0] or {}).get("message") or "").strip()
+        reason = message or "平台未返回在播场次（可能已下播或本场已结束）"
+        logger.info(
+            "直播大屏在播判定 advertiser_id=%s counted=False reason=%s cacheAge=%s",
+            advertiser_id,
+            reason,
+            payload.get("cacheAgeSeconds"),
+        )
+        return {
+            "live": False,
+            "degraded": bool(errors),
+            "reason": reason,
+            "entry": None,
+        }
+    if entry.get("degraded"):
+        reason = "平台查询失败，上次在播结果已不可用（超过沿用窗口），未计入在播"
+        logger.info("直播大屏在播判定 advertiser_id=%s counted=False reason=%s", advertiser_id, reason)
+        return {"live": False, "degraded": True, "reason": reason, "entry": entry}
+    logger.info(
+        "直播大屏在播判定 advertiser_id=%s room_id=%s start=%s end=%s counted=True "
+        "cacheAge=%s",
+        advertiser_id,
+        entry.get("roomId"),
+        entry.get("startAt"),
+        entry.get("endAt"),
+        payload.get("cacheAgeSeconds"),
+    )
+    return {"live": True, "degraded": False, "reason": "", "entry": entry}
 
 
 def build_room_card(
@@ -3481,7 +3535,20 @@ def build_room_card(
     - 每账户 45 秒缓存；refresh=true 时 10 秒内重复只回缓存（refreshThrottled）；
     - 同账户同参数 single-flight，不同账户各自构建、互不阻塞；
     - 构建超时/失败时回退该账户上一次成功卡片并标 stale，没有缓存则 room=null + errors。
+    - 先做平台口径在播判定：非在播/无场次直接回 room=null + reason，不返回旧缓存卡片。
     """
+    gate = _room_live_gate(db, advertiser_id)
+    if not gate["live"]:
+        # 不用旧缓存冒充在播：room 明确为 null，前端展示无数据卡片
+        return _room_card_payload(
+            None,
+            advertiser_id,
+            stale=False,
+            errors=[
+                _room_card_error(advertiser_id, "not_live", gate["reason"] or "当前不在播")
+            ],
+            reason=gate["reason"] or "当前不在播",
+        )
     sort = material_sort if material_sort in material_board_service.SORT_FIELDS else "cost"
     limit = max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT))
     key = _room_card_key(advertiser_id, sort, limit)
