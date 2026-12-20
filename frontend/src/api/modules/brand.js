@@ -46,30 +46,6 @@ export const unbindBrandAweme = (brandId, awemeId, config = {}) =>
     ...writeConfig(config),
   })
 
-export const bindAwemeHost = (brandId, awemeId, payload, config = {}) =>
-  request.post(
-    `${BASE}/${brandId}/awemes/${encodeURIComponent(awemeId)}/hosts`,
-    payload,
-    writeConfig(config),
-  )
-
-export const updateAwemeHost = (brandId, awemeId, hostId, payload, config = {}) =>
-  request.patch(
-    `${BASE}/${brandId}/awemes/${encodeURIComponent(awemeId)}/hosts/${encodeURIComponent(hostId)}`,
-    payload,
-    writeConfig(config),
-  )
-
-export const unbindAwemeHost = (brandId, awemeId, hostId, config = {}) =>
-  request.delete(
-    `${BASE}/${brandId}/awemes/${encodeURIComponent(awemeId)}/hosts/${encodeURIComponent(hostId)}`,
-    writeConfig(config),
-  )
-
-// 主播台账沿用既有接口（live_host 唯一权威），绑定弹窗只读选择
-export const fetchLiveHosts = (params, config = {}) =>
-  request.get('/live-hosts', { ...readConfig(params), ...config })
-
 /**
  * 统一错误语义（设计稿 §2.3 / §7 风险）：
  * - 404：后端品牌接口尚未合入，给「接口未就绪」空态，不伪装成「暂无品牌」

@@ -4,7 +4,7 @@
       <div>
         <h1 class="page__title">品牌管理</h1>
         <p class="page__subtitle">
-          品牌基础信息与画像来自《四大服饰品牌详细画像报告》；抖音号与主播在本模块维护绑定关系。
+          品牌基础信息与画像来自《四大服饰品牌详细画像报告》；抖音号在本模块维护绑定关系，主播在「主播信息库」独立维护，不绑定品牌。
           抖音号计数为接口返回的真实值，0 表示确实没有抖音号，不按缺数处理。
         </p>
       </div>
@@ -62,7 +62,6 @@
           <el-option label="已归档" value="archived" />
           <el-option label="全部状态" value="all" />
         </el-select>
-        <el-checkbox v-model="filters.hasHost" size="small">只看有主播</el-checkbox>
         <el-button size="small" type="primary" @click="search">查询</el-button>
         <el-button size="small" @click="resetFilters">重置</el-button>
       </div>
@@ -84,7 +83,7 @@
 
     <section class="panel">
       <div class="panel__head">
-        <h2 class="panel__title">品牌列表（{{ total }}）</h2>
+        <h2 class="panel__title">{{ loadState ? '品牌列表' : `品牌列表（${total}）` }}</h2>
         <span class="tag-soft">按 sortOrder 升序</span>
       </div>
       <el-table v-loading="loading" :data="rows" size="small" style="width: 100%" row-key="id">
@@ -124,11 +123,6 @@
         <el-table-column label="抖音号" width="84">
           <template #default="{ row }">
             <span class="num">{{ awemeCountOf(row) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="主播" width="70">
-          <template #default="{ row }">
-            <span class="num">{{ Number(row.hostCount ?? 0) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="画像状态" width="96">
@@ -178,7 +172,7 @@
               <el-button size="small" @click="load">重试</el-button>
             </div>
             <p v-if="loadState === 'notReady'" class="empty-hint">
-              品牌数据由后端 seed 导入，前端不读取 seed、不编造账号与主播；接口合入后本页自动可用。
+              品牌数据由后端 seed 导入，前端不读取 seed、不编造抖音号与千川账户；接口合入后本页自动可用。
             </p>
           </el-empty>
         </template>
@@ -227,7 +221,6 @@ const filters = reactive({
   category: '',
   profileStatus: '',
   status: 'active',
-  hasHost: false,
 })
 const page = ref(1)
 const pageSize = ref(20)
@@ -259,7 +252,6 @@ const buildParams = () => {
   if (filters.keyword.trim()) params.keyword = filters.keyword.trim()
   if (filters.category) params.category = filters.category
   if (filters.profileStatus) params.profileStatus = filters.profileStatus
-  if (filters.hasHost) params.hasHost = true
   return params
 }
 
@@ -297,7 +289,7 @@ const search = () => {
 }
 
 const resetFilters = () => {
-  Object.assign(filters, { keyword: '', category: '', profileStatus: '', status: 'active', hasHost: false })
+  Object.assign(filters, { keyword: '', category: '', profileStatus: '', status: 'active' })
   search()
 }
 
@@ -326,7 +318,7 @@ const archive = async (row) => {
   }
   try {
     await ElMessageBox.confirm(
-      `确认归档「${row.name}」？归档为软删，默认列表不再展示，品牌下的主播绑定关系会保留。`,
+      `确认归档「${row.name}」？归档为软删，默认列表不再展示，品牌下的抖音号绑定关系会保留。`,
       '归档品牌',
       { type: 'warning', confirmButtonText: '归档', cancelButtonText: '取消' },
     )

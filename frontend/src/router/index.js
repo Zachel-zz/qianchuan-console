@@ -52,6 +52,12 @@ const routes = [
         meta: { title: '品牌详情', permission: PERMISSIONS.BRANDS_VIEW },
       },
       {
+        path: 'hosts',
+        name: 'hosts',
+        component: () => import('@/views/HostsView.vue'),
+        meta: { title: '主播信息库', permission: PERMISSIONS.LIVE_VIEW },
+      },
+      {
         path: 'batch',
         name: 'batch',
         component: () => import('@/views/BatchView.vue'),

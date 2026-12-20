@@ -39,7 +39,6 @@ const brands = [
     updatedAt: '2026-12-20T10:00:00',
     note: '',
     awemeCount: 2,
-    hostCount: 2,
     profile: profile('KEIGAN 开间'),
   },
   {
@@ -57,7 +56,6 @@ const brands = [
     updatedAt: '2026-12-18T09:30:00',
     note: '',
     awemeCount: 0,
-    hostCount: 0,
     profile: null,
   },
   {
@@ -75,7 +73,6 @@ const brands = [
     updatedAt: '2026-12-19T16:20:00',
     note: '',
     awemeCount: 1,
-    hostCount: 1,
     profile: profile('DuShu 独束'),
   },
   {
@@ -93,7 +90,6 @@ const brands = [
     updatedAt: null,
     note: '',
     awemeCount: 0,
-    hostCount: 0,
     profile: null,
   },
 ]
@@ -103,7 +99,6 @@ const keiganAwemes = [
     awemeId: 'demo_aweme_001',
     nickname: '示例开间直播号',
     avatarUrl: null,
-    hostCount: 2,
     qianchuanAccounts: [
       {
         advertiserId: 'demo_advertiser_001',
@@ -111,46 +106,17 @@ const keiganAwemes = [
         authStatus: 'authorized',
       },
     ],
-    hosts: [
-      {
-        hostId: 'demo_host_01',
-        name: '示例主播 A',
-        aliases: ['A姐', '小A', 'A1', 'A2'],
-        isPrimary: true,
-        status: 'active',
-        enabled: true,
-      },
-      {
-        hostId: 'demo_host_02',
-        name: '示例主播 B',
-        aliases: [],
-        isPrimary: false,
-        status: 'active',
-        enabled: true,
-      },
-    ],
   },
   {
     awemeId: 'demo_aweme_002',
     nickname: '示例开间内容号',
     avatarUrl: null,
-    hostCount: 1,
     qianchuanAccounts: [
       {
         advertiserId: 'demo_advertiser_002',
         name: '示例千川二户',
         authStatus: 'pending',
         visible: false,
-      },
-    ],
-    hosts: [
-      {
-        hostId: 'demo_host_03',
-        name: '示例主播 C',
-        aliases: ['C'],
-        isPrimary: true,
-        status: 'active',
-        enabled: true,
       },
     ],
   },
@@ -161,40 +127,29 @@ const dushuAwemes = [
     awemeId: 'demo_aweme_031',
     nickname: '示例大码直播号',
     avatarUrl: null,
-    hostCount: 1,
     qianchuanAccounts: [],
-    hosts: [
-      {
-        hostId: 'demo_host_04',
-        name: '示例主播 D',
-        aliases: ['D'],
-        isPrimary: true,
-        status: 'active',
-        enabled: true,
-      },
-    ],
   },
 ]
 
 const details = {
   1: {
     brand: brands[0],
-    summary: { awemeCount: 2, hostCount: 2 },
+    summary: { awemeCount: 2 },
     awemes: keiganAwemes,
   },
   2: {
     brand: brands[1],
-    summary: { awemeCount: 0, hostCount: 0 },
+    summary: { awemeCount: 0 },
     awemes: [],
   },
   3: {
     brand: brands[2],
-    summary: { awemeCount: 1, hostCount: 1 },
+    summary: { awemeCount: 1 },
     awemes: dushuAwemes,
   },
   4: {
     brand: brands[3],
-    summary: { awemeCount: 0, hostCount: 0 },
+    summary: { awemeCount: 0 },
     awemes: [],
   },
 }
@@ -206,13 +161,12 @@ const includesKeyword = (brand, keyword) => {
 }
 
 export const mockBrandList = (params = {}) => {
-  const { keyword = '', category = '', profileStatus = '', status = 'active', hasHost = false } = params
+  const { keyword = '', category = '', profileStatus = '', status = 'active' } = params
   const items = brands.filter(
     (brand) =>
       (!status || status === 'all' || brand.status === status) &&
       (!category || brand.category === category) &&
       (!profileStatus || brand.profileStatus === profileStatus) &&
-      (!hasHost || brand.hostCount > 0) &&
       includesKeyword(brand, keyword),
   )
   return { items, total: items.length, page: 1, pageSize: 20 }
@@ -262,13 +216,4 @@ export const mockSyncResult = () => ({
   skipped: 0,
   total: 3,
   message: '已识别并同步 3 个抖音号（示例数据）',
-})
-
-export const mockLiveHosts = () => ({
-  items: [
-    { hostId: 'demo_host_01', name: '示例主播 A', aliases: ['A姐', '小A'], enabled: true },
-    { hostId: 'demo_host_02', name: '示例主播 B', aliases: [], enabled: true },
-    { hostId: 'demo_host_03', name: '示例主播 C', aliases: ['C'], enabled: true },
-    { hostId: 'demo_host_04', name: '示例主播 D', aliases: ['D'], enabled: true },
-  ],
 })

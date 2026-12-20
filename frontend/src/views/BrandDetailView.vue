@@ -34,6 +34,7 @@
         </p>
       </div>
       <div class="page__actions">
+        <el-button v-if="canViewHosts" size="small" @click="goHosts">主播信息库</el-button>
         <el-button
           v-if="canEditProfile"
           size="small"
@@ -163,9 +164,6 @@
               :key="aweme.awemeId"
               :aweme="aweme"
               :can-manage="canManage"
-              @bind-host="openBindHost(aweme)"
-              @unbind-host="handleUnbindHost(aweme, $event)"
-              @set-primary="handleSetPrimary(aweme, $event)"
               @unbind-aweme="handleUnbindAweme(aweme)"
             />
           </div>
@@ -177,37 +175,6 @@
         </div>
       </section>
 
-      <section class="panel panel--gap">
-        <div class="panel__head">
-          <h2 class="panel__title">主播（{{ hosts.length }} 人）</h2>
-          <div v-if="canManage" class="panel__actions">
-            <el-tooltip
-              :disabled="awemes.length > 0"
-              content="请先在「抖音号」区同步或绑定抖音号"
-              placement="top"
-            >
-              <span>
-                <el-button size="small" :disabled="!awemes.length" @click="openBindHost(null)">
-                  绑定主播
-                </el-button>
-              </span>
-            </el-tooltip>
-          </div>
-        </div>
-        <div class="panel__body">
-          <BrandHostTable
-            :hosts="hosts"
-            :can-manage="canManage"
-            :loading="hostsLoading"
-            @set-primary="handleSetPrimaryFromTable"
-            @unbind="handleUnbindFromTable"
-          />
-          <p class="host-note">
-            同一主播可绑定多个抖音号：本表按 host_id 去重，「所属抖音号」列列出全部；解绑只删除绑定关系，
-            主播台账、排班与录屏匹配不受影响。
-          </p>
-        </div>
-      </section>
     </template>
 
     <section v-else-if="!loading" class="panel">
@@ -230,14 +197,6 @@
       :demo="isDemo"
       @saved="load"
     />
-    <BindHostDialog
-      v-model="bindHostVisible"
-      :brand-id="brandId"
-      :awemes="awemes"
-      :default-aweme-id="bindHostAwemeId"
-      :hosts="hostOptions"
-      @saved="load"
-    />
   </div>
 </template>
 
@@ -250,18 +209,13 @@ import {
   brandErrorText,
   brandRequestState,
   fetchBrand,
-  fetchLiveHosts,
   syncBrandAwemes,
-  unbindAwemeHost,
   unbindBrandAweme,
-  updateAwemeHost,
 } from '@/api/modules/brand'
-import { mockBrandDetail, mockLiveHosts, mockSyncResult } from '@/api/modules/brandMock'
+import { mockBrandDetail, mockSyncResult } from '@/api/modules/brandMock'
 import BindAwemeDialog from '@/components/brand/BindAwemeDialog.vue'
-import BindHostDialog from '@/components/brand/BindHostDialog.vue'
 import BrandAwemeCard from '@/components/brand/BrandAwemeCard.vue'
 import BrandFormDialog from '@/components/brand/BrandFormDialog.vue'
-import BrandHostTable from '@/components/brand/BrandHostTable.vue'
 import BrandProfileDrawer from '@/components/brand/BrandProfileDrawer.vue'
 import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import { BRAND_PROFILE_STATUS, PERMISSIONS } from '@/constants'
@@ -273,6 +227,7 @@ const auth = useAuthStore()
 
 const canManage = computed(() => auth.can(PERMISSIONS.BRANDS_MANAGE))
 const canEditProfile = computed(() => auth.can(PERMISSIONS.BRANDS_PROFILE_EDIT))
+const canViewHosts = computed(() => auth.can(PERMISSIONS.LIVE_VIEW))
 const isDemo = computed(() => route.query.mock === '1')
 const brandId = computed(() => route.params.brandId)
 
@@ -297,50 +252,10 @@ const collapsed = reactive({
 const profileVisible = ref(false)
 const editVisible = ref(false)
 const bindAwemeVisible = ref(false)
-const bindHostVisible = ref(false)
-const bindHostAwemeId = ref('')
-const hostOptions = ref([])
-const hostsLoading = ref(false)
 const syncing = ref(false)
 
 const brand = computed(() => detail.value?.brand || {})
 const awemes = computed(() => detail.value?.awemes || [])
-
-// 主播按 host_id 去重，所属抖音号全列（同一主播可跨多个抖音号）
-const hosts = computed(() => {
-  const map = new Map()
-  for (const aweme of awemes.value) {
-    for (const host of aweme.hosts || []) {
-      if (!host.hostId) continue
-      let entry = map.get(host.hostId)
-      if (!entry) {
-        entry = {
-          hostId: host.hostId,
-          name: host.name || '',
-          aliases: host.aliases || [],
-          isPrimary: false,
-          active: false,
-          awemes: [],
-        }
-        map.set(host.hostId, entry)
-      }
-      if (!entry.name && host.name) entry.name = host.name
-      if (!entry.aliases.length && (host.aliases || []).length) entry.aliases = host.aliases
-      entry.active = entry.active || (host.enabled !== false && host.status !== 'ended')
-      entry.isPrimary = entry.isPrimary || Boolean(host.isPrimary)
-      entry.awemes.push({
-        id: aweme.awemeId,
-        name: aweme.nickname || aweme.awemeId,
-        isPrimary: Boolean(host.isPrimary),
-      })
-    }
-  }
-  return [...map.values()].map((entry) => ({
-    ...entry,
-    enabled: entry.active,
-    status: entry.active ? 'active' : 'ended',
-  }))
-})
 
 const profileMeta = (status) => BRAND_PROFILE_STATUS[status] || BRAND_PROFILE_STATUS.empty
 const segment = (key) => brand.value.profile?.[key] || null
@@ -360,6 +275,10 @@ const emptyDescription = computed(() => {
 
 const goBack = () => {
   router.push({ name: 'brands', query: isDemo.value ? { mock: '1' } : {} })
+}
+
+const goHosts = () => {
+  router.push({ name: 'hosts', query: isDemo.value ? { mock: '1' } : {} })
 }
 
 const load = async () => {
@@ -404,7 +323,7 @@ const handleUnbindAweme = async (aweme) => {
   const name = aweme.nickname || `抖音号 ${aweme.awemeId}`
   try {
     await ElMessageBox.confirm(
-      `确认解绑「${name}」？解绑后该抖音号及其主播绑定将从本品牌移除；主播台账、排班与录屏匹配不受影响。`,
+      `确认解绑「${name}」？解绑后该抖音号及关联千川账户将从本品牌移除；主播信息库、排班与录屏匹配不受影响。`,
       '解绑抖音号',
       { type: 'warning', confirmButtonText: '解绑', cancelButtonText: '取消' },
     )
@@ -414,66 +333,6 @@ const handleUnbindAweme = async (aweme) => {
   try {
     await unbindBrandAweme(brandId.value, aweme.awemeId)
     ElMessage.success('抖音号已解绑')
-    await load()
-  } catch (error) {
-    ElMessage.error(brandErrorText(error))
-  }
-}
-
-const openBindHost = async (aweme) => {
-  if (!awemes.value.length) {
-    ElMessage.warning('请先在「抖音号」区同步或绑定抖音号')
-    return
-  }
-  bindHostAwemeId.value = aweme?.awemeId || ''
-  hostsLoading.value = true
-  try {
-    if (isDemo.value) {
-      hostOptions.value = mockLiveHosts().items
-    } else {
-      const data = await fetchLiveHosts({ enabled_only: false })
-      hostOptions.value = data?.items || []
-    }
-  } catch (error) {
-    // 台账取不到不影响新建主播，弹窗内仍可手工新建
-    hostOptions.value = []
-    ElMessage.warning(`主播台账加载失败：${brandErrorText(error)}；可新建主播`)
-  } finally {
-    hostsLoading.value = false
-  }
-  bindHostVisible.value = true
-}
-
-const handleSetPrimary = async (aweme, host) => {
-  try {
-    await updateAwemeHost(brandId.value, aweme.awemeId, host.hostId, { isPrimary: true })
-    ElMessage.success(`已将 ${host.name || host.hostId} 设为主播`)
-    await load()
-  } catch (error) {
-    ElMessage.error(brandErrorText(error))
-  }
-}
-
-const handleUnbindHost = async (aweme, host) => {
-  await confirmUnbindHost(host, { id: aweme.awemeId, name: aweme.nickname || aweme.awemeId })
-}
-
-const handleSetPrimaryFromTable = ({ host, aweme }) => handleSetPrimary({ awemeId: aweme.id, nickname: aweme.name }, host)
-const handleUnbindFromTable = ({ host, aweme }) => confirmUnbindHost(host, aweme)
-
-const confirmUnbindHost = async (host, aweme) => {
-  try {
-    await ElMessageBox.confirm(
-      `解绑后 ${host.name || host.hostId} 将不再属于「${aweme.name}」，主播台账、排班与录屏匹配不受影响。确认解绑？`,
-      '解绑主播',
-      { type: 'warning', confirmButtonText: '解绑', cancelButtonText: '取消' },
-    )
-  } catch (error) {
-    return
-  }
-  try {
-    await unbindAwemeHost(brandId.value, aweme.id, host.hostId)
-    ElMessage.success('主播已解绑')
     await load()
   } catch (error) {
     ElMessage.error(brandErrorText(error))
@@ -580,13 +439,6 @@ onMounted(load)
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
   gap: 12px;
-}
-
-.host-note {
-  margin: 10px 0 0;
-  font-size: 11.5px;
-  line-height: 1.65;
-  color: var(--qc-ink-3);
 }
 
 @media (max-width: 1100px) {

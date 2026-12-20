@@ -11,6 +11,8 @@ export const PERMISSIONS = {
   BRANDS_VIEW: 'brand:view',
   BRANDS_PROFILE_EDIT: 'brand:profile_edit',
   BRANDS_MANAGE: 'brand:manage',
+  LIVE_VIEW: 'live:view',
+  LIVE_TASK_EDIT: 'live:task_edit',
 }
 
 // 品牌品类：与 advertisers.industry 词表一致，不新增行业枚举

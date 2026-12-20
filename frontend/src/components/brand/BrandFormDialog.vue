@@ -124,7 +124,6 @@ const submit = async () => {
   submitting.value = true
   try {
     const payload = {
-      code: form.code.trim(),
       name: form.name.trim(),
       subtitle: form.subtitle.trim(),
       category: form.category || '',
@@ -137,7 +136,7 @@ const submit = async () => {
       await updateBrand(props.brand.id, payload)
       ElMessage.success('品牌基础信息已保存')
     } else {
-      await createBrand(payload)
+      await createBrand({ ...payload, code: form.code.trim() })
       ElMessage.success('品牌已创建')
     }
     emit('update:modelValue', false)
