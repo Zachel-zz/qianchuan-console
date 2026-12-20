@@ -1,0 +1,14 @@
+{
+  "schema": "brandbai.live-popup-thumbnails.v1",
+  "items": [],
+  "observation_groups": 0,
+  "saved_groups": 0,
+  "scope": "one_thumbnail_per_observed_group",
+  "status": "saved_observed_thumbnails",
+  "limits": {
+    "max_requests": 0,
+    "total_seconds": 0,
+    "per_image_bytes": 2097152
+  },
+  "note": "图片失败不影响已保存的视频及文字记录；没有取得的缩略图不会补猜。"
+}

@@ -167,11 +167,38 @@ data/
 目录 = 所有文件「相对路径 + 大小」，ZIP = 所有成员「名 + CRC + 大小」，加包名做种子。
 同一份包重复扫描/导入返回 `exists`，不重复建行。
 
+### 真实样例核对结果（2026-12-20，用户跑机导出）
+
+样例：1 分钟录制、未勾选拆分视频，用户只回传了数据文件（视频被移除）。
+fixture 已固化到 `backend/tests/fixtures/live_bundle_real/`（CSV 裁到前几行，保留 BOM/表头）。
+
+| 项 | 真实结果 | 适配处理 |
+|---|---|---|
+| `05_直播互动/完整性.json` | 字段名确认为 `task_started_at`，值 `2026-12-20T18:04:57+08:00`（带 +08:00）；另有 `task_id`、`schema`、分类计数 | 只取 `task_started_at` 兜底，统一转 UTC 入库 |
+| 开播时间来源 | `data/events.jsonl` 的 `recording_started` = 18:05:02（晚于任务开始 5 秒） | 优先 events，其次 `task_started_at`，最后 `export.observed_at` |
+| 结束时间 | 本场**没有** `recording_stopped` / `recording_finished` | `recorded_end` 留空，不用 metrics 停止时间猜 |
+| 时长 | `data/recording_progress.json` 的 `media_seconds` = 56.3 | 无视频也落 `duration`，不靠视频探测 |
+| 评论表 | `直播互动记录.csv`，utf-8-sig，表头 `观察时间,任务开始后秒数（未校准）,任务窗口,类型,脱敏昵称,内容,说明,事件编号,采集会话`；`类型` 取值含 `采集状态`/`可见评论` | 按 `类型=可见评论` 计数，写入资产 `meta_json` 与响应 `stats.commentVisible` |
+| 页面指标 | `07_直播指标/页面指标记录.csv`，同一套表头；在线人数在 `内容` 列中文句子 `在线人数：45；点赞展示：248本场点赞；…` | 正则提取 `onlineViewers`/`likes` |
+| 在线人数数值 | `data/room_metrics.jsonl` 的 `payload.online_viewers`（42/45/41/45）、`likes_count`、`cart_total`，`event_type=room_snapshot` | 数值优先取最后一个 `room_snapshot`，CSV 中文句子只做兜底 |
+| 弹窗商品 | `06_弹窗商品/弹窗商品记录.json`：`schema=brandbai.live-popup-observations.v1`、`groups`、`timeline`、`observation_group_count`（本场 0）；另有 `本场弹窗商品概览.csv`（观察组,商品标题,商品ID,店铺,观察到的展示价,首次观察秒数,最后可见秒数,可见快照数,公开商品链接）、`弹窗时间记录.csv`、`弹窗观察空档.csv`、`缩略图下载清单.json` | `弹窗商品记录.json` 为 `product_zip` 主资产，缩略图清单单独登记；`stats.popupGroups` |
+| `web_rid` | `data/tasks.jsonl` 的 `room_id` = `106743691017`，即抖音直播间号（**不是**千川 room_id）；`canonical_room_url` 同值 | 只作主体线索 `R<rid>`，不参与匹配 |
+| 店铺/主播 | `export_*.json.shop_name` 与 `tasks.jsonl.streamer_name` 均为「开间KEIGAN旗舰店」；`data/recording_bundle.json.display_filename` 给标准包名 | 依次取 shop_name → display_filename → streamer_name |
+| 交付状态 | `交付状态.json`：`material_status=failed_service_worker`（服务端中转失败，但本地数据文件齐全） | 仅记录到响应 `deliveryStatus`，**不影响导入** |
+| 无视频 | 无 `03_直播录屏/` | 仍成功导入：`videoMissing=true`、`videoCount=0`，评论/指标/商品照常入库 |
+
+**视频与体积规则**：`.mp4` 与 `.ts` 同时存在时只登记 `.mp4`（同一份内容，不重复计体积）；
+`tasks.jsonl.split_enabled=true` 且存在多个视频文件时，按文件名顺序全部登记为多个 `video` 资产
+（`meta.videoIndex` / `videoPrimary`）。
+
+**后补视频**：身份指纹取 `task_id + session_id + display_filename`，与视频是否到位无关。
+先导数据、后补 `03_直播录屏/` 再导入 → 返回 `exists` 且 `supplemented>=1`，仅补资产、不重建行。
+
 ### 仍未实测 / 还缺的样例
 
 按源码能确定结构，但没有真实产物可验证，以下需要用户跑一次插件并导出后回传：
 
-1. `03_直播录屏/` 的真实分片与合并 MP4 命名（源码拼接 `_片段_%03d.ts` / `_片段.mp4`）；
+1. `03_直播录屏/` 的真实分片与合并 MP4 命名与体积/时长（本轮样例视频被移除，**未实测**）；
 2. `05_直播互动/直播互动记录.csv` 的表头与编码（源码用 `utf-8-sig`）；
 3. `07_直播指标/页面指标记录.csv` 与 `data/room_metrics.jsonl` 的字段名；
 4. `06_弹窗商品/弹窗商品记录.json` 的 `groups` / 时间线结构；

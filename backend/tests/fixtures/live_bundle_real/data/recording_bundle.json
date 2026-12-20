@@ -1,0 +1,11 @@
+{
+  "schema": "brandbai.recording-bundle.v1",
+  "display_filename": "抖音_开间KEIGAN旗舰店_直播记录_2026-12-20_18-04-57.zip",
+  "identity_sources": [
+    "tasks.jsonl",
+    "sessions.jsonl",
+    "export_*.json"
+  ],
+  "popup_source": "visible_page_events.jsonl",
+  "policy": "display_name_not_identity_key"
+}

@@ -94,9 +94,20 @@ def _write_bundle_files(root):
                 "export_id": "3f1c2d4e-0000-4000-8000-000000000001",
                 "material_type": "recording",
                 "package_name": PACKAGE,
+                "session_id": "ses-abc",
                 "shop_name": "测试直播间",
                 "source_room_url": "https://live.douyin.com/123456789",
                 "observed_at": "2026-12-20T18:55:00+08:00",
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (root / "data" / "recording_bundle.json").write_text(
+        json.dumps(
+            {
+                "schema": "brandbai.recording-bundle.v1",
+                "display_filename": "抖音_测试直播间_直播记录_2026-12-20_19-00-00.zip",
             },
             ensure_ascii=False,
         ),
@@ -137,7 +148,9 @@ def test_parse_bundle_reads_real_structure(bundle_dir):
     # 开播时间取 events.jsonl 的 recording_started（不是任务开始时间）
     assert info["recordedStart"] == datetime(2026, 12, 20, 19, 0, 0)
     assert info["recordedEnd"] == datetime(2026, 12, 20, 23, 0, 0)
-    assert info["videoMember"].endswith("_片段.mp4")
+    assert info["videoPrimary"].endswith("_片段.mp4")
+    assert info["hasVideo"] is True
+    assert info["duration"] is None
     assert info["commentsMember"].endswith("直播互动记录.csv")
     assert info["metricsMember"].endswith("页面指标记录.csv")
     assert info["popupsMember"].endswith("弹窗商品记录.json")
@@ -204,7 +217,9 @@ def test_zip_bundle_import_keeps_members_packed(db, bundle_dir, tmp_path):
     info = svc.parse_live_bundle(archive_path)
     assert info["kind"] == "zip"
     assert info["webRid"] == "123456789"
-    assert info["videoMember"].endswith("_片段.mp4")
+    assert info["videoPrimary"].endswith("_片段.mp4")
+    assert info["hasVideo"] is True
+    assert info["duration"] is None
 
     result = svc.import_live_bundle(
         db, archive_path, advertiser_id="A", room_id="7720982503498435362"

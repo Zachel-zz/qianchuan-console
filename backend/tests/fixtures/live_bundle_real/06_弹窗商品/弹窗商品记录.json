@@ -1,0 +1,15 @@
+{
+  "schema": "brandbai.live-popup-observations.v1",
+  "task_id": "dy-a3299c56d67436f5",
+  "task_started_at": "2026-12-20T18:04:57+08:00",
+  "source": "../data/visible_page_events.jsonl",
+  "scope": "observed_popup_cards_only_not_full_product_material",
+  "grouping_boundary": "观察组序号不是直播间的几号链接。同一公开商品 ID 可归组；无 ID 时仅按同场同标题、店铺与缩略图整理同外观卡片，不证明商品或 SKU 相同，不能跨包自动关联。",
+  "time_alignment": "时间为任务开始后的本机墙钟偏移，包含准备时间，未与视频逐帧校准；不是平台发布或场控操作时间。",
+  "observation_group_count": 0,
+  "confirmed_product_id_count": 0,
+  "event_count": 0,
+  "groups": [],
+  "timeline": [],
+  "observation_intervals": []
+}

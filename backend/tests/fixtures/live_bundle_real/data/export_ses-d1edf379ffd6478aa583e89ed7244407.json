@@ -1,0 +1,16 @@
+{
+  "entity_label": "R106743691017",
+  "export_id": "d1edf379-ffd6-478a-a583-e89ed7244407",
+  "exported_at": "2026-12-20T10:05:02.973729+00:00",
+  "material_type": "recording",
+  "naming_policy": "display_only_never_join_by_filename",
+  "observed_at": "2026-12-20T18:05:02.973595+08:00",
+  "package_name": "抖音_开间KEIGAN旗舰店_R106743691017_直播录制_20261220-180502_Bd1edf379ffd6",
+  "product_identity": null,
+  "product_title": null,
+  "schema": "brandbai.export.v1",
+  "session_id": "ses-d1edf379ffd6478aa583e89ed7244407",
+  "shop_name": "开间KEIGAN旗舰店",
+  "source_room_url": "https://live.douyin.com/106743691017",
+  "timezone_policy": "source_observation_offset_preserved"
+}

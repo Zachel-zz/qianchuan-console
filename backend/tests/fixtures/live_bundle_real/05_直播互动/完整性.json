@@ -1,0 +1,33 @@
+{
+  "schema": "brandbai.live-interaction-export.v2",
+  "task_id": "dy-a3299c56d67436f5",
+  "task_started_at": "2026-12-20T18:04:57+08:00",
+  "selected_options_at_export": {
+    "collect_comments": true,
+    "collect_product_cards": true,
+    "collect_room_metrics": true
+  },
+  "event_count": 26,
+  "counts": {
+    "collector_status": 2,
+    "comment_visible": 19,
+    "room_snapshot": 5
+  },
+  "task_window_counts": {
+    "collector_status": 1,
+    "comment_visible": 19,
+    "room_snapshot": 5
+  },
+  "outside_task_window_count": 1,
+  "unknown_window_count": 0,
+  "coverage": "visible_observations_only",
+  "source": "../data/visible_page_events.jsonl",
+  "time_alignment": "task_wall_clock_not_frame_accurate",
+  "analysis_status": "not_requested",
+  "classified_sections": true,
+  "popup_observation_group_count": 0,
+  "confirmed_popup_product_id_count": 0,
+  "comment_silence_intervals": [],
+  "popup_observation_intervals": [],
+  "comment_continuity": "not_guaranteed_visible_page_only"
+}
