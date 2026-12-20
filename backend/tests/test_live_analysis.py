@@ -207,6 +207,11 @@ def _patch_rows(monkeypatch, video: list[dict], screen: list[dict] | None = None
     monkeypatch.setattr(
         svc, "_fetch_screen_rows", lambda *args, **kwargs: (list(screen or []), "")
     )
+    # 直播计划小时报表默认无行：这些用例只验证本地小时桶/素材归因，
+    # 避免测试里真的去打千川接口
+    monkeypatch.setattr(
+        svc, "_fetch_live_plan_hour_rows", lambda *args, **kwargs: ([], "")
+    )
 
 
 def test_hour_buckets_whole_sum_from_start_hour_to_end_hour(db, monkeypatch):
@@ -245,6 +250,7 @@ def test_cross_midnight_includes_next_day_zero_bucket(db, monkeypatch):
     _session(db, "1001", "room-1", datetime(2026, 12, 18, 19, 59), datetime(2026, 12, 19, 0, 49), cost=300)
     monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
     monkeypatch.setattr(svc, "_fetch_screen_rows", lambda *args, **kwargs: ([], ""))
+    monkeypatch.setattr(svc, "_fetch_live_plan_hour_rows", lambda *args, **kwargs: ([], ""))
 
     def fake_video(_db, _adv, day, _token):
         if day == date(2026, 12, 18):
@@ -283,6 +289,7 @@ def test_three_sessions_sum_equals_material_day_total(db, monkeypatch):
     day1_hours = list(range(7, 24))
     monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
     monkeypatch.setattr(svc, "_fetch_screen_rows", lambda *args, **kwargs: ([], ""))
+    monkeypatch.setattr(svc, "_fetch_live_plan_hour_rows", lambda *args, **kwargs: ([], ""))
 
     def fake_video(_db, _adv, day, _token):
         if day == date(2026, 12, 18):
@@ -431,6 +438,7 @@ def test_short_session_not_drillable(db, monkeypatch):
     _advertiser(db, "1001", "账户一")
     _session(db, "1001", "room-short", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 10, 8), cost=100)
     monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(svc, "_fetch_live_plan_hour_rows", lambda *args, **kwargs: ([], ""))
     monkeypatch.setattr(
         svc,
         "_fetch_material_rows",
@@ -832,8 +840,11 @@ def test_scheduler_sessions_phase_stops_calling_v3_analysis(db, monkeypatch):
         "sync_history_sessions",
         lambda *args, **kwargs: {"rooms": 0, "errors": [], "historySupported": True},
     )
+    # 用「今天」的相对日期：该用例原先写死 12-19~12-20，跨过北京零点后
+    # _run_phase 不再进入 today 分支（end_date >= today），会随日期失效
+    today = svc.bj_now().date()
     result = live_analysis_scheduler._run_phase(
-        db, ["1001"], date(2026, 12, 19), date(2026, 12, 20), "sessions"
+        db, ["1001"], today - timedelta(days=1), today, "sessions"
     )
     assert called["today"] == 1
     assert result["ok"] == 1
@@ -1604,3 +1615,206 @@ def test_sync_metrics_skips_finished_session_without_platform_end_time(db, monke
     assert any("end_time" in item for item in result["errors"])
     fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
     assert fact.pull_status == "error"
+
+
+# ---------------------------------------------------------------------------
+# 直播计划小时归因（2026-12-20 用户新口径）
+# 接口：report/uni_promotion/data/get + OVERALL_ROI_LIVE_AWEME + range_stat_time_hour
+# ---------------------------------------------------------------------------
+
+
+def _plan_row(
+    hour_text: str,
+    *,
+    cost: float | None = None,
+    gmv: float | None = None,
+    orders: float | None = None,
+    roi: float | None = None,
+) -> dict:
+    metrics: dict = {}
+    if cost is not None:
+        metrics["stat_cost"] = cost
+    if gmv is not None:
+        metrics["total_pay_order_gmv_for_roi2"] = gmv
+    if orders is not None:
+        metrics["total_pay_order_count_for_roi2"] = orders
+    if roi is not None:
+        metrics["total_prepay_and_pay_order_roi2"] = roi
+    return {"dimensions": {"range_stat_time_hour": hour_text}, "metrics": metrics}
+
+
+def _patch_plan_hours(monkeypatch, by_day: dict) -> list[date]:
+    """直播计划小时行按北京日期注入；素材/画面默认 0 行，只验证归因本身。"""
+    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "token")
+    monkeypatch.setattr(svc, "_fetch_material_rows", lambda *args, **kwargs: ([], ""))
+    monkeypatch.setattr(svc, "_fetch_screen_rows", lambda *args, **kwargs: ([], ""))
+    seen: list[date] = []
+
+    def fake(_db, _adv, day, _token):
+        seen.append(day)
+        return list(by_day.get(day, [])), ""
+
+    monkeypatch.setattr(svc, "_fetch_live_plan_hour_rows", fake)
+    return seen
+
+
+def test_live_plan_hour_backfills_cost_gmv_orders_roi(db, monkeypatch):
+    """开播小时 → 下播小时闭区间整桶求和，GMV/订单/ROI 一起回填，source 标明归因来源。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 9), datetime(2026, 12, 18, 12, 46))
+    _patch_plan_hours(
+        monkeypatch,
+        {
+            date(2026, 12, 18): [
+                _plan_row("10:00 ~ 11:00", cost=100, gmv=200, orders=4, roi=2.0),
+                _plan_row("11:00 ~ 12:00", cost=50, gmv=100, orders=2, roi=2.0),
+                _plan_row("12:00 ~ 13:00", cost=30, gmv=60, orders=1, roi=2.0),
+                # 场次窗口外的小时（13~14）不应计入
+                _plan_row("13:00 ~ 14:00", cost=999, gmv=1998, orders=99),
+            ]
+        },
+    )
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert payload["metricsStatus"] == "live_plan_hour"
+    assert payload["metrics"]["available"] is True
+    assert payload["metrics"]["cost"] == 180.0
+    assert payload["metrics"]["gmv"] == 360.0
+    assert payload["metrics"]["roi"] == 2.0
+    assert payload["metrics"]["payOrderCount"] == 7
+    assert payload["metrics"]["estimate"] is False
+    assert payload["metrics"]["sourceLabel"] == "直播计划小时归因"
+    # 不是平台场次级口径：B 原值仍是 None（本场没有事实行）
+    assert payload["metrics"]["platformRaw"] is None
+    assert payload["sessionCost"] == 180.0
+    assert payload["sessionCostSource"] == "live_plan_hour"
+    assert payload["sessionCostIsEstimate"] is False
+    assert any("直播计划小时报表" in note for note in payload["notes"])
+
+
+def test_live_plan_hour_cross_midnight_reads_two_days(db, monkeypatch):
+    """跨零点：23 点桶取开播日、次日 0 点桶取次日，合计不能漏。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 23, 10), datetime(2026, 12, 19, 0, 40))
+    seen = _patch_plan_hours(
+        monkeypatch,
+        {
+            date(2026, 12, 18): [_plan_row("23:00 ~ 24:00", cost=100, gmv=250, orders=5)],
+            date(2026, 12, 19): [_plan_row("00:00 ~ 01:00", cost=50, gmv=100, orders=2)],
+        },
+    )
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert seen == [date(2026, 12, 18), date(2026, 12, 19)]
+    assert payload["hourBuckets"] == ["2026-12-18 23:00", "2026-12-19 00:00"]
+    assert payload["metrics"]["cost"] == 150.0
+    assert payload["metrics"]["gmv"] == 350.0
+    assert payload["metrics"]["payOrderCount"] == 7
+
+
+def test_live_plan_hour_overlap_split_by_minutes(db, monkeypatch):
+    """同一小时被两场覆盖：按直播分钟占比拆分，两场合计等于该桶，不重复计。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-a", datetime(2026, 12, 18, 10, 30), datetime(2026, 12, 18, 11, 0))
+    _session(db, "1001", "room-b", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 10, 50))
+    _patch_plan_hours(
+        monkeypatch, {date(2026, 12, 18): [_plan_row("10:00 ~ 11:00", cost=80, gmv=160, orders=8)]}
+    )
+    room_a = svc.session_detail(db, "1001", "room-a")
+    room_b = svc.session_detail(db, "1001", "room-b")
+    # A 30 分钟 / B 50 分钟 → 80 × 30/80 = 30，80 × 50/80 = 50
+    assert room_a["metrics"]["cost"] == 30.0
+    assert room_b["metrics"]["cost"] == 50.0
+    assert room_a["metrics"]["cost"] + room_b["metrics"]["cost"] == 80.0
+    assert room_a["metrics"]["gmv"] + room_b["metrics"]["gmv"] == 160.0
+
+
+def test_live_plan_hour_duplicate_hour_rows_counted_once(db, monkeypatch):
+    """同一小时返回多行（分页/重试重复）：只计一次，不把同一笔计划消耗加两遍。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    _patch_plan_hours(
+        monkeypatch,
+        {
+            date(2026, 12, 18): [
+                _plan_row("10:00 ~ 11:00", cost=100, gmv=200, orders=4),
+                _plan_row("10:00 ~ 11:00", cost=100, gmv=200, orders=4),
+            ]
+        },
+    )
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert payload["metrics"]["cost"] == 100.0
+    assert payload["metrics"]["gmv"] == 200.0
+    assert payload["metrics"]["payOrderCount"] == 4
+
+
+def test_live_plan_hour_missing_fields_stay_null(db, monkeypatch):
+    """只返回消耗：GMV/订单/ROI 一律 null，不用 0 补。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    _patch_plan_hours(
+        monkeypatch, {date(2026, 12, 18): [_plan_row("10:00 ~ 11:00", cost=88)]}
+    )
+    metrics = svc.session_detail(db, "1001", "room-1")["metrics"]
+    assert metrics["cost"] == 88.0
+    assert metrics["gmv"] is None
+    assert metrics["roi"] is None
+    assert metrics["payOrderCount"] is None
+    assert metrics["settleAmount"] is None
+
+
+def test_live_plan_hour_zero_cost_not_used_as_backfill(db, monkeypatch):
+    """直播计划小时行全 0：不算可用回填值，指标保持 null，不写成 0。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    _patch_plan_hours(
+        monkeypatch, {date(2026, 12, 18): [_plan_row("10:00 ~ 11:00", cost=0, gmv=0, orders=0)]}
+    )
+    payload = svc.session_detail(db, "1001", "room-1")
+    assert payload["metrics"]["cost"] is None
+    assert payload["metrics"]["metricsStatus"] != "live_plan_hour"
+    assert payload["sessionCostSource"] == "hour_bucket_sum"
+
+
+def test_live_plan_hour_empty_falls_back_to_local_estimate(db, monkeypatch):
+    """直播计划小时报表为空：回退本地小时快照，estimate=true，列表给出原因。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    _patch_plan_hours(monkeypatch, {})
+    monkeypatch.setattr(
+        svc, "_fetch_material_rows", lambda *args, **kwargs: ([_material_row("10:00 ~ 11:00", "111", "素材A", 60)], "")
+    )
+    monkeypatch.setattr(
+        svc, "_fetch_screen_rows", lambda *args, **kwargs: ([_screen_row("10:00 ~ 11:00", 40)], "")
+    )
+    detail = svc.session_detail(db, "1001", "room-1")
+    assert detail["sessionCost"] == 100.0
+    assert detail["sessionCostSource"] == "hour_bucket_sum"
+    assert detail["sessionCostIsEstimate"] is True
+    assert detail["metrics"]["cost"] is None
+    assert any("回退本地小时快照" in note for note in detail["notes"])
+
+    listed = svc.list_sessions(db, ["1001"], date(2026, 12, 18), date(2026, 12, 18))["items"][0]
+    assert listed["metricsStatus"] == "no_rows"
+    assert listed["cost"] is None
+    assert listed["estimate"]["source"] == "hour_bucket_sum"
+    assert listed["estimate"]["estimated"] is True
+    assert listed["estimate"]["planHourReason"]
+
+
+def test_list_sessions_backfills_from_live_plan_hour(db, monkeypatch):
+    """列表：B 无可用值时用直播计划小时归因填 cost/gmv/roi，并标 metricsStatus。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "room-1", datetime(2026, 12, 18, 10, 0), datetime(2026, 12, 18, 11, 0))
+    _patch_plan_hours(
+        monkeypatch,
+        {date(2026, 12, 18): [_plan_row("10:00 ~ 11:00", cost=66.5, gmv=133, orders=3)]},
+    )
+    item = svc.list_sessions(db, ["1001"], date(2026, 12, 18), date(2026, 12, 18))["items"][0]
+    assert item["metricsStatus"] == "live_plan_hour"
+    assert item["hasMetrics"] is True
+    assert item["cost"] == 66.5
+    assert item["gmv"] == 133.0
+    assert item["roi"] == 2.0
+    assert item["payOrderCount"] == 3
+    assert item["metricsSource"] == "live_plan_hour"
+    assert item["metricsSourceLabel"] == "直播计划小时归因"
+    assert item["estimate"]["estimated"] is False

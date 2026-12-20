@@ -625,6 +625,16 @@ def test_list_session_fields_read_from_db_only(db, monkeypatch):
 
     monkeypatch.setattr(live_analysis_service.material_board_service, "_get", boom)
     monkeypatch.setattr(live_analysis_service, "resolve_access_token", lambda db: "token")
+    # 直播计划小时归因是独立的报表请求，这里同样固定为空，保证列表除它之外不打平台
+    monkeypatch.setattr(
+        live_analysis_service, "_fetch_live_plan_hour_rows", lambda *args, **kwargs: ([], "")
+    )
+    monkeypatch.setattr(
+        live_analysis_service, "_fetch_material_rows", lambda *args, **kwargs: ([], "")
+    )
+    monkeypatch.setattr(
+        live_analysis_service, "_fetch_screen_rows", lambda *args, **kwargs: ([], "")
+    )
     payload = live_analysis_service.list_sessions(db, ["A"], session.stat_date, session.stat_date)
     item = payload["items"][0]
     assert item["productCount"] == 2

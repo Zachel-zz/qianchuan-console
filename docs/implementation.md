@@ -120,16 +120,44 @@
 - B 的 metrics 不再硬编码：先读 `report/uni_promotion/config/get` 的 `metrics[].field/unit`，按消耗/GMV/ROI 语义选字段（`ROOM_METRIC_ROLES` 只表示优先级）；字段不在声明里就不发，单位按声明换算（`0` 无单位 / `1` 千分之一分 / `2` 分 / `3` 元 / `4` 个 / `10` 百分比）。消耗/GMV/ROI 任一未声明时不发 B 请求，也不用 0 补。
 - 探针在跨 topic 混选之外，额外打一枪 `OVERALL_ROI_LIVE_AWEME` 单 topic 对照：只发该 topic 声明内的 `stat_cost` / `total_pay_order_gmv_for_roi2` / `total_prepay_and_pay_order_roi2`，顶层 `room_id`、不传 `data_period`，并排打印 `code/request_id`、原始行与单位；声明缺一个就不发。对照只用于定位全 0，不改变 production 选字段。
 - B 成功响应也带 `platformCode/platformMessage/request_id`；`step4Rows`、`step5CrossCheck` 单独完整输出，避免诊断 JSON 被截断后误判。
-- 新版探针（`探针版本=2026-12-21-b-aweme-control-v1`）已完成 AWEME 单 topic 对照：5 个账户声明命中，36/36 场请求都已发出，原始行只有 gmv/roi=0，`stat_cost` 完全不返回；混选同样 36/36 场 `rows=1` 全 0。**B 在这批账户/窗口不可用**，production 不接 B 字段，固定用本地小时快照估算（`estimate=true` / `hour_bucket_sum`），停止继续扩 B 字段组合。
+- 新版探针（`探针版本=2026-12-21-b-aweme-control-v1`）已完成 AWEME 单 topic 对照：5 个账户声明命中，36/36 场请求都已发出，原始行只有 gmv/roi=0，`stat_cost` 完全不返回；混选同样 36/36 场 `rows=1` 全 0。**B 在这批账户/窗口不可用**，production 不接 B 字段，也不再扩 B 字段组合；场次指标改由「直播计划小时归因」回填（见下一条），报表失败/为空才回退本地小时快照。
 - 运行机 `room/config` 实测返回 `board_traffic_source` / `board_product_list` 别名，不是 SDK 枚举；声明查找已归一为 `ROOM_FLOW_PERFORMANCE` / `ROOM_PRODUCT_LIST`，`room/data` 仍按 SDK 枚举发，不拿平台别名猜请求参数。旧输出因未归一而没有真正发出 `room/data`，下一次复跑再验证 `order_by/filters/dimensions`。
 - **旧结论作废（契约 v1.3 §9.5.3）**：「`config/get` 没有 `room_id` 维度 → 场次级不可取 / 该维度不被支持」是跨接口外推，不成立。正确表述是三条：① `report/uni_promotion/data/get` 没有 `room_id` 维度 → 该接口不能拆场次；② 场次级有官方专接口 `dimension_data/room/get`，`room_id` 为顶层必填 → 「不能按 room_id 取数」为假；③ 返回 1 行全 0 推不出「维度不支持」，只能说明本次请求的指标/窗口/分区/该场实际消耗中至少一项不匹配。
 - 全 0 按契约 §9.5.4 五步判定，不得跳步：① 核 `config/get` 的 `metrics[].field/unit/exclusion_dims`；② 发一次**不带 `data_period`** 的干净请求；③ 窗口对齐 `room/detail` 实际开播/下播；④ 行数与零值三态（`empty` / `zero_cost` / `error`）；⑤ 同窗口 `data/get` 的 `range_stat_time_hour` 整桶汇总交叉验证。只有 ①②③ 全部成立且仍全 0，才可写「该场在该分区确无乘方消耗」。
-- 替代路径（`report/uni_promotion/data/get` + `room_name` / `anchor_show_id` / `stat_time_day` / `range_stat_time_hour`）只在探针里试，拿到非 0 前**不写场次指标**：`room_name` 可能串场、`anchor_show_id` 是账号级、日/小时是账号对照，都不能直接当本场值；探针的 `order_by` 与 metrics 也必须来自声明。生产维持本地小时快照估算。
+- 替代路径（`report/uni_promotion/data/get` + `room_name` / `anchor_show_id` / `stat_time_day`）只在探针里试，拿到非 0 前**不写场次指标**：`room_name` 可能串场、`anchor_show_id` 是账号级、日是账号对照，都不能直接当本场值。**小时维度（`range_stat_time_hour`）单独作为生产回填来源**，见下一节。
+
+#### 直播计划小时归因（2026-12-21 起为场次指标主来源）
+
+- **接口与参数（实测可用组合，不猜）**：`GET /open_api/v1.0/qianchuan/report/uni_promotion/data/get/`
+  - `data_topic=OVERALL_ROI_LIVE_AWEME`（直播全域-抖音号，**只含直播计划，不含商品计划**）；
+  - `dimensions=["range_stat_time_hour"]`（只要整点桶；该 topic 声明里没有 `ad_id`，取回来就是该小时全部直播计划合计）；
+  - `metrics=["stat_cost","total_pay_order_gmv_for_roi2","total_pay_order_count_for_roi2","total_prepay_and_pay_order_roi2"]`
+    （与 `AWEME_CONTROL_FIELDS` 同一组已声明字段）；
+  - `data_period=settings.report_data_period`（默认 `OVER_ALL_DATA`）；
+  - `order_by=[{"type":2,"field":"stat_cost"}]`（必填，且排序字段必须在本主题 metrics 内）；
+  - `start_time` / `end_time` 为北京自然日 `00:00:00` / `23:59:59`；跨零点场次按天各请求一次。
+  - **不用标准推广 `report/ad/get`**：那是标准推广计划报表，本仓库全域链路只接 `uni_promotion`；
+    且 `today_live` 的标准口径字段 `stat_cost` 实测对这批全域账户全 0，标准链路拿不到本场消耗。
+- **归因规则（沿用现有口径，不改）**：归因小时 = 开播所在小时 → 下播所在小时闭区间（下播整点归上一小时）；
+  跨零点带出次日 0 点桶；同一小时被同账户多场覆盖按直播分钟占比拆分；
+  同一小时重复行只计一次（维度里没有 `ad_id`/`material_id`，本身就不会跨计划重复相加）。
+  **现状说明**：代码里没有「下播后 5–10 分钟滑翔」这条规则，`session_hour_keys` 只到下播所在小时；
+  本次未新增滑翔分钟数，避免改动既有小时桶口径。若确需固定滑翔窗口，请指定分钟数后再统一改。
+- **指标**：`cost` / `gmv` / `payOrderCount` 直接取自同小时行（字段缺失 → `null`，不用 0 补）；
+  `roi` 用 `gmv ÷ cost` 现算（平台 ROI 是比率，逐小时相加无意义）；净成交/退款族无对应字段 → `null`。
+- **DTO 标记**：`metrics.metricsStatus="live_plan_hour"`、`metrics.source/sourceLabel="直播计划小时归因"`、
+  `metrics.estimate=false`、`metrics.platformMetricsStatus` 保留 B 的原状态；
+  列表行同名字段 `metricsSource/metricsSourceLabel`；详情 `sessionCostSource="live_plan_hour"`、
+  `sessionCostIsEstimate=false`，并在 `notes` 写明「是直播计划口径，不是平台场次级原值」。
+- **回退**：报表请求失败、0 行、或缺 `stat_cost`、或消耗为 0（`zero_cost`）时，
+  退回现有本地小时快照（视频素材 + 直播间画面）估算，保留 `estimate=true` / `estimateSource=hour_bucket_sum`，
+  并在 `estimate.planHourReason` 写明为什么没用直播计划小时归因；绝不静默填 0。
+- 该归因为**读时计算**（报表行按 60 秒缓存），不新增表/字段，也不改小时桶归因口径。
 - `report/today_live/room/config|data` 按 SDK 精确参数：config 只传 `advertiser_id` + `data_topics`（只有 `ROOM_FLOW_PERFORMANCE` / `ROOM_PRODUCT_LIST` 两个枚举）；data 传 `data_topic` / `dimensions`(string[]) / `metrics`(string[]) / `filters`(object[]，空传 `[]`) / `start_time` / `end_time` / `order_by`(object[]，空传 `[]`) / `page_size=100`；**没有 `data_period`，也没有顶层 `room_id`**。`ROOM_PRODUCT_LIST` 的声明里有 `room_id`，但 data/get 传 `room_id` 会被拒，禁止传；排序字段必须在本主题 metrics/dimensions 内。
 - 直播大屏的 `order_by` 只按 SDK 对象数组调用；若被 40000/400153 拒绝，唯一降级是空数组 `[]` 并记录失败原因，不再轮流试省略/字符串等形状。
 - 探针必须先打印 `report/today_live/room/config/get` 的 `status/code/message/request_id/rateLimited/params/raw`，再决定是否发 `room/data`；config 为空时把原因写进跳过结果，不能静默。config 撞 40100 记录后等待 3 秒重试一次，`room/data` 用 `retries=1` 走共享 limiter 冷却，40100 不当作参数错误。
-- 因此场次 DTO 增加 `metricsStatus`：`nonzero`（可直接用）/ `zero_cost`（有行但全 0，不当真实 0）/ `no_rows`（无事实行或 0 行）/ `error`（报错或无权限）。只有 `nonzero` 返回数值，其余返回 `null`（前端显示「—」），原始 0 值保留在 `platformRaw` 作为证据。
-- 平台指标不可用时，列表与详情给本地小时快照估算并标 `estimate=true` / `estimateSource=hour_bucket_sum`，绝不静默填 0；小时桶归因口径不变。
+- 因此场次 DTO 增加 `metricsStatus`：`nonzero`（平台场次级可用）/ `live_plan_hour`（直播计划小时归因回填）/ `zero_cost`（有行但全 0，不当真实 0）/ `no_rows`（无事实行或 0 行）/ `error`（报错或无权限）。`nonzero` 与 `live_plan_hour` 返回数值，其余返回 `null`（前端显示「—」），原始 0 值保留在 `platformRaw` 作为证据。
+- 平台场次级（B）不可用时，先按直播计划小时归因回填；报表也失败/为空才用本地小时快照估算并标 `estimate=true` / `estimateSource=hour_bucket_sum`，绝不静默填 0；小时桶归因口径不变。
 - 重复拉取保护：若本次 B 返回全 0 而库里已有非 0 值，保留上次非 0 值（`pull_error` 记 `zero_cost`），避免一次抖动把历史数据擦成 0。
 - 抖音头像：`today_live` 的 `aweme_avatar` 是带签名、会过期的直链。后端只把 `aweme_avatar[0]`、`aweme_name`、`room_title` 落库（`dim_live_room_session` 与 `advertisers`），页面统一读 `GET /api/v1/live-analysis/aweme-avatar?advertiserId=&awemeId=`：302 跳到最新直链，后端 10 分钟短缓存并回源 today_live 刷新签名。
 - 错误原文：`material_board_service._get` 现在把平台 `code` / `message` / `request_id` 一起透出，`SyncRun.message` 与 `session_data_status` 返回 `platformCode` / `platformMessage` / `requestId`，前端红条不再只剩通用文案。

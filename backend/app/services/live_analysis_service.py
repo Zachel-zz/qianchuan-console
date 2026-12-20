@@ -117,6 +117,30 @@ STATUS_FINISHED = ("END", "PAUSE")
 
 MATERIAL_SPEC = material_board_service.MATERIAL_SOURCES[0]  # live_video：hour + material_id + 素材名
 
+# 直播计划小时归因：场次级指标不可得时的主来源（用户 2026-12-20 新口径）。
+# 接口与字段均为已有实测声明，不新造：
+# - 路径：report/uni_promotion/data/get（与素材/画面小时桶同一个 DATA_PATH）；
+# - topic：OVERALL_ROI_LIVE_AWEME（直播全域-抖音号，直播计划侧；不含商品计划）；
+# - dimensions：仅 range_stat_time_hour（整点桶），不带 material_id，天然是「本小时全部直播计划合计」；
+# - metrics：stat_cost / total_pay_order_gmv_for_roi2 / total_pay_order_count_for_roi2 /
+#   total_prepay_and_pay_order_roi2（与 AWEME_CONTROL_FIELDS 同一组已声明的字段）；
+# - data_period：沿用 settings.report_data_period（默认 OVER_ALL_DATA）。
+# 该主题声明里没有 ad_id 维度，取回来就是账号级「直播计划」小时合计，
+# 因此不存在「同一笔消耗按多个计划重复相加」的问题；同一小时出现多行只计一次。
+LIVE_PLAN_TOPIC = AWEME_CONTROL_TOPIC
+LIVE_PLAN_HOUR_DIMENSION = "range_stat_time_hour"
+# 金额字段按官方实测单位为「元」（与 §4.1.1 一致），不做分/千分之一分换算
+LIVE_PLAN_HOUR_FIELDS = {
+    "cost": "stat_cost",
+    "gmv": "total_pay_order_gmv_for_roi2",
+    "pay_order_count": "total_pay_order_count_for_roi2",
+    "roi": "total_prepay_and_pay_order_roi2",
+}
+LIVE_PLAN_SOURCE = "live_plan_hour"
+LIVE_PLAN_SOURCE_LABEL = "直播计划小时归因"
+LOCAL_ESTIMATE_SOURCE = "hour_bucket_sum"
+LOCAL_ESTIMATE_LABEL = "本地小时快照估算"
+
 
 # ---------------------------------------------------------------------------
 # 时间口径：库内 UTC，业务按北京日切
@@ -1140,6 +1164,147 @@ def _hour_shares(
     return shares
 
 
+def live_plan_hour_attribution(db, session: DimLiveRoomSession, token: str) -> dict:
+    """直播计划小时报表 → 按现有整点桶规则归因到本场（用户 2026-12-20 新口径）。
+
+    口径（不得改动）：
+    - 归因小时桶 = 开播所在小时 → 下播所在小时闭区间（`session_hour_keys`），
+      下播整点按上一小时、跨零点带出次日 0 点桶；
+    - 同一小时被同账户多场覆盖时，按该小时内直播分钟占比拆分（`_hour_shares`）；
+    - 维度只有 `range_stat_time_hour`，返回的是该小时全部直播计划合计，
+      不再按计划累加，因此不会把同一笔消耗跨计划重复计；
+      同一小时出现重复行只计一次（分页/重试重复不放大）。
+
+    金额/订单缺失一律给 None（前端「—」），不用 0 补；消耗为 0 也不算可用，
+    交给本地小时快照回退（estimate=true）。
+    """
+    hours = session_hour_keys(session)
+    result = {
+        "available": False,
+        "source": LIVE_PLAN_SOURCE,
+        "sourceLabel": LIVE_PLAN_SOURCE_LABEL,
+        # 直播计划小时归因来自平台报表行，不是「凭本地快照估算」，所以 estimated=False
+        "estimated": False,
+        "cost": None,
+        "gmv": None,
+        "roi": None,
+        "payOrderCount": None,
+        "hourBuckets": len(hours),
+        "rows": 0,
+        "errors": [],
+        "request": {
+            "path": material_board_service.DATA_PATH,
+            "topic": LIVE_PLAN_TOPIC,
+            "dimensions": [LIVE_PLAN_HOUR_DIMENSION],
+            "metrics": list(LIVE_PLAN_HOUR_FIELDS.values()),
+            "dataPeriod": settings.report_data_period,
+            "orderBy": [{"type": 2, "field": LIVE_PLAN_HOUR_FIELDS["cost"]}],
+        },
+    }
+    if not hours:
+        result["reason"] = "场次时长为 0，没有可归因的小时桶"
+        return result
+    if not token:
+        result["reason"] = "缺少 access_token，未请求直播计划小时报表"
+        return result
+    shares = _hour_shares(db, session, hours)
+    hour_set = set(hours)
+    days = sorted({hour.date() for hour in hours})
+    totals = {role: 0.0 for role in LIVE_PLAN_HOUR_FIELDS}
+    hits = {role: False for role in LIVE_PLAN_HOUR_FIELDS}
+    seen_hours: set[datetime] = set()
+    errors: list[str] = []
+    for day in days:
+        rows, error = _fetch_live_plan_hour_rows(db, session.advertiser_id, day, token)
+        if error:
+            errors.append(f"{day.isoformat()}：{error}")
+        for item in rows:
+            hour = _row_hour_on_day(item, day)
+            if hour is None or hour not in hour_set or hour in seen_hours:
+                continue
+            share = shares.get(hour, 1.0)
+            if share <= 0:
+                continue
+            seen_hours.add(hour)
+            metrics = item.get("metrics") or {}
+            for role, field in LIVE_PLAN_HOUR_FIELDS.items():
+                if role == "roi":
+                    # 平台 ROI 是比率，逐小时相加没有意义，最后按 GMV ÷ 消耗算
+                    continue
+                # 字段缺失就是 None（_num 会把 None 变成 0，必须先判空，避免用 0 补）
+                raw = material_board_service._gv(metrics.get(field))
+                if raw is None or raw == "":
+                    continue
+                value = material_board_service._num(raw)
+                if value is None:
+                    continue
+                totals[role] += value * share
+                hits[role] = True
+    result["rows"] = len(seen_hours)
+    result["errors"] = errors[:3]
+    if not hits["cost"]:
+        result["reason"] = "直播计划小时报表没有可用消耗行（0 行或缺 {}）{}".format(
+            LIVE_PLAN_HOUR_FIELDS["cost"],
+            "：" + "；".join(errors[:2]) if errors else "",
+        )
+        return result
+    cost = round(totals["cost"], 2)
+    if cost <= 0:
+        result["reason"] = "直播计划小时报表有行但消耗为 0（zero_cost），不用 0 回填"
+        return result
+    gmv = round(totals["gmv"], 2) if hits["gmv"] else None
+    result.update(
+        available=True,
+        cost=cost,
+        gmv=gmv,
+        payOrderCount=(
+            round(totals["pay_order_count"], 2) if hits["pay_order_count"] else None
+        ),
+        roi=round(gmv / cost, 2) if gmv is not None and gmv > 0 else None,
+        roiSource="computed",
+        note=(
+            "直播计划小时归因：data/get + OVERALL_ROI_LIVE_AWEME + range_stat_time_hour，"
+            f"按场次[开播小时, 下播小时]闭区间整桶求和（{len(hours)} 个桶，"
+            "重叠小时按直播分钟占比拆分，跨零点含次日 0 点桶）；"
+            "是直播计划口径，不是平台场次级原值；ROI 由 GMV ÷ 消耗计算。"
+        ),
+    )
+    return result
+
+
+def session_metrics_fallback(db, session: DimLiveRoomSession, token: str) -> dict:
+    """场次指标回填：直播计划小时归因优先，失败/为空才退回本地小时快照（estimate=true）。"""
+    try:
+        plan = live_plan_hour_attribution(db, session, token)
+    except Exception as exc:  # noqa: BLE001 - 回填失败不能影响场次列表/详情
+        logger.warning(
+            "直播计划小时归因失败 advertiser_id=%s room_id=%s：%s",
+            session.advertiser_id,
+            session.room_id,
+            exc,
+        )
+        plan = {
+            "available": False,
+            "source": LIVE_PLAN_SOURCE,
+            "sourceLabel": LIVE_PLAN_SOURCE_LABEL,
+            "estimated": False,
+            "reason": f"直播计划小时归因失败：{str(exc)[:120]}",
+            "errors": [],
+        }
+    if plan.get("available"):
+        return plan
+    local = _estimate_session_cost(db, session, token)
+    local["source"] = LOCAL_ESTIMATE_SOURCE
+    local["sourceLabel"] = LOCAL_ESTIMATE_LABEL
+    local["estimated"] = True
+    local["gmv"] = None
+    local["roi"] = None
+    local["payOrderCount"] = None
+    local["planHourReason"] = plan.get("reason") or ""
+    local["planHourErrors"] = plan.get("errors") or []
+    return local
+
+
 def _fetch_screen_rows(db, advertiser_id: str, day: date, token: str) -> tuple[list[dict], str]:
     """单日「直播间画面」小时桶行（只有 hour 维度，一条小时桶一行）。"""
     if not token:
@@ -1157,6 +1322,27 @@ def _fetch_screen_rows(db, advertiser_id: str, day: date, token: str) -> tuple[l
     )
 
 
+def _fetch_live_plan_hour_rows(db, advertiser_id: str, day: date, token: str) -> tuple[list[dict], str]:
+    """单日「直播计划」小时桶行（OVERALL_ROI_LIVE_AWEME + range_stat_time_hour）。
+
+    只算直播计划：topic 属直播全域侧，不含商品计划；维度只有小时，
+    返回的是该小时全部直播计划合计，不需要再按计划相加。
+    """
+    if not token:
+        return [], "缺少千川 access_token"
+    return _fetch_report_rows(
+        db,
+        advertiser_id,
+        day,
+        token,
+        topic=LIVE_PLAN_TOPIC,
+        dimensions=[LIVE_PLAN_HOUR_DIMENSION],
+        metric_fields=list(LIVE_PLAN_HOUR_FIELDS.values()),
+        filters=[],
+        order_field=LIVE_PLAN_HOUR_FIELDS["cost"],
+    )
+
+
 def _fetch_report_rows(
     db,
     advertiser_id: str,
@@ -1167,6 +1353,7 @@ def _fetch_report_rows(
     dimensions: list[str],
     metric_fields: list[str],
     filters: list[dict],
+    order_field: str | None = None,
 ) -> tuple[list[dict], str]:
     rows: list[dict] = []
     for page in range(1, MATERIAL_MAX_PAGES + 1):
@@ -1179,8 +1366,10 @@ def _fetch_report_rows(
                 "dimensions": json.dumps(dimensions),
                 "metrics": json.dumps(list(dict.fromkeys(metric_fields))),
                 "filters": json.dumps(filters),
+                # order_by 必填（不传报 40000）；排序字段必须在本主题 metrics 内，
+                # 否则报「排序字段未在指标或维度中传入」，所以允许调用方指定。
                 "order_by": json.dumps(
-                    [{"type": 2, "field": material_board_service.SORT_FIELDS["cost"]}]
+                    [{"type": 2, "field": order_field or material_board_service.SORT_FIELDS["cost"]}]
                 ),
                 "start_time": f"{day.isoformat()} 00:00:00",
                 "end_time": f"{day.isoformat()} 23:59:59",
@@ -1305,13 +1494,57 @@ def _duration_minutes(row: DimLiveRoomSession) -> float:
     return round(max((end - row.room_start_at).total_seconds() / 60, 0), 1)
 
 
-def _metrics_payload(fact: FactLiveRoomSessionMetrics | None) -> dict:
-    """场次指标 DTO：只有 nonzero 才给数值，其余一律 null（前端展示「—」）。
+def _metrics_payload(fact: FactLiveRoomSessionMetrics | None, overlay: dict | None = None) -> dict:
+    """场次指标 DTO：只有可用值才给数值，其余一律 null（前端展示「—」）。
 
     用户实测 B 对今日 room_id 返回 1 行但消耗/GMV/ROI 全 0，这种 zero_cost
     不能当成本场真实 0；原始 0 值保留在 platformRaw 里作为证据。
+
+    overlay：B 不可用时的直播计划小时归因（source=live_plan_hour）。
+    此时 metricsStatus 标成 live_plan_hour，并在 metricsMessage / sourceLabel
+    里写明「不是平台场次级原值」，platformRaw 仍保留 B 的原值供核对。
     """
     state = metrics_state(fact)
+    if state != "nonzero" and overlay and overlay.get("source") == LIVE_PLAN_SOURCE:
+        if overlay.get("available"):
+            return {
+                "available": True,
+                "metricsStatus": LIVE_PLAN_SOURCE,
+                "metricsMessage": overlay.get("note") or "",
+                "cost": overlay.get("cost"),
+                "gmv": overlay.get("gmv"),
+                "roi": overlay.get("roi"),
+                # 直播计划小时报表没有净成交/退款字段：缺失就是 null，不补 0
+                "settleAmount": None,
+                "settleOrderCount": None,
+                "settleRoi": None,
+                "payOrderCount": overlay.get("payOrderCount"),
+                "refundAmount": None,
+                "refundOrderCount": None,
+                "roiSource": overlay.get("roiSource") or "computed",
+                "adCostRaw": fact.ad_cost_raw if fact is not None else None,
+                "adCostUnit": fact.ad_cost_unit if fact is not None else LIVE_ROOM_COST_UNIT,
+                # B 原值（可能全 0 / 无行）只作证据，不参与展示
+                "platformRaw": {
+                    "cost": fact.cost,
+                    "gmv": fact.gmv,
+                    "roi": fact.roi,
+                    "payOrderCount": fact.pay_order_count,
+                }
+                if fact is not None
+                else None,
+                # 报表行 + 归因规则，不是凭本地快照估算
+                "estimate": False,
+                "estimateSource": LIVE_PLAN_SOURCE,
+                "source": LIVE_PLAN_SOURCE,
+                "sourceLabel": LIVE_PLAN_SOURCE_LABEL,
+                # B 自身的状态仍保留，便于核对「为什么用了直播计划小时归因」
+                "platformMetricsStatus": state,
+                "pullStatus": fact.pull_status if fact is not None else "missing",
+                "pullError": fact.pull_error if fact is not None else "",
+                "statDatetimeRaw": fact.stat_datetime_raw if fact is not None else "",
+                "fetchedAt": utc_iso(fact.fetched_at) if fact is not None else "",
+            }
     ok = state == "nonzero"
     return {
         "available": ok,
@@ -1660,9 +1893,27 @@ def list_sessions(
         item["productsAvailable"] = bool(extra.get("productsAvailable"))
         item["audienceAvailable"] = bool(extra.get("audienceAvailable"))
         item["audienceStatus"] = extra.get("audienceStatus", "not_pulled")
+        item["metricsSource"] = "platform" if ok else ""
         if not ok:
-            # 平台指标不可用：单独给本地小时快照估算，并明确 estimate=true，不静默填 0
-            item["estimate"] = _estimate_session_cost(db, session, token)
+            # 平台场次级指标不可用：先按「直播计划小时报表 + 现有整点桶规则」归因（用户新口径），
+            # 报表失败/为空才退回本地小时快照估算，并保留 estimate=true，不静默填 0
+            fallback = session_metrics_fallback(db, session, token)
+            item["estimate"] = fallback
+            if fallback.get("source") == LIVE_PLAN_SOURCE and fallback.get("available"):
+                item.update(
+                    {
+                        "cost": fallback.get("cost"),
+                        "gmv": fallback.get("gmv"),
+                        "roi": fallback.get("roi"),
+                        "payOrderCount": fallback.get("payOrderCount"),
+                        # 值可用（非平台场次级），页面可显示数值；来源单独标明，不当平台原值
+                        "hasMetrics": True,
+                        "metricsStatus": LIVE_PLAN_SOURCE,
+                        "metricsMessage": fallback.get("note") or "",
+                        "metricsSource": LIVE_PLAN_SOURCE,
+                        "metricsSourceLabel": LIVE_PLAN_SOURCE_LABEL,
+                    }
+                )
         items.append(item)
     data_status = session_data_status(db, advertiser_ids, start_date, end_date)
     return {
@@ -1686,9 +1937,12 @@ def _notes(
     overflow: float,
     residual: float,
     errors: list[str],
+    fallback: dict | None = None,
 ) -> list[str]:
     notes = [
-        "场次消耗 / GMV / ROI 取乘方口径（dimension_data/room）平台原值；"
+        "场次指标优先级：B（dimension_data/room）有非 0 → 直接用平台场次原值；"
+        "否则用「直播计划小时报表 + 现有整点桶规则」归因（source=live_plan_hour）；"
+        "报表失败/为空才回退本地小时快照估算（estimate=true）。"
         "live_room/analysis 的消耗为抖音号维度且官方未标单位，只落 adCostRaw 供核对。",
         "素材归因按「开播所在小时 → 下播所在小时」闭区间小时桶整桶求和"
         f"（本场 {len(hours)} 个桶）；跨零点把次日 0 点桶算进来，不做分钟比例拆分、"
@@ -1725,10 +1979,23 @@ def _notes(
     elif metrics_state(fact) == "zero_cost":
         notes.append(
             "平台返回了场次指标行但消耗/GMV/ROI 全为 0（zero_cost）：不作为本场真实 0，"
-            "指标显示「—」；场次消耗按本地小时快照估算并标 estimate=true。"
+            "不用 0 回填；按直播计划小时归因或本地小时快照估算。"
         )
     elif fact.pull_status != "ok":
         notes.append(f"本场指标拉取状态 {fact.pull_status}：{fact.pull_error or '无错误信息'}")
+    if session_cost_source == LIVE_PLAN_SOURCE:
+        notes.append(
+            "场次消耗/GMV/订单取「直播计划小时报表」（report/uni_promotion/data/get，"
+            "OVERALL_ROI_LIVE_AWEME + range_stat_time_hour）按现有整点桶规则归因，"
+            "source=live_plan_hour：属直播计划口径，不是平台场次级原值；ROI 由 GMV ÷ 消耗计算。"
+        )
+    elif session_cost_source == LOCAL_ESTIMATE_SOURCE and fallback and fallback.get(
+        "planHourReason"
+    ):
+        notes.append(
+            "直播计划小时报表不可用，已回退本地小时快照估算（estimate=true）："
+            f"{fallback['planHourReason']}"
+        )
     notes.extend(errors)
     return notes
 
@@ -1772,7 +2039,13 @@ def session_detail(
         )
     ).first()
     duration = _duration_minutes(session)
-    metrics = _metrics_payload(fact)
+    token = resolve_access_token(db)
+    # B（平台场次级）不可用时先算直播计划小时归因；失败/为空才由 fallback 退回本地快照
+    fact_state = metrics_state(fact)
+    fallback = (
+        session_metrics_fallback(db, session, token) if fact_state != "nonzero" else None
+    )
+    metrics = _metrics_payload(fact, fallback)
     metrics_ok = metrics["metricsStatus"] == "nonzero"
     platform_cost = (
         float(fact.cost)
@@ -1787,7 +2060,6 @@ def session_detail(
     screen_total = 0.0
     errors: list[str] = []
     if drilldown:
-        token = resolve_access_token(db)
         shares = _hour_shares(db, session, hours)
         collected = _collect_hour_buckets(db, advertiser_id, hours, shares, token)
         errors = collected["errors"]
@@ -1836,8 +2108,18 @@ def session_detail(
         attributed = round(sum(row["costEstimate"] for row in materials), 2)
         for row in materials:
             row["costShare"] = round(row["costEstimate"] / attributed, 4) if attributed else 0.0
-    session_cost = platform_cost if platform_cost is not None else attributed
-    session_cost_source = "platform" if platform_cost is not None else "hour_bucket_sum"
+    if platform_cost is not None:
+        session_cost = platform_cost
+        session_cost_source = "platform"
+    elif fallback and fallback.get("available") and fallback.get("source") == LIVE_PLAN_SOURCE:
+        session_cost = fallback["cost"]
+        session_cost_source = LIVE_PLAN_SOURCE
+    elif fallback and fallback.get("available") and fallback.get("cost") is not None:
+        session_cost = fallback["cost"]
+        session_cost_source = LOCAL_ESTIMATE_SOURCE
+    else:
+        session_cost = attributed
+        session_cost_source = LOCAL_ESTIMATE_SOURCE
     known_total = round(video_total + screen_total, 2)
     residual = round(max(session_cost - known_total, 0.0), 2)
     overflow = round(max(attributed - session_cost, 0.0), 2)
@@ -1898,8 +2180,13 @@ def session_detail(
         "metricsStatus": metrics["metricsStatus"],
         "sessionCost": session_cost,
         "sessionCostSource": session_cost_source,
-        # 平台指标不可用（zero_cost / no_rows / error）时，sessionCost 是本地小时桶估算
-        "sessionCostIsEstimate": session_cost_source != "platform",
+        "sessionCostSourceLabel": {
+            "platform": "平台场次级原值",
+            LIVE_PLAN_SOURCE: LIVE_PLAN_SOURCE_LABEL,
+            LOCAL_ESTIMATE_SOURCE: LOCAL_ESTIMATE_LABEL,
+        }.get(session_cost_source, session_cost_source),
+        # 只有回退本地小时快照时才是「估算」；直播计划小时归因是平台报表行 + 归因规则
+        "sessionCostIsEstimate": session_cost_source == LOCAL_ESTIMATE_SOURCE,
         "materials": materials,
         "materialCostSum": attributed,
         "attributedCost": attributed,
@@ -1944,5 +2231,6 @@ def session_detail(
             overflow,
             residual,
             errors,
+            fallback,
         ),
     }
