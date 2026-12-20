@@ -482,7 +482,11 @@ def probe_room_board(
         shapes = [
             ("omitted", None),
             ("string_array", json.dumps([order_field])),
-            ("object_array", json.dumps([{"type": 2, "field": order_field}])),
+            # 2026-12-20 21:10 实测 type=2 + 声明字段报 40000「参数错误」，
+            # 没有说明 type 取值/字段限制，补 type=1 与不带 type 两种再判断。
+            ("object_type2", json.dumps([{"type": 2, "field": order_field}])),
+            ("object_type1", json.dumps([{"type": 1, "field": order_field}])),
+            ("object_field_only", json.dumps([{"field": order_field}])),
         ]
         for shape_name, order_by in shapes:
             params = {

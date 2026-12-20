@@ -421,6 +421,8 @@ def test_probe_room_metric_dimensions_uses_declared_dims(monkeypatch):
     assert results[0]["totals"]["stat_cost"] == 2664.59
     assert all("room_id" not in item["dimensions"] for item in results)
     assert calls and all(item["data_topic"] == "OVERALL_ROI_LIVE_AWEME" for item in calls)
+    # data/get 的 order_by 必填：探针必须带对象数组，否则四种策略都会先被 40000 拒
+    assert all(json.loads(item["order_by"])[0]["field"] == "stat_cost" for item in calls)
 
 
 def test_probe_room_board_order_by_shapes(monkeypatch):
@@ -449,18 +451,21 @@ def test_probe_room_board_order_by_shapes(monkeypatch):
     results = live_audience_service.probe_room_board(
         "A", "7721255606186855208", "token", "2026-12-20 13:36:25", "2026-12-20 18:42:14"
     )
-    assert len(results) == 6
+    assert len(results) == 10
     assert {item["orderByShape"] for item in results if item["accepted"]} == {
-        "object_array"
+        "object_type2",
+        "object_type1",
+        "object_field_only",
     }
     assert all("room_id" not in item["params"]["dimensions"] for item in results)
-    assert {
-        item["params"]["order_by"]
+    ordered = [
+        json.loads(item["params"]["order_by"])[0]["field"]
         for item in results
-        if item["orderByShape"] == "object_array"
-    } == {
-        json.dumps([{"type": 2, "field": "total_live_watch_cnt_flow_ecom"}]),
-        json.dumps([{"type": 2, "field": "live_cost_per_product"}]),
+        if item["orderByShape"].startswith("object")
+    ]
+    assert set(ordered) == {
+        "total_live_watch_cnt_flow_ecom",
+        "live_cost_per_product",
     }
 
 

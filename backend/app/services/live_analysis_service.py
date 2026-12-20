@@ -360,6 +360,7 @@ def probe_room_metric_dimensions(
             "filters": json.dumps(filters_for[strategy] or []),
             "start_time": start_text,
             "end_time": end_text,
+            "order_by": json.dumps([{"type": 2, "field": metrics[0]}]),
             "page": 1,
             "page_size": 20,
         }
@@ -370,6 +371,7 @@ def probe_room_metric_dimensions(
             # 指标名不被该 topic 支持时退化为只查消耗，保住「有无非 0」这个结论
             metrics = ["stat_cost"]
             params["metrics"] = json.dumps(metrics)
+            params["order_by"] = json.dumps([{"type": 2, "field": metrics[0]}])
             body, error = material_board_service._get(
                 UNI_DATA_PATH, params, token, retries=1, ttl=0
             )

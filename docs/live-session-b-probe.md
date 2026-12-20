@@ -13,13 +13,16 @@
    `zero_cost` 不是「当天没投放」，是维度不被支持；场次消耗/GMV 继续用本地小时快照估算并标 `estimate`。
    12-19 场次 `7720982503498435362` 三档 `data_period` 均返回 1 行全 0，本地估算 2664.59 元。
 2. 人群 `dimension=["CITY"]` 被接受（标量被 40000 拒）；已下播场次返回 0 行。
-3. 商品 `fields` 必填；已下播场次 0 行。**2026-12-20 20:55 复测的 4 场 LIVING 场次商品/人群仍全部 0 行**，
-   因此「仅直播中可采」尚未证实；5 分钟快照保留，但不能再把它当必然能取到数据。
+3. 商品 `fields` 必填；已下播场次 0 行。**2026-12-20 20:55 与 21:10 两次复测，4 个账户各自的
+   LIVING 场次商品/人群仍全部 0 行**（第 5 个账户当天无在播），因此「仅直播中可采」
+   尚未证实；5 分钟快照保留，但不能再把它当必然能取到数据。
 4. 直播大屏 `order_by`：省略报 `required`、字符串数组报 `Field must be set to object`、
-   对象数组若字段不在本次 metrics/dimensions 里报「排序字段未在指标或维度中传入」；
-   必须用**本主题声明的指标**做对象数组排序字段。
-5. B 的 `room_name` 等替代策略在本次输出中因探针脚本 `NameError`（`live_analysis_service` 未导入）
-   未跑出任何 totals；已修，需复跑后才能下「乘方是否有场次级非 0」的结论。
+   对象数组（`type=2` + 声明指标）报 `40000 参数错误`（原文没有说明限制）；
+   已补 `type=1` 与不带 `type` 两种对象形状继续排查。排序字段必须在本主题 metrics/dimensions 内。
+5. B 的 `room_name` 等替代策略在 2026-12-20 20:55 因脚本 `NameError` 未发出；
+   21:10 复跑已发出，但四策略同时被 `40000 order_by: parameter "order_by" is required, but missing`
+   拒绝——是探针漏传 `order_by`，**不是策略本身无效，也不是全 0**。已补
+   `order_by=[{"type":2,"field":本策略首个指标}]`，需再跑一次才能判定。
 
 ## 1. 运行步骤（Windows 运行机）
 
@@ -173,6 +176,52 @@ dimensions 仍不能带 `room_id`。
 
 结论：这两个接口对这些账户/场次在**直播中同样返回 0 行**，「仅直播中可采」不成立或不是唯一条件；
 不能推断成 0 个商品/0 人。5 分钟快照保留（无害），但要等有数据的账户/场次才能验证。
+
+## 3.9 2026-12-20 21:10 复测：B 四策略被 order_by 提前拦住
+
+四个策略（room_id=7720982503498435362，12-19 窗口 19:55:31~次日 00:38:39，
+本地快照差分估算 2664.59 元）全部返回：
+
+```
+code=40000 order_by: parameter "order_by" is required, but missing
+request_id=...632B8B（room_name）/ ...5D8A2A（anchor_show_id）
+          / ...632BA5（stat_time_day）/ ...8A49（range_stat_time_hour）
+```
+
+这不是单账户偶发：5 个账户 × 4 策略 = 20 次请求**全部**是这条原文
+（其余账户 request_id 尾号 …11DBF / …33F3 / …6F04 / …CE90 等），
+`rows=0`、`totals={}`，**没有任何一条进入查数阶段**。
+
+原因：`report/uni_promotion/data/get` 也要求 `order_by` 必填，而探针没传。
+**这既不能证明策略不可用，也不能证明全 0**，四条策略都没有真正查数。
+已修复：每次请求带 `order_by=[{"type":2,"field":本策略第一个指标}]`；若平台以
+metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑后才会出现
+`totals` 或真正的指标错误。
+
+同轮大屏 `room/data` 用 config 声明参数后的原文：
+
+| 主题 | 形状 | 返回 |
+|---|---|---|
+| flow | 省略 / 字符串数组 | `required` / `Field must be set to object` |
+| flow | `[{"type":2,"field":"total_live_watch_cnt_flow_ecom"}]` | `40000 参数错误`（无细节） |
+| product | 省略 / 字符串数组 | `required` / `Field must be set to object` |
+| product | `[{"type":2,"field":"live_cost_per_product"}]` | `40000 参数错误`（无细节） |
+
+所以 dimension 用 `product_id`、不传 `room_id` 是对的（已不再报「维度禁止 room_id」），
+当前唯一卡点是 `order_by` 对象结构；已追加 `type=1`、不带 `type` 两种形状。
+
+同轮商品/人群：5 个账户都跑了探针，其中 4 个账户各 1 场 LIVING
+（1721805372122123 / 7721355305740765952 20:03、1750433182156815 / 7721351848728267560 19:48、
+1772821825448963 / 7721338175997627178 18:55、1800998531129353 / 7721344654611860274 19:20），
+第 5 个账户 1866351496458307 当天无在播场次。四场在播全部
+`room/user dimension=["CITY"] → code=0 rows=0`、`product_list with_fields → code=0 count=0`
+（`data_keys=list,page_info`），没有可记录的字段结构/单位/首条 sample。
+维持 `empty` 与「未证实」文案，不推断成 0 个商品/0 人。
+
+另：`room/user` 的 `dimension` 只接受 JSON 数组（`["CITY"]`）；标量被
+`40000 error unmarshaling parameter "dimension"` 拒，`dimensions` 键被
+`40000 parameter "dimension" is required, but missing` 拒，
+对象数组被 `40000 0: value is not one of the allowed values ... correct is AGE, CITY, GENDER` 拒。
 
 ## 4. 边界（不得违反）
 
