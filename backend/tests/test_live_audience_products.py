@@ -1,0 +1,353 @@
+"""场次画像 P0：当日场次 × 商品 + 直播间人群（CITY/GENDER/AGE × ENTER/PAY）。
+
+覆盖：
+- 商品唯一键（advertiser+room+date+product）幂等 upsert，重复拉取不重复建行；
+- 历史场次商品维度 unavailable（product_list 无 date_time），不写 0、不当空列表；
+- 人群三档维度落库 + 占比按同维度同事件现算；
+- 列表只读库拿 productCount / audienceAvailable，不额外打接口；
+- 四要素绑定率保持严格全命中，商品覆盖单列 productCoverage；
+- 平台失败保留 code / request_id，状态降级为 error。
+"""
+from __future__ import annotations
+
+import json
+import time
+from datetime import date, datetime, timedelta
+
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+
+import app.models  # noqa: F401  注册全部 ORM 表
+from app.core.clock import utcnow
+from app.datasource.base import SourceStatus
+from app.db.base import Base
+from app.models.advertising import Advertiser
+from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomAudience, FactLiveSessionProduct
+from app.services import live_analysis_service, live_audience_service, m0_service
+
+
+def _bj_today() -> date:
+    return (utcnow() + timedelta(hours=8)).date()
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+    session.add(Advertiser(advertiser_id="A", name="账户A"))
+    session.commit()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+def _session(db, *, day: date | None = None, minutes: int = 30, room_id: str = "room-1") -> DimLiveRoomSession:
+    day = day or _bj_today()
+    start_local = datetime.combine(day, datetime.min.time()).replace(hour=14)
+    row = DimLiveRoomSession(
+        advertiser_id="A",
+        room_id=room_id,
+        room_start_at=start_local - timedelta(hours=8),
+        room_end_at=start_local - timedelta(hours=8) + timedelta(minutes=minutes),
+        stat_date=day,
+        room_status="FINISH",
+        start_basis="platform",
+    )
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _product_rows() -> list[dict]:
+    return [
+        {
+            "product_id": "3600000000001",
+            "title": "测试商品A",
+            "img_url": "https://p3.douyinpic.com/p1.png",
+            "live_cost_per_product": 12.5,
+            "luban_live_pay_order_gmv": 100.0,
+            "live_pay_order_gmv_alias": 300.0,
+            "luban_live_pay_order_count": 2,
+            "live_pay_order_roi_per_product": 8.0,
+            "live_product_price": 49.9,
+            "live_product_explain_cnt": 3,
+            "live_product_bind_time": "2026-12-20 14:05:00",
+            "explain_status": "HASEXPLAIN",
+        },
+        {
+            "productId": "3600000000002",
+            "title": "测试商品B",
+            "live_cost_per_product": 0.0,
+            "luban_live_pay_order_gmv": 0.0,
+        },
+    ]
+
+
+def _patch_products(monkeypatch, rows=None, error: str = ""):
+    def fake_get(path, params, token, retries=1, max_wait=None, ttl=None):
+        if error:
+            return None, error
+        return (
+            {"code": 0, "data": {"product_list": rows if rows is not None else _product_rows(), "page_info": {"total_page": 1}}},
+            "",
+        )
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    monkeypatch.setattr(live_audience_service, "resolve_access_token", lambda db: "token")
+
+
+def test_products_upsert_is_idempotent_by_unique_key(db, monkeypatch):
+    session = _session(db)
+    _patch_products(monkeypatch)
+    first = live_audience_service.sync_session_products(db, session, "token")
+    second = live_audience_service.sync_session_products(db, session, "token")
+    assert first["status"] == "ok" and first["rows"] == 2
+    assert second["rows"] == 2
+    total = db.scalar(select(func.count()).select_from(FactLiveSessionProduct))
+    assert total == 2  # 唯一键 (advertiser, room, date, product) 生效
+    row = db.scalars(
+        select(FactLiveSessionProduct).where(FactLiveSessionProduct.product_id == "3600000000001")
+    ).one()
+    assert row.cost == 12.5
+    # 营销 GMV 与累积 GMV 分列，不能相加或互相覆盖
+    assert row.gmv == 100.0 and row.gmv_alias == 300.0
+    assert row.roi == 8.0
+    assert row.explain_count == 3
+    assert row.bind_time == "2026-12-20 14:05:00"
+    assert row.unit == "unknown"  # 官方未标单位，原值落库不换算
+    assert session.products_status == "ok"
+
+
+def test_history_session_products_probe_once_then_unavailable(db, monkeypatch):
+    """历史场次按用户要求「试一次并记录是否返回」，之后不再重复打平台。"""
+    session = _session(db, day=_bj_today() - timedelta(days=3))
+    calls = {"n": 0}
+
+    def fake_get(path, params, token, retries=1, max_wait=None, ttl=None):
+        calls["n"] += 1
+        return {"code": 0, "data": {"product_list": [], "page_info": {"total_page": 1}}}, ""
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    first = live_audience_service.sync_session_products(db, session, "token")
+    assert first["status"] == "unavailable"
+    assert calls["n"] == 1  # 只探测一次
+    assert session.products_status == "unavailable"
+    assert "已实测一次" in session.products_note
+    payload = live_audience_service.products_payload(db, session)
+    assert payload["available"] is False and payload["unavailable"] is True
+    assert payload["items"] == []
+    assert db.scalar(select(func.count()).select_from(FactLiveSessionProduct)) == 0
+
+    # 第二次直接按结论复用，不再打平台
+    second = live_audience_service.sync_session_products(db, session, "token")
+    assert second["status"] == "unavailable"
+    assert calls["n"] == 1
+
+
+def test_history_session_products_ok_when_platform_returns_rows(db, monkeypatch):
+    """实测例外：历史 room_id 若真返回商品，按实测入库并记录说明，不当成 unavailable。"""
+    session = _session(db, day=_bj_today() - timedelta(days=3))
+    _patch_products(monkeypatch)
+    result = live_audience_service.sync_session_products(db, session, "token")
+    assert result["status"] == "ok" and result["rows"] == 2
+    payload = live_audience_service.products_payload(db, session)
+    assert payload["available"] is True
+    assert "实测可返回" in payload["note"]
+
+
+def test_audience_dimensions_and_shares(db, monkeypatch):
+    session = _session(db)
+    calls: list[tuple[str, str]] = []
+
+    def fake_get(path, params, token, retries=1, max_wait=None, ttl=None):
+        dimension, event = params["dimension"], params["action_event"]
+        calls.append((dimension, event))
+        if dimension == "CITY":
+            rows = (
+                [{"city_name": "上海", "value": 60}, {"city_name": "北京", "value": 40}]
+                if event == "ENTER"
+                else [{"city_name": "上海", "value": 3}]
+            )
+        elif dimension == "GENDER":
+            rows = [{"gender_type": "FEMALE", "value": 70}, {"gender_type": "MALE", "value": 30}]
+        else:
+            rows = [{"age_type": "18-23", "value": 50}, {"age_type": "24-30", "value": 50}]
+        return {"code": 0, "data": {dimension.lower(): rows}}, ""
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    monkeypatch.setattr(live_audience_service, "resolve_access_token", lambda db: "token")
+    result = live_audience_service.sync_session_audience(db, session, "token")
+    assert result["status"] == "ok"
+    # CITY/GENDER/AGE × ENTER/PAY 六次调用，顺序固定
+    assert calls == [
+        ("CITY", "ENTER"),
+        ("CITY", "PAY"),
+        ("GENDER", "ENTER"),
+        ("GENDER", "PAY"),
+        ("AGE", "ENTER"),
+        ("AGE", "PAY"),
+    ]
+    payload = live_audience_service.audience_payload(db, session)
+    assert payload["available"] is True
+    shanghai = next(item for item in payload["city"] if item["label"] == "上海")
+    assert shanghai["enter"] == 60 and shanghai["enterShare"] == 0.6
+    assert shanghai["pay"] == 3 and shanghai["payShare"] == 1.0
+    beijing = next(item for item in payload["city"] if item["label"] == "北京")
+    assert beijing["enterShare"] == 0.4 and beijing["pay"] is None
+    assert payload["totals"]["city"]["enter"] == 100
+    assert db.scalar(select(func.count()).select_from(FactLiveRoomAudience)) == 11
+
+
+def test_audience_failure_keeps_platform_text(db, monkeypatch):
+    session = _session(db)
+    monkeypatch.setattr(
+        live_audience_service.material_board_service,
+        "_get",
+        lambda *a, **k: (None, "code=40000 下游依赖服务相关错误 request_id=rid-a"),
+    )
+    monkeypatch.setattr(live_audience_service, "resolve_access_token", lambda db: "token")
+    result = live_audience_service.sync_session_audience(db, session, "token")
+    assert result["status"] == "error"
+    assert "40000" in result["message"] and "rid-a" in result["message"]
+    assert session.audience_status == "error"
+    payload = live_audience_service.audience_payload(db, session)
+    assert payload["available"] is False and "40000" in payload["message"]
+
+
+def test_products_empty_is_not_zero_cost(db, monkeypatch):
+    session = _session(db)
+    _patch_products(monkeypatch, rows=[])
+    result = live_audience_service.sync_session_products(db, session, "token")
+    assert result["status"] == "empty"
+    payload = live_audience_service.products_payload(db, session)
+    assert payload["available"] is False
+    assert payload["count"] == 0
+    # 没有商品行 ≠ 商品消耗 0：页面必须展示 unavailable
+    assert payload["unavailable"] is True
+
+
+def test_list_session_fields_read_from_db_only(db, monkeypatch):
+    session = _session(db)
+    _patch_products(monkeypatch)
+    live_audience_service.sync_session_products(db, session, "token")
+    session.audience_status = "ok"
+    session.audience_fetched_at = utcnow()
+    db.commit()
+
+    def boom(*args, **kwargs):
+        raise AssertionError("列表不应发起平台请求")
+
+    monkeypatch.setattr(live_analysis_service.material_board_service, "_get", boom)
+    monkeypatch.setattr(live_analysis_service, "resolve_access_token", lambda db: "token")
+    payload = live_analysis_service.list_sessions(db, ["A"], session.stat_date, session.stat_date)
+    item = payload["items"][0]
+    assert item["productCount"] == 2
+    assert item["productsStatus"] == "ok"
+    assert item["productsAvailable"] is True
+    assert item["audienceAvailable"] is True
+
+
+def test_detail_returns_products_and_audience(db, monkeypatch):
+    session = _session(db, minutes=3)  # < 10 分钟：不下钻，不发素材请求
+    _patch_products(monkeypatch)
+    live_audience_service.sync_session_products(db, session, "token")
+    session.audience_status = "ok"
+    session.audience_fetched_at = utcnow()
+    db.commit()
+    db.add(
+        FactLiveRoomAudience(
+            advertiser_id="A",
+            room_id=session.room_id,
+            stat_date=session.stat_date,
+            dimension="GENDER",
+            action_event="ENTER",
+            value_label="FEMALE",
+            value_count=70,
+            captured_at=utcnow(),
+        )
+    )
+    db.commit()
+    monkeypatch.setattr(live_audience_service, "resolve_access_token", lambda db: "token")
+
+    detail = live_analysis_service.session_detail(db, "A", session.room_id, session.stat_date)
+    assert detail["productsStatus"] == "ok"
+    assert detail["productCount"] == 2
+    assert detail["products"][0]["productId"]
+    assert detail["products"][0]["unavailable"] is False
+    assert detail["audienceAvailable"] is True
+    assert detail["audience"]["gender"][0]["enter"] == 70
+
+
+def test_detail_history_products_unavailable(db, monkeypatch):
+    session = _session(db, day=_bj_today() - timedelta(days=2), minutes=3)
+
+    monkeypatch.setattr(
+        live_audience_service.material_board_service,
+        "_get",
+        lambda *a, **k: ({"code": 0, "data": {"product_list": [], "page_info": {"total_page": 1}}}, ""),
+    )
+    monkeypatch.setattr(live_audience_service, "resolve_access_token", lambda db: "token")
+    detail = live_analysis_service.session_detail(db, "A", session.room_id, None, None)
+    assert detail["productsStatus"] == "unavailable"
+    assert detail["productsAvailable"] is False
+    assert detail["products"] == []
+    assert detail["audienceAvailable"] is False
+
+
+def test_binding_rate_keeps_strict_four_elements(db, monkeypatch):
+    """商品覆盖单列：四要素绑定率不受商品维度影响。"""
+    report = m0_service.compute_binding_report(db)
+    assert report["binding"]["rate"] == 0.0
+    assert set(report["binding"]["elements"].keys()) == {
+        "materialId",
+        "planId",
+        "sessionId",
+        "skuVersion",
+    }
+    coverage = report["productCoverage"]
+    assert coverage["excludedFromBindingRate"] is True
+    assert coverage["scope"] == "today_only"
+
+    session = _session(db)
+    _patch_products(monkeypatch)
+    live_audience_service.sync_session_products(db, session, "token")
+    report = m0_service.compute_binding_report(db)
+    coverage = report["productCoverage"]
+    assert coverage["productRows"] == 2
+    assert coverage["todaySessions"] == 1
+    assert coverage["todayCoverageRate"] == 1.0
+    # 四要素仍然严格按素材级快照全命中算，商品不进分子分母
+    assert report["binding"]["rate"] == 0.0
+
+
+def test_extras_sync_skips_history_and_recent(db, monkeypatch):
+    today_session = _session(db, room_id="room-today")
+    history_session = _session(db, day=_bj_today() - timedelta(days=1), room_id="room-old")
+    calls = {"products": 0}
+    real_products = live_audience_service.fetch_room_products
+
+    def fake_products(*args, **kwargs):
+        calls["products"] += 1
+        return real_products(*args, **kwargs)
+
+    monkeypatch.setattr(live_audience_service, "fetch_room_products", fake_products)
+    monkeypatch.setattr(live_audience_service, "fetch_room_audience", lambda *a, **k: {
+        "status": SourceStatus.EMPTY, "rows": [], "platformMessage": ""
+    })
+    _patch_products(monkeypatch)
+    monkeypatch.setattr(live_audience_service, "CALL_GAP_SECONDS", 0)
+    first = live_audience_service.sync_extras_for_sessions(
+        db, [today_session, history_session], token="token"
+    )
+    assert first == {"done": 1, "skipped": 1}
+    assert calls["products"] == 1
+    # TTL 内再跑：跳过，不重复打平台
+    second = live_audience_service.sync_extras_for_sessions(
+        db, [today_session], token="token"
+    )
+    assert second == {"done": 0, "skipped": 1}
+    assert calls["products"] == 1

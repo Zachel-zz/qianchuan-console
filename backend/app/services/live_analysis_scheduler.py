@@ -37,7 +37,7 @@ from app.db.session import SessionLocal
 from app.models.advertising import Advertiser
 from app.models.live_analysis import DimLiveRoomSession
 from app.models.metrics import SyncRun
-from app.services import live_analysis_service, today_live_service
+from app.services import live_analysis_service, live_audience_service, today_live_service
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +179,24 @@ def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, 
                 rows = int(metrics.get("ok") or 0)
                 # 今日指标：字段缺失或全 0 时明确不可用，不写 0（页面用本地小时快照估算）
                 today_live_service.sync_today_metrics(db, advertiser_id, today, token=token)
+                # 场次商品 / 直播间人群：只对当日场次（两个接口都无日期参数），
+                # 单账户串行 + 轻量间隔，不并发打平台；失败只记录原因，不写 0。
+                try:
+                    sessions = list(
+                        db.scalars(
+                            select(DimLiveRoomSession).where(
+                                DimLiveRoomSession.advertiser_id == advertiser_id,
+                                DimLiveRoomSession.stat_date == today,
+                            )
+                        ).all()
+                    )
+                    extras = live_audience_service.sync_extras_for_sessions(
+                        db, sessions, token=token
+                    )
+                    payload["extrasSessions"] = int(extras.get("done") or 0)
+                except Exception as exc:  # noqa: BLE001 - 画像补齐失败不影响场次/指标
+                    logger.exception("场次商品/人群同步失败 advertiser_id=%s", advertiser_id)
+                    payload["errors"].append(f"场次画像异常：{exc}")
                 if not payload["todaySessions"]:
                     logger.warning(
                         "直播分析今日未发现场次（advertiser_id=%s range=%s~%s）："

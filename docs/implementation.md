@@ -124,6 +124,36 @@
 - 抖音头像：`today_live` 的 `aweme_avatar` 是带签名、会过期的直链。后端只把 `aweme_avatar[0]`、`aweme_name`、`room_title` 落库（`dim_live_room_session` 与 `advertisers`），页面统一读 `GET /api/v1/live-analysis/aweme-avatar?advertiserId=&awemeId=`：302 跳到最新直链，后端 10 分钟短缓存并回源 today_live 刷新签名。
 - 错误原文：`material_board_service._get` 现在把平台 `code` / `message` / `request_id` 一起透出，`SyncRun.message` 与 `session_data_status` 返回 `platformCode` / `platformMessage` / `requestId`，前端红条不再只剩通用文案。
 
+### 场次商品与直播间人群（P0，现有可得范围）
+
+**数据来源（官方文档 2026-12 核对，字段名以应答原文为准）**
+
+| 能力 | 接口 | 关键限制 |
+|---|---|---|
+| 场次 × 商品 | `GET /open_api/v1.0/qianchuan/today_live/room/product_list/get/` | `room_id` 必填、**无 `date_time`** → 只有当日/在播场次；文档请求参数表无 `page/page_size`，但同页 SDK 示例有（自相矛盾），代码先不传、读到 `page_info.total_page>1` 再补分页，被拒则记 `products_error` 不截断 |
+| 直播间人群 | `GET /open_api/v1.0/qianchuan/today_live/room/user/get/` | `dimension` 仅 `CITY`/`GENDER`/`AGE`，`action_event` 仅 `ENTER`/`PAY`，`flow_source` 仅 `ALL`/`PC`；返回人数（`value`），无日期参数 → 只对当日场次 |
+
+**商品字段（原样落 `fact_live_session_product`，唯一键 `advertiser_id + room_id + stat_date + product_id`）**
+
+- 商品：`product_id`（SPU，接口无 SKU 字段）、`title`、`img_url`、`explain_status`（`BEINGEXPLAIN`/`HASEXPLAIN`/`UNEXPLAIN`）、`live_product_explain_cnt`
+- 金额与效率：`live_cost_per_product`（消耗）、`luban_live_pay_order_gmv`（营销 GMV）、`live_pay_order_gmv_alias`（**累积/全店 GMV，与营销 GMV 分列，禁止相加**）、`luban_live_pay_order_count`、`live_pay_order_count_alias`、`live_pay_order_roi_per_product`（直接支付 ROI）、`live_product_price`、`live_product_Inventory`、`live_order_refund_amount`
+- 7 天结算族：`live_order_settle_amount_7d` / `_count_7d` / `_rate_7d`、`ad_live_order_settle_roi_per_product_7d`、`ad_live_order_settle_cost_per_product_7d`
+- 其它：`product_click_pay_ucnt_ratio`、`total_live_pay_order_gpm_ecom`、`live_product_bind_time`（上架时间，原值字符串）
+- **单位**：官方只标 `float`，未写单位 → 全部原值落库并标 `unit=unknown`，不做元/分换算，页面按「未知单位」展示。
+
+**人群口径**：`CITY`/`GENDER`/`AGE` × `ENTER`/`PAY`，落 `fact_live_room_audience`（唯一键 `advertiser_id + room_id + stat_date + dimension + action_event + value_label`），每次拉取覆盖为**最新快照**并记 `captured_at`；占比按同一维度同一事件的合计现算（不落库，避免不同快照混算）。
+
+**可用性状态（绝不用 0 补）**：`dim_live_room_session` 增加 `products_status` / `audience_status`，取值 `not_pulled` / `ok` / `empty` / `unavailable` / `error`：
+- 历史场次：商品按用户要求「也试一次并记录是否返回」——首次（`not_pulled`）对历史 `room_id` 调一次 `product_list`，返回商品则按实测入库（`products_note` 记「实测可返回」），不返回则 `unavailable` 并记「已实测一次」，之后不再重复打平台；人群直接 `unavailable`（`room/user` 无日期参数）。两种情况下详情都是 `productsAvailable=false` / `audienceAvailable=false`，不会用 0 补；
+- 平台返回 0 行：`empty`；调用失败：`error` 并保留 `code` / `message` / `request_id`。
+
+**调用约束**：只有当日（北京）场次才拉；详情页按需补齐（同场次 single-flight + 300 秒 TTL）；调度在每 30 分钟的「今日」相位里按账户串行、商品与人群之间 0.2 秒间隔，与直播大屏按账户刷新共用全局并发上限。
+
+**接口字段**：`GET /api/v1/live-analysis/sessions/{room_id}?advertiserId=` 返回 `products[]`（上述字段 + `unavailable`）、`productsStatus`、`productsAvailable`、`productsUnavailable`、`productsMessage`、`productsFetchedAt`、`productUnit`、`productCount`、`audience`（`city`/`gender`/`age` 各含 `label`、`enter`、`pay`、`enterShare`、`payShare`，另有 `totals`、`capturedAt`、`status`）、`audienceAvailable`、`audienceStatus`；列表每行增加 `productCount`、`productsStatus`、`productsAvailable`、`audienceAvailable`、`audienceStatus`（只读库，不额外打接口）。
+
+**四要素口径不变**：绑定率仍按素材ID + 计划ID + 场次ID + SKU版本严格全命中计算；商品覆盖在 `compute_binding_report` 里单列 `productCoverage`（`excludedFromBindingRate=true`，分 `todayCoverageRate` 与窗口 `coverageRate`），历史场次商品维度为 `unavailable`，**不计入绑定率分子分母，也不按 0 计**。
+
+
 ## 6. 抖店（交易侧）预留，本期不实现
 
 已按约束完成 4 件低成本的事，未写任何抖店业务代码：

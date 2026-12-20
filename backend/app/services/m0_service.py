@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.models.advertising import Advertiser
 from app.models.live import LiveCostSnapshot, LivePlanStatusEvent
+from app.models.live_analysis import DimLiveRoomSession, FactLiveSessionProduct
 from app.models.m0 import (
     BridgeMaterialSession,
     DimSessionHour,
@@ -1170,6 +1171,67 @@ def _freshness(db: Session) -> dict[str, Any]:
     }
 
 
+def _product_coverage(db: Session, start: date, end: date) -> dict[str, Any]:
+    """商品维度覆盖（单列，不并入四要素绑定率）。
+
+    口径：`today_live/room/product_list/get` 没有 date_time，只有当日场次能拿到商品，
+    历史场次一律 unavailable。所以这里把「今日覆盖」与「窗口覆盖」分开给：
+    窗口覆盖率天然被历史场次拉低，不能当成商品缺失的劣化指标；
+    四要素绑定率仍按严格全命中计算，商品不计入其分子分母。
+    """
+    today = (utcnow() + timedelta(hours=8)).date()
+    sessions_total = db.scalar(
+        select(func.count())
+        .select_from(DimLiveRoomSession)
+        .where(DimLiveRoomSession.stat_date.between(start, end))
+    ) or 0
+    today_total = db.scalar(
+        select(func.count())
+        .select_from(DimLiveRoomSession)
+        .where(DimLiveRoomSession.stat_date == today)
+    ) or 0
+    with_products = db.scalar(
+        select(func.count(func.distinct(FactLiveSessionProduct.room_id)))
+        .where(FactLiveSessionProduct.stat_date.between(start, end))
+    ) or 0
+    today_with_products = db.scalar(
+        select(func.count(func.distinct(FactLiveSessionProduct.room_id)))
+        .where(FactLiveSessionProduct.stat_date == today)
+    ) or 0
+    product_rows = db.scalar(
+        select(func.count())
+        .select_from(FactLiveSessionProduct)
+        .where(FactLiveSessionProduct.stat_date.between(start, end))
+    ) or 0
+    # 历史场次被显式标记成 unavailable 的数量（证明不是「没拉到」而是「本来拿不到」）
+    unavailable = db.scalar(
+        select(func.count())
+        .select_from(DimLiveRoomSession)
+        .where(
+            DimLiveRoomSession.stat_date.between(start, end),
+            DimLiveRoomSession.products_status == "unavailable",
+        )
+    ) or 0
+    return {
+        "available": bool(product_rows),
+        "scope": "today_only",
+        "unit": "unknown",
+        "sessions": sessions_total,
+        "sessionsWithProducts": with_products,
+        "coverageRate": _rate(with_products, sessions_total),
+        "todaySessions": today_total,
+        "todaySessionsWithProducts": today_with_products,
+        "todayCoverageRate": _rate(today_with_products, today_total),
+        "unavailableSessions": unavailable,
+        "productRows": product_rows,
+        "excludedFromBindingRate": True,
+        "note": (
+            "商品维度单列统计：product_list 无 date_time，只有当日场次可得；"
+            "历史场次标 unavailable，不按 0 计，也不进入四要素绑定率的分子分母。"
+        ),
+    }
+
+
 def compute_binding_report(db: Session) -> dict[str, Any]:
     """按真实库计算四要素绑定率、缺口与抽样明细。"""
     generated_at = utcnow()
@@ -1179,6 +1241,7 @@ def compute_binding_report(db: Session) -> dict[str, Any]:
         # 空库（未落任何素材级快照）也要返回完整结构：
         # /m0/status 直接读 binding / mixedScope / tableStats 等键，缺一个就 500。
         empty_mixed = {"count": 0, "rate": 0.0, "top": []}
+        today = (utcnow() + timedelta(hours=8)).date()
         element_names = {
             "materialId": "素材ID",
             "planId": "计划ID",
@@ -1219,6 +1282,8 @@ def compute_binding_report(db: Session) -> dict[str, Any]:
                 "samples": [],
             },
             "mixedScope": empty_mixed,
+            # 商品维度单独一列：即使四要素无法计算，也如实给出当日商品覆盖
+            "productCoverage": _product_coverage(db, today, today),
             "materialIdPlaceholders": _placeholder_material_stats(db),
             "bindingRules": BINDING_RULES,
             "gaps": [
@@ -1378,6 +1443,8 @@ def compute_binding_report(db: Session) -> dict[str, Any]:
             "samples": samples,
         },
         "mixedScope": mixed,
+        # 商品覆盖单列：不并入四要素绑定率（历史场次商品维度本来就不可得）
+        "productCoverage": _product_coverage(db, start, end),
         "materialIdPlaceholders": _placeholder_material_stats(db),
         "bindingRules": BINDING_RULES,
         "gaps": gaps,
