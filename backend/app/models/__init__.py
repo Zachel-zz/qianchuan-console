@@ -1,4 +1,10 @@
 from app.models.advertising import AdPlan, Advertiser, Creative, Credential, LiveRoom, ShopAdvertiserMap
+from app.models.brand import (
+    BridgeBrandMatrixAccount,
+    BridgeBrandMatrixHost,
+    DimBrand,
+    DimBrandAccount,
+)
 from app.models.catalog import (
     BaselineDiffAlert,
     BaselineDiffSnapshot,
@@ -63,6 +69,10 @@ __all__ = [
     "User",
     "UserAccountScope",
     "Advertiser",
+    "DimBrand",
+    "DimBrandAccount",
+    "BridgeBrandMatrixAccount",
+    "BridgeBrandMatrixHost",
     "ShopAdvertiserMap",
     "LiveRoom",
     "Credential",

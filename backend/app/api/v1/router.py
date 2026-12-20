@@ -6,6 +6,7 @@ from app.api.v1 import (
     audit,
     auth,
     batch,
+    brands,
     catalog_library,
     creatives,
     dashboard,
@@ -37,4 +38,5 @@ api_router.include_router(actions.router)
 api_router.include_router(audience.router)
 api_router.include_router(audit.router)
 api_router.include_router(m0.router)
+api_router.include_router(brands.router)
 api_router.include_router(system.router)
