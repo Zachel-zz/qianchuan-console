@@ -2166,6 +2166,7 @@ class QianchuanSource(MetricsSource):
         account = str(params.get("advertiser_id") or "")
         limiter.set_label(path)
         last_error = ""
+        last_request_id = ""
         for attempt in range(1, MAX_RETRY + 1):
             try:
                 request = urllib.request.Request(
@@ -2176,6 +2177,7 @@ class QianchuanSource(MetricsSource):
                 ) as response:
                     body = json.loads(response.read().decode("utf-8"))
                 code = int(body.get("code", -1))
+                request_id = str(body.get("request_id") or body.get("log_id") or "").strip()
                 limiter.note_error(code)
                 if code == 0:
                     limiter.note_ok()
@@ -2185,6 +2187,7 @@ class QianchuanSource(MetricsSource):
                         "status": SourceStatus.PERMISSION_DENIED,
                         "code": code,
                         "message": body.get("message") or "无账户权限",
+                        "requestId": request_id,
                     }
                 message = f"{path} 返回 code={code} message={body.get('message')}"
                 if code == RATE_LIMIT_CODE:
@@ -2193,8 +2196,14 @@ class QianchuanSource(MetricsSource):
                     last_error = f"{message}（平台限流，已全局降速重试）"
                     continue
                 if code in (40000, 50000):
-                    return {"status": SourceStatus.ERROR, "code": code, "message": message}
+                    return {
+                        "status": SourceStatus.ERROR,
+                        "code": code,
+                        "message": message,
+                        "requestId": request_id,
+                    }
                 last_error = message
+                last_request_id = request_id
             except limiter.WaitBudgetExceeded as exc:
                 # 交互式读路径的预算不够等冷却：立即返回，由调用方走缓存或稍后重试
                 return {"status": SourceStatus.ERROR, "code": None, "message": str(exc)}
@@ -2210,7 +2219,12 @@ class QianchuanSource(MetricsSource):
             if attempt < MAX_RETRY:
                 limiter.sleep_backoff(attempt + 1, base=1.0, cap=8.0)
 
-        return {"status": SourceStatus.ERROR, "code": None, "message": last_error}
+        return {
+            "status": SourceStatus.ERROR,
+            "code": None,
+            "message": last_error,
+            "requestId": last_request_id,
+        }
 
     def _request_scope(
         self, advertiser_id: str, stat_date: date, promotion_scope: str, conf: dict

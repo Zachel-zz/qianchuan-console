@@ -209,69 +209,202 @@ def test_duplicate_brand_conflict(db):
 
 
 # ---------------------------------------------------------------------------
-# 抖音号同步：授权接口优先 + advertisers 兜底 + 幂等
+# 抖音号同步：逐账户、失败隔离、兜底、头像
 # ---------------------------------------------------------------------------
 
 
-def test_aweme_sync_authorized_and_fallback(db, monkeypatch):
-    _advertiser(db, "A1", "账户一")
-    _advertiser(db, "A2", "账户二", aweme_id="aw-fallback")
-    monkeypatch.setattr(
-        "app.datasource.auth.resolve_access_token", lambda _db: "token"
-    )
-    def _fake_awemes(_db, advertiser_id, _token):
-        if advertiser_id == "A1":
-            return (
-                [{"awemeId": "aw-api", "name": "授权抖音号", "avatar": "https://cdn/x.jpg"}],
-                "",
-            )
-        return [], ""
+def _mock_token(monkeypatch, token: str = "token"):
+    monkeypatch.setattr("app.datasource.auth.resolve_access_token", lambda _db: token)
 
-    monkeypatch.setattr(svc, "_fetch_authorized_awemes", _fake_awemes)
+
+def test_sync_iterates_all_advertisers_and_isolates_failures(db, monkeypatch):
+    for index in range(1, 6):
+        if index == 2:
+            _advertiser(db, "A2", "账户2", aweme_id="aw-A2-fallback")
+        else:
+            _advertiser(db, f"A{index}", f"账户{index}")
+    _mock_token(monkeypatch)
+    calls: list[str] = []
+
+    def _fake(_db, advertiser_id, _token):
+        calls.append(advertiser_id)
+        if advertiser_id == "A2":
+            return [], {
+                "code": 40002,
+                "message": "no permission",
+                "requestId": "rid-A2",
+            }
+        if advertiser_id == "A3":
+            return [], None  # 接口成功但无授权抖音号，且无兜底
+        return (
+            [
+                {
+                    "awemeId": f"aw-{advertiser_id}",
+                    "name": f"抖音{advertiser_id}",
+                    "avatar": f"https://cdn.example/{advertiser_id}.jpg",
+                }
+            ],
+            None,
+        )
+
+    monkeypatch.setattr(svc, "_fetch_authorized_awemes", _fake)
+    result = svc.sync_aweme_accounts(db, _user())
+
+    # 5 个账户全部尝试，顺序稳定
+    assert calls == ["A1", "A2", "A3", "A4", "A5"]
+    assert result["advertiserCount"] == 5
+    by_id = {item["advertiserId"]: item for item in result["advertisers"]}
+    assert by_id["A1"]["ok"] is True and by_id["A1"]["count"] == 1
+    assert by_id["A1"]["source"] == "authorized"
+    # 单账户失败不影响其他：A2 接口失败但有 advertisers 兜底
+    assert by_id["A2"]["ok"] is True and by_id["A2"]["count"] == 1
+    assert by_id["A2"]["source"] == "fallback"
+    assert by_id["A2"]["error"]["code"] == 40002
+    assert by_id["A2"]["error"]["requestId"] == "rid-A2"
+    assert any("A2" in item and "rid-A2" in item for item in result["errors"])
+    # 接口成功但 0 条：不是错误，但计入 missing
+    assert by_id["A3"]["ok"] is False and by_id["A3"]["error"] is None
+    assert result["missing"] == ["A3"]
+    assert by_id["A4"]["ok"] is True and by_id["A5"]["ok"] is True
+
+
+def test_sync_same_aweme_multiple_advertisers_and_avatar(db, monkeypatch):
+    _advertiser(db, "A1", "账户一")
+    _advertiser(db, "A2", "账户二")
+    _mock_token(monkeypatch)
+    monkeypatch.setattr(
+        svc,
+        "_fetch_authorized_awemes",
+        lambda _db, _adv, _token: (
+            [
+                {
+                    "awemeId": "aw-shared",
+                    "name": "共用抖音号",
+                    "avatar": "https://cdn.example/shared.jpg",
+                }
+            ],
+            None,
+        ),
+    )
 
     result = svc.sync_aweme_accounts(db, _user())
-    assert result["advertiserCount"] == 2
-    assert result["awemeCount"] == 2
-    assert result["linked"] == 1
-    assert result["fallback"] == 1
-    assert result["errors"] == []
-
-    api_row = db.scalars(
-        select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw-api")
-    ).first()
-    assert api_row.aweme_name == "授权抖音号"
-    assert api_row.last_seen_at is not None
-    assert api_row.brand_id is None  # 同步不猜品牌
-    fallback_row = db.scalars(
-        select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw-fallback")
-    ).first()
-    assert fallback_row.aweme_name == "兜底抖音号"
-    sources = {
-        (item.advertiser_id, item.aweme_id): item.source
-        for item in db.scalars(select(BridgeAdvertiserAweme)).all()
-    }
-    assert sources[("A1", "aw-api")] == svc.AWEME_SOURCE_AUTHORIZED
-    assert sources[("A2", "aw-fallback")] == svc.AWEME_SOURCE_ADVERTISER
-
-    # 重复同步不产生重复行，也不覆盖已有品牌绑定
-    brand = _brand(db)
-    svc.bind_aweme(db, _user(), brand["id"], {"awemeId": "aw-api"})
-    again = svc.sync_aweme_accounts(db, _user())
-    assert again["awemeCount"] == 2
-    assert db.scalar(select(func.count(DimAwemeAccount.id))) == 2
+    assert result["awemeCount"] == 1
+    assert result["linked"] == 2
+    assert db.scalar(select(func.count(DimAwemeAccount.id))) == 1
     assert db.scalar(select(func.count(BridgeAdvertiserAweme.id))) == 2
-    db.refresh(api_row)
-    assert api_row.brand_id == brand["id"]
+    row = db.scalars(
+        select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw-shared")
+    ).first()
+    assert row.aweme_name == "共用抖音号"
+    assert row.avatar == "https://cdn.example/shared.jpg"
+
+    options = svc.aweme_options(db, _user())
+    item = options["items"][0]
+    assert item["nickname"] == "共用抖音号"
+    assert item["avatarUrl"] == "https://cdn.example/shared.jpg"
+    assert item["avatarProxyUrl"].endswith("/brands/awemes/aw-shared/avatar")
+    assert set(item["advertiserIds"]) == {"A1", "A2"}
+    assert item["qianchuanAccounts"] == item["advertisers"]
+    assert {adv["name"] for adv in item["advertisers"]} == {"账户一", "账户二"}
 
 
-def test_aweme_sync_without_token_uses_fallback(db, monkeypatch):
-    _advertiser(db, "A2", "账户二", aweme_id="aw-fallback")
-    monkeypatch.setattr("app.datasource.auth.resolve_access_token", lambda _db: "")
+def test_sync_without_token_uses_fallback(db, monkeypatch):
+    _advertiser(db, "A1", "账户一", aweme_id="aw-fallback")
+    _mock_token(monkeypatch, "")
     result = svc.sync_aweme_accounts(db, _user())
     assert result["linked"] == 0
     assert result["fallback"] == 1
     assert any("access_token" in item for item in result["errors"])
+    account = result["advertisers"][0]
+    assert account["advertiserId"] == "A1"
+    assert account["ok"] is True and account["count"] == 1
+    assert account["source"] == "fallback"
+    assert account["error"]["message"] == "缺少千川 access_token"
     assert db.scalar(select(func.count(DimAwemeAccount.id))) == 1
+
+
+def test_sync_only_visible_advertisers(db, monkeypatch):
+    _advertiser(db, "A1", "账户一")
+    _advertiser(db, "A2", "账户二")
+    _mock_token(monkeypatch)
+    calls: list[str] = []
+
+    def _fake(_db, advertiser_id, _token):
+        calls.append(advertiser_id)
+        return ([{"awemeId": f"aw-{advertiser_id}", "name": advertiser_id, "avatar": ""}], None)
+
+    monkeypatch.setattr(svc, "_fetch_authorized_awemes", _fake)
+    bound = _user(data_scope="bound", user_id=7, username="operator01")
+    db.add(UserAccountScope(user_id=7, resource_type="advertiser", resource_id="A1"))
+    db.commit()
+
+    result = svc.sync_aweme_accounts(db, bound)
+    assert calls == ["A1"]
+    assert result["advertiserCount"] == 1
+    assert [item["advertiserId"] for item in result["advertisers"]] == ["A1"]
+
+
+def test_aweme_options_includes_bound_items(db):
+    user = _user()
+    brand1 = _brand(db, user, "b1", "品牌一")
+    brand2 = _brand(db, user, "b2", "品牌二")
+    _advertiser(db, "A1", "账户一")
+    _advertiser(db, "A2", "账户二")
+    _aweme(db, "aw-bound", "已绑定号", brand_id=brand1["id"])
+    _aweme(db, "aw-other", "其他品牌号", brand_id=brand2["id"])
+    _aweme(db, "aw-free", "未绑定号")
+    _link(db, "A1", "aw-bound")
+    _link(db, "A2", "aw-bound")
+    _link(db, "A1", "aw-other")
+
+    options = svc.aweme_options(db, user)
+    assert options["total"] == 3
+    by_id = {item["awemeId"]: item for item in options["items"]}
+    bound = by_id["aw-bound"]
+    assert bound["boundBrandId"] == brand1["id"]
+    assert bound["boundBrandName"] == "品牌一"
+    assert bound["brandId"] == brand1["id"]
+    assert set(bound["advertiserIds"]) == {"A1", "A2"}
+    assert by_id["aw-other"]["boundBrandName"] == "品牌二"
+    assert by_id["aw-free"]["boundBrandId"] is None
+    assert by_id["aw-free"]["boundBrandName"] is None
+
+    # 即使品牌对 bound 用户不可见，options 仍返回池子全部项（页面勾选需要）
+    bound_user = _user(data_scope="bound", user_id=8, username="operator02")
+    db.add(UserAccountScope(user_id=8, resource_type="advertiser", resource_id="A1"))
+    db.commit()
+    assert svc.aweme_options(db, bound_user)["total"] == 3
+
+
+def test_avatar_proxy_reads_and_404(db, monkeypatch):
+    _aweme(db, "aw1", "有头像")
+    row = db.scalars(select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw1")).first()
+    row.avatar = "https://cdn.example/a.png"
+    db.commit()
+    _aweme(db, "aw2", "无头像")
+
+    class _FakeResponse:
+        headers = {"Content-Type": "image/png"}
+
+        def read(self, _size=-1):
+            return b"PNGDATA"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(
+        svc.urllib.request, "urlopen", lambda _request, timeout=8: _FakeResponse()
+    )
+    content, media_type = svc.fetch_aweme_avatar(db, "aw1")
+    assert content == b"PNGDATA"
+    assert media_type == "image/png"
+
+    with pytest.raises(BrandError) as exc:
+        svc.fetch_aweme_avatar(db, "aw2")
+    assert exc.value.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -483,9 +616,12 @@ def test_row_level_scope(db):
     assert svc.brand_by_advertiser(db, bound, "A3")["brand"] is None
     assert svc.brand_by_advertiser(db, bound, "A1")["brand"]["id"] == brand1["id"]
 
-    # aweme-options 对 bound 用户：只出现可见品牌/可见账户的抖音号
+    # aweme-options 返回池子全部抖音号（含不可见品牌的），通过 advertisers[].visible 标记
     options = svc.aweme_options(db, bound)
-    assert [item["awemeId"] for item in options["items"]] == ["aw1"]
+    assert {item["awemeId"] for item in options["items"]} == {"aw1", "aw2"}
+    aw2 = next(item for item in options["items"] if item["awemeId"] == "aw2")
+    assert aw2["advertisers"][0]["advertiserId"] == "A3"
+    assert aw2["advertisers"][0]["visible"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -622,7 +758,11 @@ def test_api_aweme_flow_and_conflict_detail(db, api_app, monkeypatch):
     assert status == 200
     assert options["items"][0]["awemeId"] == "aw1"
     assert options["items"][0]["advertisers"][0]["advertiserId"] == "A1"
-    assert options["items"][0]["brandName"] is None
+    assert options["items"][0]["nickname"] == "兜底抖音号"
+    assert options["items"][0]["avatarProxyUrl"].endswith("/brands/awemes/aw1/avatar")
+    assert options["items"][0]["boundBrandId"] is None
+    assert options["items"][0]["boundBrandName"] is None
+    assert options["items"][0]["advertiserIds"] == ["A1"]
 
     status, bound = _asgi(
         api_app, "POST", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"}

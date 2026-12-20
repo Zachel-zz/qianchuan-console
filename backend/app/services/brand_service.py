@@ -12,6 +12,9 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.core.config import settings
 from app.core.permissions import DataScope
 from app.models.advertising import Advertiser
 from app.models.brand import (
@@ -749,32 +753,53 @@ def _upsert_aweme(
 
 def _fetch_authorized_awemes(
     db: Session, advertiser_id: str, token: str
-) -> tuple[list[dict], str]:
-    """授权抖音号接口：返回 [{awemeId,name,avatar}]；失败只回错误文本，不中断整轮同步。"""
+) -> tuple[list[dict], dict | None]:
+    """授权抖音号接口：返回 (抖音号列表, 错误{code,message,requestId})。
+
+    单账户失败只回结构错误，不抛异常、不中断整轮同步。
+    """
     from app.datasource.base import SourceStatus
     from app.datasource.qianchuan import QianchuanSource
 
+    if not token:
+        return [], {"code": None, "message": "缺少千川 access_token", "requestId": ""}
     try:
         source = QianchuanSource(db, access_token=token)
         result = source.fetch_aweme_authorized(advertiser_id)
     except Exception as exc:  # 单个账户异常不能拖垮整轮
         logger.warning("授权抖音号拉取异常 advertiser=%s：%s", advertiser_id, exc)
-        return [], f"拉取异常：{exc}"
-    if result.get("status") != SourceStatus.OK:
-        return [], str(result.get("message") or "授权抖音号拉取失败")
+        return [], {"code": None, "message": f"拉取异常：{exc}", "requestId": ""}
+    status = result.get("status")
+    if status == SourceStatus.EMPTY:
+        # 接口成功但没有授权抖音号：不算错误，交给 advertisers 兜底
+        return [], None
+    if status != SourceStatus.OK:
+        return [], {
+            "code": result.get("code"),
+            "message": str(result.get("message") or "授权抖音号拉取失败"),
+            "requestId": str(result.get("requestId") or ""),
+        }
     awemes = [
         item
         for item in ((result.get("data") or {}).get("awemes") or [])
         if isinstance(item, dict) and item.get("awemeId")
     ]
-    return awemes, ""
+    return awemes, None
 
 
 def sync_aweme_accounts(db: Session, user) -> dict:
-    """识别所有千川账号授权的抖音号并落库；接口失败时用 advertisers.aweme_id 兜底。"""
+    """遍历当前用户可见的全部千川账号，逐个识别授权抖音号并落库。
+
+    - 每个账户独立调用 `aweme/authorized/get`，单账户失败继续下一个；
+    - 接口失败/无数据时用 advertisers.aweme_id/aweme_name/aweme_avatar 兜底；
+    - 两者都没有的账户进 missing，不编造；
+    - 返回逐账户 ok/count/source/error(code/message/requestId) 汇总。
+    """
     from app.datasource.auth import resolve_access_token
 
-    advertisers = db.scalars(select(Advertiser).order_by(Advertiser.id)).all()
+    all_advertisers = db.scalars(select(Advertiser).order_by(Advertiser.id)).all()
+    visible = _visible_adv_ids(db, user)
+    advertisers = [item for item in all_advertisers if item.advertiser_id in visible]
     token = ""
     try:
         token = resolve_access_token(db) or ""
@@ -784,35 +809,52 @@ def sync_aweme_accounts(db: Session, user) -> dict:
     seen_at = utcnow()
     errors: list[str] = []
     if not token:
-        errors.append("缺少千川 access_token，仅使用 advertisers.aweme_id 兜底")
+        errors.append("缺少千川 access_token，仅使用 advertisers.aweme_id/aweme_name/aweme_avatar 兜底")
 
     linked = 0
     fallback = 0
     aweme_ids: set[str] = set()
+    per_account: list[dict] = []
+
     for advertiser in advertisers:
         api_ids: set[str] = set()
+        fallback_ids: set[str] = set()
+        error: dict | None = None
+        awemes: list[dict] = []
         if token:
             awemes, error = _fetch_authorized_awemes(db, advertiser.advertiser_id, token)
             if error:
-                errors.append(f"{advertiser.advertiser_id}: {error}")
-            for item in awemes:
-                aweme_id = str(item.get("awemeId") or "").strip()
-                if not aweme_id:
-                    continue
-                api_ids.add(aweme_id)
-                aweme_ids.add(aweme_id)
-                _upsert_aweme(
-                    db,
-                    aweme_id=aweme_id,
-                    name=str(item.get("name") or ""),
-                    avatar=str(item.get("avatar") or ""),
-                    source=AWEME_SOURCE_AUTHORIZED,
-                    advertiser_id=advertiser.advertiser_id,
-                    seen_at=seen_at,
-                )
-                linked += 1
-        # 兜底：advertisers 上已落库的 aweme_id 覆盖接口失败/未返回的账户
+                suffix = f" request_id={error['requestId']}" if error.get("requestId") else ""
+                errors.append(f"{advertiser.advertiser_id}: {error['message']}{suffix}")
+        else:
+            error = {"code": None, "message": "缺少千川 access_token", "requestId": ""}
+
+        for item in awemes:
+            aweme_id = str(item.get("awemeId") or "").strip()
+            if not aweme_id:
+                continue
+            api_ids.add(aweme_id)
+            aweme_ids.add(aweme_id)
+            name = str(item.get("name") or "")
+            avatar = str(item.get("avatar") or "")
+            # 接口没给名称/头像时，用同 aweme_id 的账户兜底字段补齐
+            if advertiser.aweme_id == aweme_id:
+                name = name or advertiser.aweme_name
+                avatar = avatar or advertiser.aweme_avatar
+            _upsert_aweme(
+                db,
+                aweme_id=aweme_id,
+                name=name,
+                avatar=avatar,
+                source=AWEME_SOURCE_AUTHORIZED,
+                advertiser_id=advertiser.advertiser_id,
+                seen_at=seen_at,
+            )
+            linked += 1
+
+        # 兜底：接口失败、无数据或漏返回时，用 advertisers 已落库的抖音号补齐
         if advertiser.aweme_id and advertiser.aweme_id not in api_ids:
+            fallback_ids.add(advertiser.aweme_id)
             aweme_ids.add(advertiser.aweme_id)
             _upsert_aweme(
                 db,
@@ -825,6 +867,26 @@ def sync_aweme_accounts(db: Session, user) -> dict:
             )
             fallback += 1
 
+        count = len(api_ids | fallback_ids)
+        if api_ids and fallback_ids:
+            source = "mixed"
+        elif api_ids:
+            source = "authorized"
+        elif fallback_ids:
+            source = "fallback"
+        else:
+            source = ""
+        per_account.append(
+            {
+                "advertiserId": advertiser.advertiser_id,
+                "name": advertiser.name,
+                "ok": count > 0,
+                "count": count,
+                "source": source,
+                "error": error,
+            }
+        )
+
     try:
         db.commit()
     except IntegrityError as exc:
@@ -832,12 +894,15 @@ def sync_aweme_accounts(db: Session, user) -> dict:
         logger.error("抖音号同步写库失败：%s", exc)
         raise BrandError("抖音号同步写库失败，请稍后重试", status_code=409) from exc
 
+    missing = [item["advertiserId"] for item in per_account if not item["count"]]
     result = {
         "advertiserCount": len(advertisers),
         "awemeCount": len(aweme_ids),
         "linked": linked,
         "fallback": fallback,
         "errors": errors,
+        "advertisers": per_account,
+        "missing": missing,
     }
     write_audit(
         db,
@@ -850,8 +915,18 @@ def sync_aweme_accounts(db: Session, user) -> dict:
     return result
 
 
+def _avatar_proxy_url(aweme_id: str) -> str:
+    """后端头像代理地址：抖音签名直链会过期，前端 <img> 用这个。"""
+    prefix = (settings.api_prefix or "/api/v1").rstrip("/")
+    return f"{prefix}/brands/awemes/{urllib.parse.quote(aweme_id, safe='')}/avatar"
+
+
 def aweme_options(db: Session, user) -> dict:
-    """所有已识别抖音号 + 关联千川账号 + 已绑定品牌，供页面选择绑定。"""
+    """返回池子里全部已识别抖音号（含已绑定其他品牌），供页面勾选绑定。
+
+    每个抖音号带：昵称/头像/头像代理地址/关联千川账户（含可见标记）/
+    已绑定品牌 boundBrandId、boundBrandName。
+    """
     awemes = db.scalars(select(DimAwemeAccount).order_by(DimAwemeAccount.aweme_id)).all()
     aweme_ids = [item.aweme_id for item in awemes]
     bridges = (
@@ -864,7 +939,6 @@ def aweme_options(db: Session, user) -> dict:
     advertisers = _advertiser_map(db, {item.advertiser_id for item in bridges})
     brands = {item.id: item for item in db.scalars(select(DimBrand)).all()}
     visible_adv = _visible_adv_ids(db, user)
-    visible_brands = _visible_brand_ids(db, user)
     all_scope = _all_scope(user)
 
     items = []
@@ -878,27 +952,67 @@ def aweme_options(db: Session, user) -> dict:
             for item in bridges
             if item.aweme_id == aweme.aweme_id
         ]
-        # bound 用户：只列出「已属可见品牌」或「有可见千川账号」的抖音号
-        if not all_scope:
-            brand_visible = aweme.brand_id is not None and (
-                visible_brands is None or aweme.brand_id in visible_brands
-            )
-            if not brand_visible and not any(item["visible"] for item in adv_payloads):
-                continue
         brand = brands.get(aweme.brand_id) if aweme.brand_id else None
         items.append(
             {
                 "id": aweme.id,
                 "awemeId": aweme.aweme_id,
                 "awemeName": aweme.aweme_name,
+                # 前端当前读取字段
+                "nickname": aweme.aweme_name,
                 "avatar": aweme.avatar,
+                "avatarUrl": aweme.avatar,
+                "avatarProxyUrl": _avatar_proxy_url(aweme.aweme_id),
+                "advertiserIds": [item["advertiserId"] for item in adv_payloads],
+                "advertisers": adv_payloads,
+                "qianchuanAccounts": adv_payloads,
                 "brandId": aweme.brand_id,
                 "brandName": brand.name if brand else None,
+                "boundBrandId": aweme.brand_id,
+                "boundBrandName": brand.name if brand else None,
                 "lastSeenAt": _iso(aweme.last_seen_at),
-                "advertisers": adv_payloads,
             }
         )
     return {"items": items, "total": len(items)}
+
+
+# 头像代理：只在服务端拉取 DB 里登记的头像地址，不做任意 URL 转发
+_AVATAR_CACHE: dict[str, tuple[float, bytes, str]] = {}
+_AVATAR_TTL_SECONDS = 6 * 3600
+_MAX_AVATAR_BYTES = 5 * 1024 * 1024
+
+
+def fetch_aweme_avatar(db: Session, aweme_id: str) -> tuple[bytes, str]:
+    """代理抖音号头像，避免签名直链过期导致裂图。失败/无头像一律 404。"""
+    row = db.scalars(
+        select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == aweme_id)
+    ).first()
+    url = (row.avatar or "").strip() if row else ""
+    if not url:
+        raise BrandError("该抖音号暂无可用头像", status_code=404)
+
+    cached = _AVATAR_CACHE.get(url)
+    now = time.time()
+    if cached and now - cached[0] < _AVATAR_TTL_SECONDS:
+        return cached[1], cached[2]
+
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise BrandError("头像地址不可用", status_code=404)
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(request, timeout=8) as response:
+            data = response.read(_MAX_AVATAR_BYTES + 1)
+            content_type = str(response.headers.get("Content-Type") or "image/jpeg")
+    except Exception as exc:
+        logger.warning("抖音号头像拉取失败 aweme_id=%s：%s", aweme_id, exc)
+        raise BrandError("头像拉取失败或已过期", status_code=404) from exc
+    if len(data) > _MAX_AVATAR_BYTES:
+        raise BrandError("头像文件过大", status_code=404)
+    if not content_type.startswith("image/"):
+        content_type = "image/jpeg"
+    _AVATAR_CACHE[url] = (now, data, content_type)
+    return data, content_type
 
 
 def brand_by_advertiser(db: Session, user, advertiser_id: str) -> dict:

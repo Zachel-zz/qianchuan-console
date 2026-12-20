@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
@@ -62,6 +62,23 @@ def brand_by_advertiser(
     db: Session = Depends(get_db),
 ):
     return svc.brand_by_advertiser(db, user, advertiser_id)
+
+
+@router.get("/awemes/{aweme_id}/avatar", include_in_schema=False)
+def aweme_avatar(aweme_id: str, db: Session = Depends(get_db)):
+    """头像代理：前端 <img> 直接引用，避免抖音签名直链过期裂图。
+
+    不带鉴权是刻意的：<img> 无法附加 Access-Token；只代理 DB 里登记的头像地址。
+    """
+    try:
+        content, media_type = svc.fetch_aweme_avatar(db, aweme_id)
+    except svc.BrandError as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from exc
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=21600"},
+    )
 
 
 # ---------------------------------------------------------------------------
