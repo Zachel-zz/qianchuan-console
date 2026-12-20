@@ -439,6 +439,42 @@ def test_probe_room_metric_dimensions_uses_declared_dims(monkeypatch):
     assert all(json.loads(item["order_by"])[0]["field"] == "stat_cost" for item in calls)
 
 
+def test_fetch_room_report_config_maps_board_topic_aliases(monkeypatch):
+    """运行机 config 返回 board_* 别名，声明要归一到 SDK 的 ROOM_* 枚举。"""
+
+    def fake_get(path, params, token, retries=1, ttl=None):
+        return {
+            "code": 0,
+            "message": "OK",
+            "request_id": "rid-config",
+            "data": {
+                "custom_config_datas": [
+                    {
+                        "data_topic": "board_traffic_source",
+                        "dimensions": [{"field": "room_id"}],
+                        "metrics": [{"field": "stat_cost", "unit": 3}],
+                    },
+                    {
+                        "data_topic": "board_product_list",
+                        "dimensions": [{"field": "product_id"}],
+                        "metrics": [{"field": "live_cost_per_product", "unit": 3}],
+                    },
+                ]
+            },
+        }, ""
+
+    monkeypatch.setattr(
+        live_audience_service.today_live_service.material_board_service,
+        "_get",
+        fake_get,
+    )
+    config = live_audience_service.today_live_service.fetch_room_report_config("A", "t")
+    assert set(config["topics"]) == {"ROOM_FLOW_PERFORMANCE", "ROOM_PRODUCT_LIST"}
+    assert config["topics"]["ROOM_FLOW_PERFORMANCE"]["platformTopic"] == "board_traffic_source"
+    assert config["topics"]["ROOM_PRODUCT_LIST"]["platformTopic"] == "board_product_list"
+    assert config["requestId"] == "rid-config"
+
+
 def test_probe_room_board_uses_sdk_params(monkeypatch):
     """大屏探针：config 声明维度/指标 + SDK order_by；不再带顶层 room_id。"""
     calls: list[dict] = []

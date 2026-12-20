@@ -1367,6 +1367,54 @@ def test_fetch_room_metrics_success_exposes_code_and_request_id(monkeypatch):
     assert payload["rows"][0]["stat_cost_for_roi2"] == 12.5
 
 
+def test_fetch_room_metrics_missing_core_field_keeps_code_and_available_totals(monkeypatch):
+    """行里缺 cost 时仍保留 code/request_id 与已返回的 gmv/roi，不能吞掉证据。"""
+    svc._METRIC_PLAN_CACHE.clear()
+
+    def fake_get(path, params, token, retries=2, ttl=None, max_wait=None):
+        if path == svc.ROOM_CONFIG_PATH:
+            return {
+                "code": 0,
+                "data": {
+                    "custom_config_datas": [
+                        {
+                            "data_topic": "OVERALL_ROI_LIVE_AWEME",
+                            "metrics": [
+                                {"field": "stat_cost", "unit": "3"},
+                                {"field": "total_pay_order_gmv_for_roi2", "unit": "3"},
+                                {"field": "total_prepay_and_pay_order_roi2", "unit": "0"},
+                            ],
+                        }
+                    ]
+                },
+            }, ""
+        return {
+            "code": 0,
+            "message": "OK",
+            "request_id": "rid-missing-cost",
+            "data": {
+                "list": [
+                    {
+                        "room_id": "r-1",
+                        "total_pay_order_gmv_for_roi2": 0,
+                        "total_prepay_and_pay_order_roi2": 0,
+                    }
+                ]
+            },
+        }, ""
+
+    monkeypatch.setattr(svc.material_board_service, "_get", fake_get)
+    payload = svc.fetch_room_metrics(
+        "1001", "r-1", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0), "t"
+    )
+    assert payload["status"] == SourceStatus.EMPTY
+    assert payload["platformCode"] == 0
+    assert payload["requestId"] == "rid-missing-cost"
+    assert payload["totals"] == {"gmv": 0.0, "roi": 0.0}
+    assert payload["missingFields"] == ["stat_cost"]
+    assert len(payload["rows"]) == 1
+
+
 def test_fetch_room_metrics_skips_when_core_field_not_declared(monkeypatch):
     """声明里缺核心字段就不发 B 请求，也不用 0 补。"""
     svc._METRIC_PLAN_CACHE.clear()

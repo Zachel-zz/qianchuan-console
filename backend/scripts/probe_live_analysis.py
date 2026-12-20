@@ -1088,6 +1088,12 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
                     json.dumps(control.get("rows") or [], ensure_ascii=False, default=str)
                 )
             )
+            if control.get("missingFields"):
+                print(
+                    "    缺失字段={}".format(
+                        "、".join(control.get("missingFields") or [])
+                    )
+                )
             print(
                 "    对照：混合 cost={} / AWEME cost={}；混合 gmv={} / AWEME gmv={}；"
                 "混合 roi={} / AWEME roi={}".format(

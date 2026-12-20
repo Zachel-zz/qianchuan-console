@@ -500,6 +500,9 @@ def fetch_room_metrics(
         diagnosis["step4Rows"]["missingFields"] = [
             selected[role]["field"] for role in missing_in_response
         ]
+        available = {
+            role: totals[role] for role in selected if hits.get(role)
+        }
         return {
             "status": SourceStatus.EMPTY,
             "message": (
@@ -508,7 +511,21 @@ def fetch_room_metrics(
                 )
             ),
             "rows": rows,
+            "totals": available,
+            "roles": {
+                role: meta["field"] for role, meta in selected.items() if hits.get(role)
+            },
+            "units": {
+                role: meta["unit"] for role, meta in selected.items() if hits.get(role)
+            },
             "requestParams": params,
+            # 成功响应的行也要能对账：缺字段不代表没有 code/request_id
+            "platformCode": int(body.get("code") or 0),
+            "platformMessage": str(body.get("message") or ""),
+            "requestId": _body_request_id(body),
+            "missingFields": [
+                selected[role]["field"] for role in missing_in_response
+            ],
             "diagnosis": diagnosis,
         }
     stat_datetime = str((rows[0].get("stat_datetime") if rows else "") or "")

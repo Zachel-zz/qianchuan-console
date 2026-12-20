@@ -87,6 +87,13 @@ MAX_PAGES = 5
 
 # 今日直播大屏只允许这两个 data_topic 枚举（SDK 原文）
 REPORT_TOPICS = ("ROOM_FLOW_PERFORMANCE", "ROOM_PRODUCT_LIST")
+# 运行机实测 config/get 返回的是 board_* 别名，不是 SDK 枚举名：
+# board_traffic_source / board_product_list；声明查找必须归一化，
+# 但 data/get 仍按 SDK 枚举发 ROOM_*（不拿平台别名猜请求参数）。
+REPORT_TOPIC_ALIASES = {
+    "board_traffic_source": "ROOM_FLOW_PERFORMANCE",
+    "board_product_list": "ROOM_PRODUCT_LIST",
+}
 # 消耗 / GMV / ROI / 订单 的语义候选：只作为「声明里挑哪个字段」的优先级，
 # 未出现在 config/get metrics[].field 里的候选一律不发（不猜字段）。
 REPORT_METRIC_CANDIDATES = {
@@ -996,10 +1003,14 @@ def fetch_room_report_config(advertiser_id: str, token: str) -> dict:
     for block in blocks if isinstance(blocks, list) else []:
         if not isinstance(block, dict):
             continue
-        topic = str(block.get("data_topic") or "").strip()
-        if not topic:
+        platform_topic = str(block.get("data_topic") or "").strip()
+        if not platform_topic:
+            continue
+        topic = REPORT_TOPIC_ALIASES.get(platform_topic, platform_topic)
+        if topic in topics:
             continue
         topics[topic] = {
+            "platformTopic": platform_topic,
             "dimensions": _decl_items(block.get("dimensions")),
             "metrics": _decl_items(block.get("metrics")),
         }
