@@ -27,6 +27,18 @@
         </span>
       </el-tooltip>
       <span class="caliber__sep">·</span>
+      <!-- 商品ID覆盖单列：不参与四要素绑定率，四要素仍按严格全命中 -->
+      <el-tooltip :content="productCoverageTip" placement="top" :show-after="120">
+        <span
+          class="caliber__meta"
+          data-testid="qc-banner-product-coverage"
+          :data-state="productCoverageState"
+          :data-rate="productCoverageRate ?? ''"
+        >
+          商品ID覆盖（今日） {{ productCoverageText }}
+        </span>
+      </el-tooltip>
+      <span class="caliber__sep">·</span>
       <el-tooltip
         content="C-2 未定：只显示后端返回的当前 data_period 分区，不把合并口径写成默认"
         placement="top"
@@ -117,6 +129,22 @@
           </tbody>
         </table>
         <p v-else class="caliber-detail__empty">暂无绑定率数据（库内可能还没有素材级快照）。</p>
+
+        <h4 class="caliber-detail__title">商品ID覆盖（今日）</h4>
+        <p class="caliber-detail__text" data-testid="qc-banner-product-coverage-detail">
+          今日 {{ productCoverage?.todaySessionsWithProducts ?? 0 }}/{{
+            productCoverage?.todaySessions ?? 0
+          }}
+          场有商品维度记录，todayCoverageRate =
+          {{ productCoverageRate === null ? '— 不可用' : pct(productCoverageRate) }}；
+          当前窗口 {{ productCoverage?.sessionsWithProducts ?? 0 }}/{{ productCoverage?.sessions ?? 0 }}
+          场（{{ pct(productCoverage?.coverageRate) }}，被历史场次拉低，不作为劣化指标）。
+        </p>
+        <p class="caliber-detail__text">
+          历史场次商品维度不可用（product_list 无 date_time），不计入今日覆盖率，也不按 0 个商品计；
+          excludedFromBindingRate={{ productCoverage?.excludedFromBindingRate === true ? 'true' : '—' }}，
+          四要素绑定率仍按严格全命中计算，商品维度不进入其分子分母。
+        </p>
 
         <h4 class="caliber-detail__title">指标登记表</h4>
         <p class="caliber-detail__text">
@@ -312,6 +340,37 @@ const bindingTip = computed(() => {
   }
   const thresholdText = tips.length ? `；阈值：${tips.join('，')}` : ''
   return `readiness.bindingRate=${pct(bindingRate.value)}${thresholdText}`
+})
+// 商品ID覆盖单列：只读 productCoverage.todayCoverageRate，不参与四要素绑定率
+const productCoverage = computed(() => status.value?.productCoverage || null)
+const productCoverageRate = computed(() => {
+  const value = productCoverage.value?.todayCoverageRate
+  if (value === null || value === undefined) return null
+  const number = Number(value)
+  return Number.isFinite(number) ? number : null
+})
+const productCoverageState = computed(() =>
+  productCoverageRate.value === null ? 'unavailable' : 'available',
+)
+const productCoverageText = computed(() => {
+  if (productCoverageRate.value === null) return '— 不可用'
+  const coverage = productCoverage.value || {}
+  const withProducts = coverage.todaySessionsWithProducts
+  const total = coverage.todaySessions
+  return Number(total) > 0
+    ? `${pct(productCoverageRate.value)}（${withProducts}/${total}）`
+    : pct(productCoverageRate.value)
+})
+const productCoverageTip = computed(() => {
+  const coverage = productCoverage.value
+  if (!coverage) return '/m0/status 未返回 productCoverage，商品覆盖率暂不可用'
+  return [
+    `todayCoverageRate=${pct(coverage.todayCoverageRate)}（今日 ${coverage.todaySessionsWithProducts}/${coverage.todaySessions} 场）`,
+    `窗口覆盖 ${pct(coverage.coverageRate)}（${coverage.sessionsWithProducts}/${coverage.sessions} 场，历史场次天然拿不到商品）`,
+    coverage.excludedFromBindingRate === true
+      ? '历史不计入；四要素绑定率仍按严格全命中，商品不进入其分子分母'
+      : '商品维度与四要素绑定率分开统计',
+  ].join('；')
 })
 // C-2 未定：分区只取契约接口返回的 data_period，取不到就写未知，绝不写死
 const partitionText = computed(() =>
