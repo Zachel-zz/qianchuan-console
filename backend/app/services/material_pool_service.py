@@ -69,6 +69,20 @@ STATUS_LABELS = {
     "EXCLUDE": "已加入·已排除",
     "UNADDED": "未加入投放",
 }
+# 平台 material_status 的「已删除」判定：官方枚举是 DELETED，线上也见过 DELETE，
+# 用前缀匹配兼容；不能用等值比较，也不能把 DELIVERY_OK 误伤进来。
+DELETED_STATUS_PREFIX = "DELETE"
+
+
+def is_deleted_status(status: str | None) -> bool:
+    return str(status or "").strip().upper().startswith(DELETED_STATUS_PREFIX)
+
+
+def not_deleted_filter():
+    """SQL 侧同口径条件：material_status 不以 DELETE 开头（大小写/空格容错，NULL 视为未删除）。"""
+    return ~func.coalesce(
+        func.upper(func.trim(LiveMaterialPoolItem.material_status)), ""
+    ).like(f"{DELETED_STATUS_PREFIX}%")
 
 _POOL_STATE: dict[str, dict] = {}
 
@@ -889,7 +903,7 @@ def new_materials(
 
     def _usable(row: LiveMaterialPoolItem) -> bool:
         # 已删除的素材不计入「新增」（加入过又被删除，不是可投放素材）
-        if row.in_plan and row.material_status == "DELETED":
+        if row.in_plan and is_deleted_status(row.material_status):
             return False
         # 本地观测口径只认部署基线之后首次观测的行；历史行被误标的一律排除
         if str(row.pool_joined_source or "") == "local_observed":
@@ -913,6 +927,8 @@ def new_materials(
                 LiveMaterialPoolItem.advertiser_id == str(advertiser_id),
                 LiveMaterialPoolItem.in_plan.is_(True),
                 LiveMaterialPoolItem.pool_joined_at.is_(None),
+                # 已删除素材平台报表里必然没有创建时间，不能进「未知」口径
+                not_deleted_filter(),
             )
         ).all()
     )
