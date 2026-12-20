@@ -1,6 +1,6 @@
 """品牌管理后端测试（全离线，不连真实千川）。
 
-覆盖：seed 幂等与不覆盖、列表/详情、账号唯一与跨品牌、矩阵号绑定规则、
+覆盖：seed 幂等与不覆盖、列表/详情、抖音号同步与兜底、品牌↔抖音号唯一与跨品牌、
 主播多对多与主主播唯一、权限 403、画像乐观锁、行级范围、归档拒绝。
 ASGI 请求沿用 test_live_analysis 的最小自建 harness（环境未装 httpx）。
 """
@@ -23,8 +23,10 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.models.advertising import Advertiser
 from app.models.brand import (
-    BridgeBrandMatrixHost,
-    DimBrandAccount,
+    BridgeAdvertiserAweme,
+    BridgeAwemeHost,
+    DimAwemeAccount,
+    DimBrand,
 )
 from app.models.live_recording import LiveHost
 from app.models.rbac import UserAccountScope
@@ -66,8 +68,14 @@ def _user(
     )
 
 
-def _advertiser(db, advertiser_id: str, name: str = "测试账户") -> Advertiser:
-    row = Advertiser(advertiser_id=advertiser_id, name=name)
+def _advertiser(db, advertiser_id: str, name: str = "测试账户", aweme_id: str = "") -> Advertiser:
+    row = Advertiser(
+        advertiser_id=advertiser_id,
+        name=name,
+        aweme_id=aweme_id,
+        aweme_name="兜底抖音号" if aweme_id else "",
+        aweme_avatar="https://cdn.example/avatar.jpg" if aweme_id else "",
+    )
     db.add(row)
     db.commit()
     return row
@@ -77,10 +85,20 @@ def _brand(db, user=None, code: str = "b1", name: str = "品牌一") -> dict:
     return svc.create_brand(db, user or _user(), {"code": code, "name": name})
 
 
-def _account(db, user, brand_id: int, account_type: str, external_id: str, **kwargs) -> dict:
-    payload = {"accountType": account_type, "externalId": external_id}
-    payload.update(kwargs)
-    return svc.create_account(db, user, brand_id, payload)
+def _aweme(db, aweme_id: str, name: str = "", brand_id: int | None = None) -> DimAwemeAccount:
+    row = DimAwemeAccount(aweme_id=aweme_id, aweme_name=name, brand_id=brand_id)
+    db.add(row)
+    db.commit()
+    return row
+
+
+def _link(db, advertiser_id: str, aweme_id: str, source: str = "test") -> None:
+    db.add(
+        BridgeAdvertiserAweme(
+            advertiser_id=advertiser_id, aweme_id=aweme_id, source=source
+        )
+    )
+    db.commit()
 
 
 def _seed_profile() -> dict:
@@ -101,12 +119,11 @@ def _seed_profile() -> dict:
 
 
 def test_seed_idempotent_and_never_overwrites_profile(db):
-    user = _user()
     first = svc.seed_brands(db)
     assert first["created"] == 4
     assert first["skipped"] == 0
 
-    brands = db.scalars(select(svc.DimBrand).order_by(svc.DimBrand.sort_order)).all()
+    brands = db.scalars(select(DimBrand).order_by(DimBrand.sort_order)).all()
     assert [item.code for item in brands] == ["keigan", "nans", "dushu", "flowersays"]
     keigan = brands[0]
     assert keigan.profile_status == "draft"
@@ -115,12 +132,13 @@ def test_seed_idempotent_and_never_overwrites_profile(db):
     assert set(profile) == {"audience", "positioning", "tone", "target_customer"}
     for key in profile:
         assert profile[key]["title"] and profile[key]["content"]
-    # seed 不编造账号/主播
-    assert db.scalar(select(func.count(DimBrandAccount.id))) == 0
+    # seed 不编造抖音号/千川账号/主播
+    assert db.scalar(select(func.count(DimAwemeAccount.id))) == 0
+    assert db.scalar(select(func.count(BridgeAdvertiserAweme.id))) == 0
 
     second = svc.seed_brands(db)
     assert second["created"] == 0 and second["filled"] == 0 and second["skipped"] == 4
-    assert db.scalar(select(func.count(svc.DimBrand.id))) == 4
+    assert db.scalar(select(func.count(DimBrand.id))) == 4
 
     # 用户改过画像后，重复 seed 不覆盖
     keigan.profile_status = "confirmed"
@@ -146,7 +164,6 @@ def test_seed_idempotent_and_never_overwrites_profile(db):
         "tone",
         "target_customer",
     }
-    assert user is not None
 
 
 # ---------------------------------------------------------------------------
@@ -162,13 +179,13 @@ def test_list_and_detail_shape(db):
     assert result["page"] == 1 and result["pageSize"] == 20
     row = result["items"][0]
     assert row["code"] == "keigan"
-    assert row["accountCounts"] == {"doudian": 0, "qianchuan": 0, "matrix": 0}
+    assert row["awemeCount"] == 0
     assert row["hostCount"] == 0
+    assert row["advertiserCount"] == 0
     assert row["logoUrl"] is None
     assert "profile" not in row
 
-    brand_id = row["id"]
-    detail = svc.get_brand_detail(db, user, brand_id)
+    detail = svc.get_brand_detail(db, user, row["id"])
     assert detail["brand"]["profileStatus"] == "draft"
     assert set(detail["brand"]["profile"]) == {
         "audience",
@@ -176,11 +193,8 @@ def test_list_and_detail_shape(db):
         "tone",
         "target_customer",
     }
-    assert detail["summary"] == {
-        "accountCounts": {"doudian": 0, "qianchuan": 0, "matrix": 0},
-        "hostCount": 0,
-    }
-    assert detail["matrices"] == [] and detail["ungroupedAccounts"] == []
+    assert detail["summary"] == {"awemeCount": 0, "hostCount": 0, "advertiserCount": 0}
+    assert detail["awemeAccounts"] == []
 
 
 def test_duplicate_brand_conflict(db):
@@ -198,170 +212,195 @@ def test_duplicate_brand_conflict(db):
 
 
 # ---------------------------------------------------------------------------
-# 账号：唯一 / 跨品牌 / 千川必须存在
+# 抖音号同步：授权接口优先 + advertisers 兜底 + 幂等
 # ---------------------------------------------------------------------------
 
 
-def test_account_unique_and_cross_brand(db):
+def test_aweme_sync_authorized_and_fallback(db, monkeypatch):
+    _advertiser(db, "A1", "账户一")
+    _advertiser(db, "A2", "账户二", aweme_id="aw-fallback")
+    monkeypatch.setattr(
+        "app.datasource.auth.resolve_access_token", lambda _db: "token"
+    )
+    monkeypatch.setattr(
+        svc,
+        "_fetch_authorized_awemes",
+        lambda _db, _adv, _token: (
+            [{"awemeId": "aw-api", "name": "授权抖音号", "avatar": "https://cdn/x.jpg"}],
+            "",
+        ),
+    )
+
+    result = svc.sync_aweme_accounts(db, _user())
+    assert result["advertiserCount"] == 2
+    assert result["awemeCount"] == 2
+    assert result["linked"] == 1
+    assert result["fallback"] == 1
+    assert result["errors"] == []
+
+    api_row = db.scalars(
+        select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw-api")
+    ).first()
+    assert api_row.aweme_name == "授权抖音号"
+    assert api_row.last_seen_at is not None
+    assert api_row.brand_id is None  # 同步不猜品牌
+    fallback_row = db.scalars(
+        select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw-fallback")
+    ).first()
+    assert fallback_row.aweme_name == "兜底抖音号"
+    sources = {
+        (item.advertiser_id, item.aweme_id): item.source
+        for item in db.scalars(select(BridgeAdvertiserAweme)).all()
+    }
+    assert sources[("A1", "aw-api")] == svc.AWEME_SOURCE_AUTHORIZED
+    assert sources[("A2", "aw-fallback")] == svc.AWEME_SOURCE_ADVERTISER
+
+    # 重复同步不产生重复行，也不覆盖已有品牌绑定
+    brand = _brand(db)
+    svc.bind_aweme(db, _user(), brand["id"], {"awemeId": "aw-api"})
+    again = svc.sync_aweme_accounts(db, _user())
+    assert again["awemeCount"] == 2
+    assert db.scalar(select(func.count(DimAwemeAccount.id))) == 2
+    assert db.scalar(select(func.count(BridgeAdvertiserAweme.id))) == 2
+    db.refresh(api_row)
+    assert api_row.brand_id == brand["id"]
+
+
+def test_aweme_sync_without_token_uses_fallback(db, monkeypatch):
+    _advertiser(db, "A2", "账户二", aweme_id="aw-fallback")
+    monkeypatch.setattr("app.datasource.auth.resolve_access_token", lambda _db: "")
+    result = svc.sync_aweme_accounts(db, _user())
+    assert result["linked"] == 0
+    assert result["fallback"] == 1
+    assert any("access_token" in item for item in result["errors"])
+    assert db.scalar(select(func.count(DimAwemeAccount.id))) == 1
+
+
+# ---------------------------------------------------------------------------
+# 品牌 ↔ 抖音号
+# ---------------------------------------------------------------------------
+
+
+def test_bind_aweme_unique_and_cross_brand(db):
     user = _user()
     brand1 = _brand(db, user, "b1", "品牌一")
     brand2 = _brand(db, user, "b2", "品牌二")
+    _aweme(db, "aw1", "直播号一")
 
-    created = _account(db, user, brand1["id"], "doudian", "shop-1", displayName="一号店")
-    assert created["shopId"] == "shop-1" and created["advertiserId"] is None
-    assert created["visible"] is True
+    bound = svc.bind_aweme(db, user, brand1["id"], {"awemeId": "aw1"})
+    assert bound["brandId"] == brand1["id"]
 
     with pytest.raises(BrandError) as exc:
-        _account(db, user, brand2["id"], "doudian", "shop-1")
+        svc.bind_aweme(db, user, brand1["id"], {"awemeId": "aw1"})
     assert exc.value.status_code == 409
-    assert exc.value.code == "ACCOUNT_IN_OTHER_BRAND"
+    assert exc.value.code == "AWEME_ALREADY_BOUND"
+
+    with pytest.raises(BrandError) as exc:
+        svc.bind_aweme(db, user, brand2["id"], {"awemeId": "aw1"})
+    assert exc.value.code == "AWEME_IN_OTHER_BRAND"
     assert exc.value.extra["brandId"] == brand1["id"]
 
     with pytest.raises(BrandError) as exc:
-        _account(db, user, brand1["id"], "doudian", "shop-1")
-    assert exc.value.code == "ACCOUNT_EXISTS"
+        svc.bind_aweme(db, user, brand1["id"], {"awemeId": "missing"})
+    assert exc.value.status_code == 404
 
-    # 千川账号必须已存在于 advertisers
-    with pytest.raises(BrandError) as exc:
-        _account(db, user, brand1["id"], "qianchuan", "A404")
-    assert exc.value.status_code == 400
-    assert exc.value.field == "externalId"
-
-    _advertiser(db, "A1", "账户一")
-    qc = _account(db, user, brand1["id"], "qianchuan", "A1", displayName="千川一号")
-    assert qc["advertiserId"] == "A1" and qc["advertiserName"] == "账户一"
-    assert qc["authStatus"] == "authorized"
+    removed = svc.unbind_aweme(db, user, brand1["id"], "aw1")
+    assert removed["removed"] is True
+    row = db.scalars(select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw1")).first()
+    assert row.brand_id is None
+    # 解绑后其它品牌可绑定
+    svc.bind_aweme(db, user, brand2["id"], {"awemeId": "aw1"})
 
 
-def test_list_accounts_ungrouped_and_matrix_filter(db):
+def test_detail_shows_readonly_advertisers(db):
     user = _user()
     _advertiser(db, "A1", "账户一")
+    _advertiser(db, "A2", "账户二")
     brand = _brand(db, user)
-    matrix = _account(db, user, brand["id"], "matrix", "aweme-1", displayName="直播号-1")
-    qc = _account(db, user, brand["id"], "qianchuan", "A1")
-    ungrouped = svc.list_accounts(db, user, brand["id"], matrix_account_id="ungrouped")
-    assert {item["id"] for item in ungrouped["items"]} == {qc["id"]}
+    _aweme(db, "aw1", "直播号一", brand_id=brand["id"])
+    _link(db, "A1", "aw1")
+    _link(db, "A2", "aw1")
 
-    svc.bind_matrix_account(db, user, brand["id"], matrix["id"], {"accountId": qc["id"]})
-    ungrouped = svc.list_accounts(db, user, brand["id"], matrix_account_id="ungrouped")
-    assert ungrouped["items"] == []
-    grouped = svc.list_accounts(
-        db, user, brand["id"], matrix_account_id=str(matrix["id"])
-    )
-    assert {item["id"] for item in grouped["items"]} == {qc["id"]}
-
-
-# ---------------------------------------------------------------------------
-# 矩阵号绑定规则
-# ---------------------------------------------------------------------------
-
-
-def test_matrix_binding_rules(db):
-    user = _user()
-    _advertiser(db, "A1", "账户一")
-    brand1 = _brand(db, user, "b1", "品牌一")
-    brand2 = _brand(db, user, "b2", "品牌二")
-    matrix1 = _account(db, user, brand1["id"], "matrix", "aweme-1", displayName="直播号-1")
-    matrix2 = _account(db, user, brand1["id"], "matrix", "aweme-2", displayName="直播号-2")
-    matrix3 = _account(db, user, brand2["id"], "matrix", "aweme-3")
-    qc = _account(db, user, brand1["id"], "qianchuan", "A1")
-    shop = _account(db, user, brand1["id"], "doudian", "shop-1")
-
-    # 抖店账号可进多个矩阵号
-    svc.bind_matrix_account(db, user, brand1["id"], matrix1["id"], {"accountId": shop["id"]})
-    svc.bind_matrix_account(db, user, brand1["id"], matrix2["id"], {"accountId": shop["id"]})
-    # 重复绑定：幂等返回，不报错
-    again = svc.bind_matrix_account(
-        db, user, brand1["id"], matrix1["id"], {"accountId": shop["id"]}
-    )
-    assert again["alreadyBound"] is True
-
-    # 千川账号只能属一个矩阵号
-    svc.bind_matrix_account(db, user, brand1["id"], matrix1["id"], {"accountId": qc["id"]})
-    with pytest.raises(BrandError) as exc:
-        svc.bind_matrix_account(db, user, brand1["id"], matrix2["id"], {"accountId": qc["id"]})
-    assert exc.value.status_code == 409
-    assert exc.value.code == "ADVERTISER_BOUND"
-    assert exc.value.extra["matrixAccountId"] == matrix1["id"]
-
-    # 跨品牌
-    with pytest.raises(BrandError) as exc:
-        svc.bind_matrix_account(db, user, brand2["id"], matrix3["id"], {"accountId": shop["id"]})
-    assert exc.value.code == "CROSS_BRAND"
-
-    # 矩阵号不能挂矩阵号
-    with pytest.raises(BrandError) as exc:
-        svc.bind_matrix_account(
-            db, user, brand1["id"], matrix1["id"], {"accountId": matrix2["id"]}
-        )
-    assert exc.value.status_code == 400
-
-    # 千川账号已属矩阵号时，删账号前必须先移出
-    with pytest.raises(BrandError) as exc:
-        svc.delete_account(db, user, brand1["id"], qc["id"])
-    assert exc.value.code == "ACCOUNT_IN_MATRIX"
+    detail = svc.get_brand_detail(db, user, brand["id"])
+    assert detail["summary"] == {"awemeCount": 1, "hostCount": 0, "advertiserCount": 2}
+    aweme = detail["awemeAccounts"][0]
+    assert aweme["awemeId"] == "aw1"
+    assert {item["advertiserId"] for item in aweme["advertisers"]} == {"A1", "A2"}
+    assert {item["name"] for item in aweme["advertisers"]} == {"账户一", "账户二"}
+    assert all(item["visible"] for item in aweme["advertisers"])
 
 
 # ---------------------------------------------------------------------------
-# 主播：多对多 / 主主播唯一 / 解绑不动台账
+# 抖音号 ↔ 主播
 # ---------------------------------------------------------------------------
 
 
 def test_host_binding_many_to_many_and_primary(db):
     user = _user()
     brand = _brand(db, user)
-    matrix1 = _account(db, user, brand["id"], "matrix", "aweme-1", displayName="直播号-1")
-    matrix2 = _account(db, user, brand["id"], "matrix", "aweme-2", displayName="直播号-2")
+    _aweme(db, "aw1", "直播号一", brand_id=brand["id"])
+    _aweme(db, "aw2", "直播号二", brand_id=brand["id"])
 
-    host1 = svc.bind_matrix_host(
+    host1 = svc.bind_aweme_host(
         db,
         user,
         brand["id"],
-        matrix1["id"],
+        "aw1",
         {"host": {"hostId": "h1", "name": "主播一", "aliases": ["小一"]}, "isPrimary": True},
     )
     assert host1["isPrimary"] is True
     assert db.get(LiveHost, "h1").name == "主播一"
 
-    host2 = svc.bind_matrix_host(
-        db, user, brand["id"], matrix1["id"], {"hostId": "h1", "isPrimary": False}
+    host2 = svc.bind_aweme_host(
+        db, user, brand["id"], "aw1", {"hostId": "h1", "isPrimary": False}
     )
     assert host2["alreadyBound"] is True
     assert host2["isPrimary"] is True
 
-    svc.bind_matrix_host(
+    svc.bind_aweme_host(
         db,
         user,
         brand["id"],
-        matrix1["id"],
+        "aw1",
         {"host": {"hostId": "h2", "name": "主播二"}, "isPrimary": True},
     )
-    svc.update_matrix_host(
-        db, user, brand["id"], matrix1["id"], "h1", {"isPrimary": True}
-    )
+    # 再设 h1 为主：同抖音号其他人自动取消
+    svc.bind_aweme_host(db, user, brand["id"], "aw1", {"hostId": "h1", "isPrimary": True})
     bindings = db.scalars(
-        select(BridgeBrandMatrixHost).where(
-            BridgeBrandMatrixHost.matrix_account_id == matrix1["id"]
-        )
+        select(BridgeAwemeHost).where(BridgeAwemeHost.aweme_id == "aw1")
     ).all()
-    primaries = [item.host_id for item in bindings if item.is_primary]
-    assert primaries == ["h1"]
+    assert [item.host_id for item in bindings if item.is_primary] == ["h1"]
 
-    # 同一主播绑两个矩阵号：品牌页按 host_id 去重
-    svc.bind_matrix_host(db, user, brand["id"], matrix2["id"], {"hostId": "h1"})
-    hosts = svc.list_brand_hosts(db, user, brand["id"])
-    assert hosts["total"] == 2
-    row = next(item for item in hosts["items"] if item["hostId"] == "h1")
-    assert {item["id"] for item in row["matrixAccounts"]} == {matrix1["id"], matrix2["id"]}
+    # 同一主播绑两个抖音号：品牌页按 host_id 去重
+    svc.bind_aweme_host(db, user, brand["id"], "aw2", {"hostId": "h1"})
     detail = svc.get_brand_detail(db, user, brand["id"])
     assert detail["summary"]["hostCount"] == 2
+    assert detail["awemeAccounts"][1]["hosts"][0]["hostId"] == "h1"
 
     # 解绑只删桥表，live_host 保留
-    svc.unbind_matrix_host(db, user, brand["id"], matrix2["id"], "h1")
+    svc.unbind_aweme_host(db, user, brand["id"], "aw2", "h1")
     assert db.get(LiveHost, "h1") is not None
-    hosts = svc.list_brand_hosts(db, user, brand["id"])
-    row = next(item for item in hosts["items"] if item["hostId"] == "h1")
-    assert [item["id"] for item in row["matrixAccounts"]] == [matrix1["id"]]
+    detail = svc.get_brand_detail(db, user, brand["id"])
+    assert detail["awemeAccounts"][1]["hosts"] == []
+    assert detail["awemeAccounts"][0]["hosts"][0]["hostId"] == "h1"
+
+
+def test_host_binding_requires_aweme_in_brand(db):
+    user = _user()
+    brand1 = _brand(db, user, "b1", "品牌一")
+    brand2 = _brand(db, user, "b2", "品牌二")
+    _aweme(db, "aw1", brand_id=brand1["id"])
+    live = LiveHost(host_id="h1", name="主播一")
+    db.add(live)
+    db.commit()
+
+    with pytest.raises(BrandError) as exc:
+        svc.bind_aweme_host(db, user, brand2["id"], "aw1", {"hostId": "h1"})
+    assert exc.value.status_code == 404
+
+    with pytest.raises(BrandError) as exc:
+        svc.bind_aweme_host(db, user, brand1["id"], "aw1", {"hostId": "nope"})
+    assert exc.value.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -394,7 +433,6 @@ def test_profile_optimistic_lock_and_confirm_validation(db):
     token = updated["profileUpdatedAt"]
     assert token
 
-    # 旧 token 再提交 → 409，不丢数据
     with pytest.raises(BrandError) as exc:
         svc.update_profile(
             db,
@@ -404,7 +442,6 @@ def test_profile_optimistic_lock_and_confirm_validation(db):
         )
     assert exc.value.code == "PROFILE_VERSION_CONFLICT"
 
-    # confirmed 时四段正文必填
     empty = {key: {"title": "标题", "content": ""} for key in profile}
     with pytest.raises(BrandError) as exc:
         svc.update_profile(
@@ -439,15 +476,14 @@ def test_row_level_scope(db):
     _advertiser(db, "A3", "账户三")
     brand1 = _brand(db, admin, "b1", "品牌一")
     brand2 = _brand(db, admin, "b2", "品牌二")
-    qc1 = _account(db, admin, brand1["id"], "qianchuan", "A1")
-    qc2 = _account(db, admin, brand1["id"], "qianchuan", "A2")
-    _account(db, admin, brand1["id"], "doudian", "shop-1")
-    _account(db, admin, brand2["id"], "qianchuan", "A3")
+    _aweme(db, "aw1", "直播号一", brand_id=brand1["id"])
+    _aweme(db, "aw2", "直播号二", brand_id=brand2["id"])
+    _link(db, "A1", "aw1")
+    _link(db, "A2", "aw1")
+    _link(db, "A3", "aw2")
 
     bound = _user(data_scope="bound", user_id=7, username="operator01")
-    db.add(
-        UserAccountScope(user_id=7, resource_type="advertiser", resource_id="A1")
-    )
+    db.add(UserAccountScope(user_id=7, resource_type="advertiser", resource_id="A1"))
     db.commit()
 
     result = svc.list_brands(db, bound)
@@ -455,9 +491,10 @@ def test_row_level_scope(db):
     assert result["items"][0]["code"] == "b1"
 
     detail = svc.get_brand_detail(db, bound, brand1["id"])
-    visibility = {item["externalId"]: item["visible"] for item in detail["ungroupedAccounts"]}
-    assert visibility == {"A1": True, "A2": False, "shop-1": True}
-    assert qc1["id"] != qc2["id"]
+    visibility = {
+        item["advertiserId"]: item["visible"] for item in detail["awemeAccounts"][0]["advertisers"]
+    }
+    assert visibility == {"A1": True, "A2": False}
 
     with pytest.raises(BrandError) as exc:
         svc.get_brand_detail(db, bound, brand2["id"])
@@ -466,32 +503,35 @@ def test_row_level_scope(db):
     assert svc.brand_by_advertiser(db, bound, "A3")["brand"] is None
     assert svc.brand_by_advertiser(db, bound, "A1")["brand"]["id"] == brand1["id"]
 
+    # aweme-options 对 bound 用户：只出现可见品牌/可见账户的抖音号
+    options = svc.aweme_options(db, bound)
+    assert [item["awemeId"] for item in options["items"]] == ["aw1"]
+
 
 # ---------------------------------------------------------------------------
 # 归档
 # ---------------------------------------------------------------------------
 
 
-def test_archive_rejects_brand_with_accounts(db):
+def test_archive_rejects_brand_with_awemes(db):
     user = _user()
     brand = _brand(db, user)
-    shop = _account(db, user, brand["id"], "doudian", "shop-1")
+    _aweme(db, "aw1", "直播号一", brand_id=brand["id"])
 
     with pytest.raises(BrandError) as exc:
         svc.archive_brand(db, user, brand["id"])
     assert exc.value.status_code == 409
-    assert exc.value.code == "BRAND_HAS_ACCOUNTS"
+    assert exc.value.code == "BRAND_HAS_AWEMES"
 
-    svc.delete_account(db, user, brand["id"], shop["id"])
+    svc.unbind_aweme(db, user, brand["id"], "aw1")
     archived = svc.archive_brand(db, user, brand["id"])
     assert archived["status"] == "archived"
-    # 默认列表不出现，status=all 才出现
     assert svc.list_brands(db, user)["total"] == 0
     assert svc.list_brands(db, user, status="all")["total"] == 1
 
 
 # ---------------------------------------------------------------------------
-# 接口层：权限 403（服务端是唯一安全边界）
+# 接口层
 # ---------------------------------------------------------------------------
 
 
@@ -548,12 +588,10 @@ def test_api_permission_403(db, api_app):
     brand = _brand(db, admin)
     profile = _seed_profile()
 
-    # 无 brand:view：读也 403
     api_app.dependency_overrides[get_current_user] = lambda: _user(perms=())
     status, _ = _asgi(api_app, "GET", "/api/v1/brands")
     assert status == 403
 
-    # 只有查看权：写接口 403
     viewer = _user(perms=("brand:view",))
     api_app.dependency_overrides[get_current_user] = lambda: viewer
     status, body = _asgi(api_app, "GET", "/api/v1/brands")
@@ -567,8 +605,9 @@ def test_api_permission_403(db, api_app):
         payload={"profileUpdatedAt": None, "profileStatus": "draft", "profile": profile},
     )
     assert status == 403
+    status, _ = _asgi(api_app, "POST", "/api/v1/brands/aweme-sync")
+    assert status == 403
 
-    # 有 profile_edit 无 manage：可保存画像，但不能建品牌
     editor = _user(perms=("brand:view", "brand:profile_edit"))
     api_app.dependency_overrides[get_current_user] = lambda: editor
     status, body = _asgi(
@@ -582,26 +621,47 @@ def test_api_permission_403(db, api_app):
     assert status == 403
 
 
-def test_api_conflict_detail_contract(db, api_app):
+def test_api_aweme_flow_and_conflict_detail(db, api_app, monkeypatch):
+    _advertiser(db, "A1", "账户一", aweme_id="aw1")
+    monkeypatch.setattr("app.datasource.auth.resolve_access_token", lambda _db: "")
     api_app.dependency_overrides[get_current_user] = lambda: _user()
-    status, created = _asgi(api_app, "POST", "/api/v1/brands", payload={"code": "b1", "name": "品牌一"})
+
+    status, synced = _asgi(api_app, "POST", "/api/v1/brands/aweme-sync")
     assert status == 200
+    assert synced["fallback"] == 1
+
+    status, body = _asgi(api_app, "POST", "/api/v1/brands", payload={"code": "b1", "name": "品牌一"})
+    assert status == 200
+    brand_id = body["id"]
     status, body = _asgi(api_app, "POST", "/api/v1/brands", payload={"code": "b1", "name": "品牌二"})
     assert status == 409
     assert body["detail"]["code"] == "BRAND_EXISTS"
-    assert body["detail"]["brandId"] == created["id"]
+    assert body["detail"]["brandId"] == brand_id
 
-    _advertiser(db, "A1", "账户一")
-    status, account = _asgi(
-        api_app,
-        "POST",
-        f"/api/v1/brands/{created['id']}/accounts",
-        payload={"accountType": "qianchuan", "externalId": "A1"},
-    )
-    assert status == 200 and account["advertiserName"] == "账户一"
-
-    status, detail = _asgi(api_app, "GET", "/api/v1/brands/options")
+    status, options = _asgi(api_app, "GET", "/api/v1/brands/aweme-options")
     assert status == 200
-    assert detail["advertisers"][0]["boundBrandId"] == created["id"]
-    status, detail = _asgi(api_app, "GET", "/api/v1/brands/by-advertiser/A1")
-    assert status == 200 and detail["brand"]["id"] == created["id"]
+    assert options["items"][0]["awemeId"] == "aw1"
+    assert options["items"][0]["advertisers"][0]["advertiserId"] == "A1"
+    assert options["items"][0]["brandName"] is None
+
+    status, bound = _asgi(
+        api_app, "POST", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"}
+    )
+    assert status == 200 and bound["brandId"] == brand_id
+
+    status, detail = _asgi(api_app, "GET", f"/api/v1/brands/{brand_id}")
+    assert status == 200
+    assert detail["awemeAccounts"][0]["awemeId"] == "aw1"
+
+    status, body = _asgi(
+        api_app, "POST", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"}
+    )
+    assert status == 409 and body["detail"]["code"] == "AWEME_ALREADY_BOUND"
+
+    status, by_adv = _asgi(api_app, "GET", "/api/v1/brands/by-advertiser/A1")
+    assert status == 200 and by_adv["brand"]["id"] == brand_id
+
+    status, removed = _asgi(
+        api_app, "DELETE", f"/api/v1/brands/{brand_id}/awemes/aw1"
+    )
+    assert status == 200 and removed["removed"] is True
