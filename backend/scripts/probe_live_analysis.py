@@ -60,7 +60,7 @@ from app.models.advertising import Advertiser  # noqa: E402
 from app.models.live import LiveCostSnapshot, LivePlanStatusEvent  # noqa: E402
 from app.models.live_analysis import DimLiveRoomSession  # noqa: E402
 from app.services import live_analysis_service as svc  # noqa: E402
-from app.services import material_board_service  # noqa: E402
+from app.services import live_audience_service, material_board_service  # noqa: E402
 
 RAW_LIMIT = 2000  # 原始 JSON 只打印前 2000 字符，方便直接复制
 DELIVERY_OK = "DELIVERY_OK"
@@ -1473,7 +1473,74 @@ def _print_uni_room_dimension_probe(
     return out
 
 
-def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> dict:
+def _print_extras_probe(
+    advertiser_id: str, room_id: str, token: str, detail: dict | None = None
+) -> dict:
+    """只读探针：room/user 的 dimension 形状 + product_list 带/不带 fields。
+
+    运行机实测：人群 CITY:ENTER 报 code=40000 error unmarshaling parameter "dimension"；
+    已下播场次 product_list 返回 0 行。这里把两种参数形状和原始 code 全打出来，
+    用平台返回判断是参数问题还是「仅直播中」限制。
+    """
+    detail = detail or {}
+    print(f"\n--- 场次画像参数探针 room_id={room_id} ---")
+    print(
+        "  平台状态：{}  开播={}  结束={}".format(
+            detail.get("status") or "-", detail.get("start") or "-", detail.get("end") or "-"
+        )
+    )
+    audience = live_audience_service.probe_audience_shapes(
+        advertiser_id, room_id, token, "CITY", "ENTER"
+    )
+    for item in audience:
+        print(
+            "  [room/user] {shape}: {param}={value} → {accepted} code={code} rows={rows} "
+            "request_id={rid} message={message}".format(
+                shape=item["shape"],
+                param=item["param"],
+                value=item["value"],
+                accepted="接受" if item["accepted"] else "拒绝",
+                code=item["code"],
+                rows=item.get("rows", 0),
+                rid=item.get("requestId") or "-",
+                message=(item.get("message") or "")[:200],
+            )
+        )
+    accepted_shape = next((item["shape"] for item in audience if item["accepted"]), "")
+    print(f"  被接受的 dimension 形状：{accepted_shape or '无（全部被拒，见上）'}")
+
+    products = live_audience_service.probe_product_list(advertiser_id, room_id, token)
+    for item in products:
+        print(
+            "  [product_list] {variant}: {accepted} code={code} count={count} "
+            "request_id={rid} data_keys={keys} page_info={page} message={message}".format(
+                variant=item["variant"],
+                accepted="接受" if item["accepted"] else "拒绝",
+                code=item["code"],
+                count=item["count"],
+                rid=item.get("requestId") or "-",
+                keys=",".join(item.get("dataKeys") or []) or "-",
+                page=item.get("pageInfo") or "-",
+                message=(item.get("message") or "")[:200],
+            )
+        )
+        if item.get("sample"):
+            print(f"    sample={item['sample']}")
+    print("  判断：dimension 被接受形状以本段为准；product_list 两档计数用于区分参数空与仅直播中可采。")
+    return {
+        "roomId": room_id,
+        "status": detail.get("status") or "",
+        "start": detail.get("start") or "",
+        "end": detail.get("end") or "",
+        "audience": audience,
+        "audienceAcceptedShape": accepted_shape,
+        "products": products,
+    }
+
+
+def _probe_account(
+    db, account: dict, day: date, token: str, with_b: bool, extras_room_id: str = ""
+) -> dict:
     """单个账户的探测结果（只读）。"""
     advertiser_id = account["advertiserId"]
     name = account["name"]
@@ -1673,6 +1740,21 @@ def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> di
         result["todayMetricCost"] = room_report["cost"]
         result["todayMetricField"] = room_report["field"]
         result["roomReport"] = room_report
+
+    # 8.1) 场次画像参数探针：dimension 形状 + product_list 带/不带 fields
+    extras_room = (extras_room_id or "").strip()
+    if not extras_room:
+        extras_room = str(
+            (target_row or {}).get("room_id")
+            or (today_live["rows"][0].get("room_id") if today_live["rows"] else "")
+            or ""
+        )
+    if extras_room and token:
+        result["extrasProbe"] = _print_extras_probe(
+            advertiser_id, extras_room, token, details.get(extras_room) or {}
+        )
+    else:
+        result["extrasProbe"] = {}
 
     # 9) 本地口径对比
     _print_local(db, advertiser_id, day, result)
@@ -1957,6 +2039,12 @@ def main() -> int:
         action="store_false",
         help="不调用 B，只看场次发现与本地口径",
     )
+    parser.add_argument(
+        "--extras-room-id",
+        default="",
+        help="指定要探测场次画像的 room_id（人群 dimension 形状 + product_list 带/不带 fields）；"
+        "不传则用今日第一场",
+    )
     args = parser.parse_args()
 
     day: date = svc.bj_now().date()
@@ -2006,7 +2094,11 @@ def main() -> int:
         results = []
         for account in accounts:
             try:
-                results.append(_probe_account(db, account, day, token, args.with_b))
+                results.append(
+                    _probe_account(
+                        db, account, day, token, args.with_b, args.extras_room_id
+                    )
+                )
             except Exception as exc:  # noqa: BLE001 - 单账户异常不影响其它账户
                 print(f"[异常] 账户 {account['advertiserId']} 探测失败：{exc}")
                 results.append(

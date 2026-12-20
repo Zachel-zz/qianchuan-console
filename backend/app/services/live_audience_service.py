@@ -117,6 +117,17 @@ PRODUCT_FIELD_MAP = {
 AUDIENCE_DIMENSIONS = ("CITY", "GENDER", "AGE")
 AUDIENCE_EVENTS = ("ENTER", "PAY")
 AUDIENCE_FLOW_SOURCE = "ALL"
+# dimension 参数形状：官方只写 CITY/GENDER/AGE，但运行机实测标量形状被
+# `code=40000 dimensions: error unmarshaling parameter "dimension"` 拒绝。
+# 按「标量 → JSON 数组」顺序逐个试，第一个 code=0 的形状在本次同步内复用；
+# 被拒绝的形状连同 code/message/request_id 一起留痕，不吞错。
+AUDIENCE_DIMENSION_SHAPES = (
+    ("dimension_scalar", "dimension", lambda value: value),
+    ("dimension_json_array", "dimension", lambda value: json.dumps([value])),
+    ("dimensions_json_array", "dimensions", lambda value: json.dumps([value])),
+    ("dimensions_scalar", "dimensions", lambda value: value),
+    ("dimension_object_array", "dimension", lambda value: json.dumps([{"dimension": value}])),
+)
 # 同一场次商品/人群快照的最小重拉间隔：详情页按需补齐时用
 EXTRAS_TTL_SECONDS = 300
 PRODUCT_PAGE_SIZE = 100
@@ -174,17 +185,24 @@ def _platform_error(message: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
-    """today_live/room/product_list/get：当日场次的商品明细。"""
+def fetch_room_products(
+    advertiser_id: str, room_id: str, token: str, *, fields_fallback: bool = False
+) -> dict:
+    """today_live/room/product_list/get：当日场次的商品明细。
+
+    `fields_fallback=True` 时，第 1 页带 `fields` 返回 0 行或被拒会去掉 `fields`
+    再试一次：运行机实测同一场次可能因字段筛选/参数形状返回空，必须区分
+    「平台确实 0 个商品」与「参数导致空」，不能直接显示成 0 个商品。
+    """
     rows: list[dict] = []
     pagination_error = ""
+    fields_fallback_used = False
+    fields = list(PRODUCT_FIELDS)
     page = 1
     while page <= PRODUCT_MAX_PAGES:
-        params = {
-            "advertiser_id": advertiser_id,
-            "room_id": room_id,
-            "fields": json.dumps(PRODUCT_FIELDS),
-        }
+        params = {"advertiser_id": advertiser_id, "room_id": room_id}
+        if fields:
+            params["fields"] = json.dumps(fields)
         if page > 1:
             # 文档请求参数表没有分页，只有 SDK 示例有；第 2 页起才带，被拒就记录
             params["page"] = page
@@ -192,6 +210,14 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
         body, error = material_board_service._get(
             PRODUCT_LIST_PATH, params, token, retries=1, ttl=0
         )
+        if body is None and page == 1 and fields_fallback and fields:
+            # 带 fields 被拒：去掉 fields 再试，成功则按实测入库
+            logger.warning(
+                "product_list 带 fields 被拒 room_id=%s：%s；去掉 fields 重试", room_id, error
+            )
+            fields = []
+            fields_fallback_used = True
+            continue
         if body is None:
             message = error or "product_list 调用失败"
             if page > 1:
@@ -199,7 +225,7 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
                 pagination_error = f"分页请求被拒（page={page}）：{message}"
                 break
             payload = _platform_error(message)
-            payload.update({"rows": [], "paginationError": ""})
+            payload.update({"rows": [], "paginationError": "", "fieldsFallback": False})
             return payload
         data = body.get("data") or {}
         batch = (
@@ -210,6 +236,12 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
             or []
         )
         batch = [item for item in batch if isinstance(item, dict)]
+        if not batch and page == 1 and fields_fallback and fields:
+            # 带 fields 有应答但 0 行：去掉 fields 再确认一次，避免把参数问题当「0 个商品」
+            logger.info("product_list 带 fields 返回 0 行 room_id=%s；去掉 fields 复查", room_id)
+            fields = []
+            fields_fallback_used = True
+            continue
         rows.extend(batch)
         total_page = int((data.get("page_info") or {}).get("total_page") or 1)
         if len(batch) < PRODUCT_PAGE_SIZE or page >= total_page:
@@ -219,6 +251,7 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
         "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
         "rows": rows,
         "paginationError": pagination_error,
+        "fieldsFallback": fields_fallback_used,
         "platformCode": 0,
         "platformMessage": pagination_error,
         "requestId": "",
@@ -226,34 +259,194 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
 
 
 def fetch_room_audience(
-    advertiser_id: str, room_id: str, dimension: str, action_event: str, token: str
+    advertiser_id: str,
+    room_id: str,
+    dimension: str,
+    action_event: str,
+    token: str,
+    *,
+    shape: str = "",
 ) -> dict:
-    """today_live/room/user/get：单维度单事件的人群分布（人数）。"""
-    params = {
-        "advertiser_id": advertiser_id,
-        "room_id": room_id,
-        "dimension": dimension,
-        "action_event": action_event,
-        "flow_source": AUDIENCE_FLOW_SOURCE,
-    }
-    body, error = material_board_service._get(
-        USER_PORTRAIT_PATH, params, token, retries=1, ttl=0
+    """today_live/room/user/get：单维度单事件的人群分布（人数）。
+
+    平台对 `dimension` 的参数形状敏感：运行机实测传标量 CITY 返回
+    `code=40000 dimensions: error unmarshaling parameter "dimension"`。
+    这里按 `AUDIENCE_DIMENSION_SHAPES` 逐个试，第一个 code=0 的形状返回给调用方，
+    本次同步后续请求优先复用它；所有形状都失败时保留首个错误原文与每次尝试的 code。
+    """
+    attempts: list[dict] = []
+    ordered = list(AUDIENCE_DIMENSION_SHAPES)
+    if shape:
+        ordered.sort(key=lambda item: item[0] != shape)
+    primary_error = ""
+    for name, key, encode in ordered:
+        params = {
+            "advertiser_id": advertiser_id,
+            "room_id": room_id,
+            "action_event": action_event,
+            "flow_source": AUDIENCE_FLOW_SOURCE,
+            key: encode(dimension),
+        }
+        body, error = material_board_service._get(
+            USER_PORTRAIT_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            message = error or "room/user 调用失败"
+            attempts.append(
+                {
+                    "shape": name,
+                    "param": key,
+                    "value": params[key],
+                    "code": error_code(message),
+                    "message": message,
+                    "requestId": _request_id(message),
+                }
+            )
+            if not primary_error:
+                primary_error = message
+            continue
+        data = body.get("data") or {}
+        rows = _audience_rows(data, dimension)
+        return {
+            "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
+            "rows": rows,
+            "dimension": dimension,
+            "actionEvent": action_event,
+            "platformCode": 0,
+            "platformMessage": "",
+            "requestId": "",
+            "dimensionShape": name,
+            "attempts": attempts,
+        }
+    payload = _platform_error(primary_error or "room/user 调用失败")
+    shapes = "、".join(item["shape"] for item in attempts)
+    payload.update(
+        {
+            "rows": [],
+            "dimension": dimension,
+            "actionEvent": action_event,
+            "dimensionShape": "",
+            "attempts": attempts,
+        }
     )
-    if body is None:
-        payload = _platform_error(error or "room/user 调用失败")
-        payload.update({"rows": [], "dimension": dimension, "actionEvent": action_event})
-        return payload
-    data = body.get("data") or {}
-    rows = _audience_rows(data, dimension)
-    return {
-        "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
-        "rows": rows,
-        "dimension": dimension,
-        "actionEvent": action_event,
-        "platformCode": 0,
-        "platformMessage": "",
-        "requestId": "",
-    }
+    payload["platformMessage"] = (
+        f"{payload.get('platformMessage') or ''}（已尝试 dimension 形状：{shapes}）"
+    )
+    payload["errors"] = [payload["platformMessage"]]
+    return payload
+
+
+def _request_id(text: str) -> str:
+    found = _REQUEST_ID_PATTERN.search(str(text or ""))
+    return found.group(1) if found else ""
+
+
+def probe_audience_shapes(
+    advertiser_id: str,
+    room_id: str,
+    token: str,
+    dimension: str = "CITY",
+    action_event: str = "ENTER",
+) -> list[dict]:
+    """只读探针：逐个 dimension 形状打 room/user，返回哪一形状被接受及原文。
+
+    不改库、不写状态；供 `探测直播场次.bat` 在运行机确认参数形状。
+    """
+    attempts: list[dict] = []
+    for name, key, encode in AUDIENCE_DIMENSION_SHAPES:
+        params = {
+            "advertiser_id": advertiser_id,
+            "room_id": room_id,
+            "action_event": action_event,
+            "flow_source": AUDIENCE_FLOW_SOURCE,
+            key: encode(dimension),
+        }
+        body, error = material_board_service._get(
+            USER_PORTRAIT_PATH, params, token, retries=0, ttl=0
+        )
+        if body is None:
+            attempts.append(
+                {
+                    "shape": name,
+                    "param": key,
+                    "params": params,
+                    "value": params[key],
+                    "accepted": False,
+                    "code": error_code(error),
+                    "message": str(error or ""),
+                    "requestId": _request_id(error),
+                    "rows": 0,
+                }
+            )
+            continue
+        data = body.get("data") or {}
+        attempts.append(
+            {
+                "shape": name,
+                "param": key,
+                "params": params,
+                "value": params[key],
+                "accepted": True,
+                "code": int(body.get("code") or 0),
+                "message": str(body.get("message") or ""),
+                "requestId": _request_id(str(body.get("request_id") or "")),
+                "rows": len(_audience_rows(data, dimension)),
+                "dataKeys": sorted(str(key) for key in data.keys())[:10],
+            }
+        )
+    return attempts
+
+
+def probe_product_list(advertiser_id: str, room_id: str, token: str) -> list[dict]:
+    """只读探针：product_list 带 fields / 不带 fields 各打一次，保留 code 与计数。"""
+    probe: list[dict] = []
+    for label, with_fields in (("with_fields", True), ("without_fields", False)):
+        params = {"advertiser_id": advertiser_id, "room_id": room_id}
+        if with_fields:
+            params["fields"] = json.dumps(PRODUCT_FIELDS)
+        body, error = material_board_service._get(
+            PRODUCT_LIST_PATH, params, token, retries=0, ttl=0
+        )
+        if body is None:
+            probe.append(
+                {
+                    "variant": label,
+                    "params": params,
+                    "accepted": False,
+                    "code": error_code(error),
+                    "message": str(error or ""),
+                    "requestId": _request_id(error),
+                    "count": 0,
+                    "dataKeys": [],
+                    "sample": "",
+                }
+            )
+            continue
+        data = body.get("data") or {}
+        batch = (
+            data.get("product_list")
+            or data.get("products")
+            or data.get("list")
+            or data.get("rows")
+            or []
+        )
+        items = [item for item in batch if isinstance(item, dict)]
+        probe.append(
+            {
+                "variant": label,
+                "params": params,
+                "accepted": int(body.get("code") or 0) == 0,
+                "code": int(body.get("code") or 0),
+                "message": str(body.get("message") or ""),
+                "requestId": _request_id(str(body.get("request_id") or "")),
+                "count": len(items),
+                "dataKeys": sorted(str(key) for key in data.keys())[:10],
+                "pageInfo": data.get("page_info") or {},
+                # 原始首条（截断）用于核对字段名，不落库
+                "sample": json.dumps(items[0], ensure_ascii=False)[:500] if items else "",
+            }
+        )
+    return probe
 
 
 def _audience_rows(data: dict, dimension: str) -> list[dict]:
@@ -479,14 +672,23 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
     if not token:
         _write(db, lambda: _mark(session, "products", "unavailable", "缺少 access_token"))
         return {"status": "unavailable", "rows": 0, "message": "缺少 access_token"}
-    fetched = fetch_room_products(advertiser_id, session.room_id, token)
+    fetched = fetch_room_products(
+        advertiser_id, session.room_id, token, fields_fallback=True
+    )
     failed = fetched.get("status") in (SourceStatus.ERROR, SourceStatus.PERMISSION_DENIED)
-    message = fetched.get("platformMessage") or ("product_list 调用失败" if failed else "")
     rows = [] if failed else (fetched.get("rows") or [])
+    ended = str(session.room_status or "").upper() in ("FINISH", "END", "PAUSE")
+    empty_message = _empty_products_message(ended, fetched.get("fieldsFallback"))
+    message = fetched.get("platformMessage") or (
+        "product_list 调用失败" if failed else ""
+    )
+    if not failed and not rows:
+        message = empty_message
     outcome = {
         "status": "error" if failed else ("ok" if rows else "empty"),
         "rows": 0,
-        "message": message or ("平台返回 0 个商品" if not rows else ""),
+        "message": message,
+        "fieldsFallback": bool(fetched.get("fieldsFallback")),
     }
 
     def apply() -> None:
@@ -500,12 +702,36 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
             session,
             "products",
             outcome["status"],
-            fetched.get("paginationError") or ("" if written else "平台返回 0 个商品"),
+            fetched.get("paginationError")
+            or ("" if written else empty_message),
+            note=(
+                "去掉 fields 复查后才有返回"
+                if written and fetched.get("fieldsFallback")
+                else ""
+            ),
         )
 
     if not _write(db, apply):
         outcome.update({"status": "error", "rows": 0, "message": "写库失败"})
     return outcome
+
+
+def _empty_products_message(ended: bool, fields_fallback: bool) -> str:
+    """商品 0 行的说明：区分「本场已结束」与「直播中确实 0 个商品」。
+
+    `product_list` 属于 today_live 族、没有 date_time，运行机实测已下播场次
+    19:02 仍返回 0 行（本场 18:42 结束）。在探针确认前，至少不能把它写成
+    「本场 0 个商品」：那会被读成商品消耗为 0，而实际是拿不到维度。
+    """
+    if ended:
+        return (
+            "平台返回 0 行；本场已结束，商品明细仅直播中可采"
+            "（product_list 无 date_time，历史不可回补），不计为 0 条商品记录"
+        )
+    base = "平台返回 0 个商品（直播中）"
+    if fields_fallback:
+        return base + "；已去掉 fields 复查，仍为 0 行"
+    return base
 
 
 def sync_session_audience(db, session: DimLiveRoomSession, token: str = "") -> dict:
@@ -520,22 +746,39 @@ def sync_session_audience(db, session: DimLiveRoomSession, token: str = "") -> d
         return {"status": "unavailable", "rows": 0, "message": "缺少 access_token"}
     results: list[tuple[str, str, list[dict]]] = []
     errors: list[str] = []
+    accepted_shape = ""
     for dimension in AUDIENCE_DIMENSIONS:
         for action_event in AUDIENCE_EVENTS:
             fetched = fetch_room_audience(
-                advertiser_id, session.room_id, dimension, action_event, token
+                advertiser_id,
+                session.room_id,
+                dimension,
+                action_event,
+                token,
+                shape=accepted_shape,
             )
             if fetched.get("status") in (SourceStatus.ERROR, SourceStatus.PERMISSION_DENIED):
                 message = fetched.get("platformMessage") or "room/user 调用失败"
                 errors.append(f"{dimension}/{action_event}: {message}")
                 continue
+            if fetched.get("dimensionShape"):
+                accepted_shape = fetched["dimensionShape"]
             results.append((dimension, action_event, fetched.get("rows") or []))
             time.sleep(CALL_GAP_SECONDS)
     outcome = {
         "status": "error" if errors and not results else "ok",
         "rows": 0,
         "message": "；".join(errors)[:400],
+        # 被平台接受的 dimension 参数形状（运行机核对/探针用）
+        "dimensionShape": accepted_shape,
     }
+    if accepted_shape and accepted_shape != "dimension_scalar":
+        # 标量形状被平台拒绝时用日志留痕，便于运行机确认实际生效的形状
+        logger.info(
+            "room/user 使用非标量 dimension 形状 room_id=%s shape=%s",
+            session.room_id,
+            accepted_shape,
+        )
 
     def apply() -> None:
         written = 0

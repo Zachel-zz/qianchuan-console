@@ -213,9 +213,60 @@ def test_audience_failure_keeps_platform_text(db, monkeypatch):
     result = live_audience_service.sync_session_audience(db, session, "token")
     assert result["status"] == "error"
     assert "40000" in result["message"] and "rid-a" in result["message"]
+    assert "已尝试 dimension 形状" in result["message"]
     assert session.audience_status == "error"
     payload = live_audience_service.audience_payload(db, session)
     assert payload["available"] is False and "40000" in payload["message"]
+
+
+def test_audience_dimension_shape_falls_back_to_json_array(db, monkeypatch):
+    """运行机实测：dimension=CITY 被 40000 拒绝，dimension=["CITY"] 被接受。"""
+    session = _session(db)
+    seen: list[dict] = []
+
+    def fake_get(path, params, token, retries=1, max_wait=None, ttl=None):
+        seen.append(dict(params))
+        value = params.get("dimension")
+        if value is None:
+            value = params.get("dimensions")
+        if isinstance(value, str) and value.startswith("["):
+            return {"code": 0, "data": {"city": [{"city_name": "上海", "value": 10}]}}, ""
+        return (
+            None,
+            'code=40000 dimensions: error unmarshaling parameter "dimension" '
+            "request_id=20261220190223052C3055CF82C61A25C6",
+        )
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    monkeypatch.setattr(live_audience_service, "resolve_access_token", lambda db: "token")
+    result = live_audience_service.sync_session_audience(db, session, "token")
+    assert result["status"] == "ok"
+    assert result["dimensionShape"] == "dimension_json_array"
+    # 第一次 CITY 标量被拒后，后续维度都直接用被接受的数组形状
+    assert seen[0]["dimension"] == "CITY"
+    assert seen[1]["dimension"] == '["CITY"]'
+    assert all(
+        str(item.get("dimension") or "").startswith("[") for item in seen[1:]
+    )
+    payload = live_audience_service.audience_payload(db, session)
+    assert payload["available"] is True
+
+
+def test_probe_audience_shapes_reports_accepted_shape(db, monkeypatch):
+    session = _session(db)
+
+    def fake_get(path, params, token, retries=0, max_wait=None, ttl=None):
+        if params.get("dimension") == "CITY":
+            return None, 'code=40000 dimensions: error unmarshaling parameter "dimension" request_id=rid-shape'
+        return {"code": 0, "data": {"city": [{"city_name": "上海", "value": 1}]}}, ""
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    attempts = live_audience_service.probe_audience_shapes("A", session.room_id, "token")
+    accepted = [item for item in attempts if item["accepted"]]
+    rejected = [item for item in attempts if not item["accepted"]]
+    assert accepted and accepted[0]["shape"] == "dimension_json_array"
+    assert rejected and rejected[0]["code"] == 40000
+    assert rejected[0]["requestId"] == "rid-shape"
 
 
 def test_products_empty_is_not_zero_cost(db, monkeypatch):
@@ -228,6 +279,58 @@ def test_products_empty_is_not_zero_cost(db, monkeypatch):
     assert payload["count"] == 0
     # 没有商品行 ≠ 商品消耗 0：页面必须展示 unavailable
     assert payload["unavailable"] is True
+
+
+def test_product_list_retries_without_fields_when_empty(db, monkeypatch):
+    """带 fields 返回 0 行时去掉 fields 复查，有返回就按实测入库。"""
+    session = _session(db)
+    variants: list[bool] = []
+
+    def fake_get(path, params, token, retries=1, max_wait=None, ttl=None):
+        with_fields = "fields" in params
+        variants.append(with_fields)
+        rows = [] if with_fields else _product_rows()
+        return {"code": 0, "data": {"product_list": rows, "page_info": {"total_page": 1}}}, ""
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    result = live_audience_service.sync_session_products(db, session, "token")
+    assert variants == [True, False]
+    assert result["status"] == "ok" and result["rows"] == 2
+    assert result["fieldsFallback"] is True
+    payload = live_audience_service.products_payload(db, session)
+    assert payload["available"] is True
+    assert "去掉 fields" in payload["note"]
+
+
+def test_products_empty_after_finish_says_live_only(db, monkeypatch):
+    """已结束场次 0 行：要写「仅直播中可采」，不能显示成 0 个商品。"""
+    session = _session(db)  # _session 默认 room_status=FINISH
+    _patch_products(monkeypatch, rows=[])
+    result = live_audience_service.sync_session_products(db, session, "token")
+    assert result["status"] == "empty"
+    assert "仅直播中可采" in result["message"]
+    assert "0 个商品" not in result["message"]
+    payload = live_audience_service.products_payload(db, session)
+    assert payload["available"] is False
+    assert "仅直播中可采" in payload["message"]
+
+
+def test_probe_product_list_prints_both_variants(db, monkeypatch):
+    session = _session(db)
+    variants: list[bool] = []
+
+    def fake_get(path, params, token, retries=0, max_wait=None, ttl=None):
+        with_fields = "fields" in params
+        variants.append(with_fields)
+        rows = [] if with_fields else _product_rows()
+        return {"code": 0, "data": {"product_list": rows, "page_info": {"total_page": 1}}}, ""
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    probe = live_audience_service.probe_product_list("A", session.room_id, "token")
+    assert variants == [True, False]
+    assert [item["variant"] for item in probe] == ["with_fields", "without_fields"]
+    assert probe[0]["count"] == 0 and probe[1]["count"] == 2
+    assert probe[0]["code"] == 0 and probe[1]["code"] == 0
 
 
 def test_list_session_fields_read_from_db_only(db, monkeypatch):

@@ -56,6 +56,31 @@
 3. `empty` → 平台确实返回 0 条，页面应显示「平台返回 0 个商品」，不能显示成「不可用」；
 4. `unavailable` 且 `stat_date` 是今天 → 检查 `_session_is_today` 的北京日切和 token。
 
+## 3.5 人群 dimension 形状与商品字段探针（本轮新增）
+
+```bat
+探测直播场次.bat --advertiser-id 1772821825448963 --extras-room-id 7721255606186855208
+```
+
+不加 `--extras-room-id` 时默认取今日第一场。输出两段：
+
+- `[room/user] dimension_scalar: dimension=CITY → 拒绝 code=40000 ... request_id=...`
+  `[room/user] dimension_json_array: dimension=["CITY"] → 接受 code=0 rows=...`
+  最后一行 `被接受的 dimension 形状：...` 就是结论。
+- `[product_list] with_fields: 接受 code=0 count=N data_keys=...`
+  `[product_list] without_fields: 接受 code=0 count=M data_keys=...`
+
+| 输出 | 结论 | 处理 |
+|---|---|---|
+| 只有 `dimension=CITY` 被拒、`dimension=["CITY"]` 接受 | 平台要求数组形状 | 已固定为自动回退：标量被拒后改用 `dimension=["CITY"]`，同一次同步后续维度复用该形状 |
+| `dimensions=["CITY"]` 才接受 | 平台字段名是复数 | 代码已覆盖该形状（第三顺位），无需改字段名 |
+| 全部形状都被拒且 code 相同 | 不是形状问题（权限/参数名/room_id） | 回传每行 code/message/request_id，再按原文定位；不猜字段 |
+| `with_fields` 0 行、`without_fields` >0 行 | `fields` 筛选导致空 | 今日场次已自动去掉 `fields` 复查并入库，`note` 标「去掉 fields 复查后才有返回」 |
+| 两档都 0 行，且同账户在播场次有行 | 商品明细**仅直播中可采** | 已结束场次显示「平台返回 0 行；本场已结束，商品明细仅直播中可采」，不再显示成 0 个商品 |
+| 两档都 0 行，在播场次也 0 行 | 平台/账户维度确实没有商品 | 保持 `empty`，显示「平台返回 0 个商品（直播中）」，不写 0 |
+
+`room_id` 必须取 `today_live/room/get` 返回的 `room_id`（当前报错场次 7721255606186855208 即该来源），不要用 `web_rid` 或抖音号。
+
 ## 4. 边界（不得违反）
 
 - 探针只打印原文，不做 0 推断；任何字段是否可用，以 `code/message/字段名/行数` 为准。
