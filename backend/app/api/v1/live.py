@@ -144,6 +144,11 @@ def get_live_material_ranking(
 @router.get("/dashboard/live-board/new-materials/unknown")
 def get_unknown_join_materials(
     advertiser_ids: str | None = Query(None, description="all 或逗号分隔的账户 ID"),
+    advertiserId: str | None = Query(
+        None,
+        description="只统计该账户（优先于 advertiser_ids，传了明细 total 与该账户卡片 unknownJoinCount 同口径）",
+    ),
+    advertiser_id: str | None = Query(None, description="兼容前端蛇形参数名，等同 advertiserId"),
     page: int = Query(1, ge=1),
     pageSize: int = Query(10, ge=1, le=200),
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
@@ -153,11 +158,24 @@ def get_unknown_join_materials(
 
     原因按字段判定（不推测）：seen=0 → MATERIAL_GONE；素材状态 DELETED/REJECT/
     AUDIT_FAIL → MATERIAL_INVALID；其余 → REPORT_NO_CREATE_TIME；状态缺失 → UNKNOWN。
+
+    可选 `advertiserId`：传了只统计该账户（无权限返回 403），不传沿用
+    `advertiser_ids` 全部可见账户；两参数同时传时以 `advertiserId` 为准。
     """
-    ids = scoped_ids(db, user, advertiser_ids)
+    target = (advertiserId or advertiser_id or "").strip()
+    # advertiserId=all 视为不指定单账户，避免拿 "all" 去等值匹配导致 total 变 0
+    single = "" if target.lower() == "all" else target
+    ids = scoped_ids(db, user, single or advertiser_ids)
     if not ids:
         return {"total": 0, "page": page, "pageSize": pageSize, "items": []}
-    return live_board_service.unknown_join_materials(db, ids, page, pageSize)
+    return live_board_service.unknown_join_materials(
+        db,
+        ids,
+        page,
+        pageSize,
+        # 只有解析出唯一账户时才走单账户等值口径；逗号多值按范围统计
+        advertiser_id=single if len(ids) == 1 else None,
+    )
 
 
 @router.get("/dashboard/live-board/tasks")

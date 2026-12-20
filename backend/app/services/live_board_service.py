@@ -2985,25 +2985,40 @@ def _cn_time(value) -> str:
 
 
 def unknown_join_materials(
-    db, advertiser_ids: list[str], page: int = 1, page_size: int = 10
+    db,
+    advertiser_ids: list[str],
+    page: int = 1,
+    page_size: int = 10,
+    advertiser_id: str | None = None,
 ) -> dict:
     """「另有 N 条入池时间未知」明细（与卡片提示同口径）。
 
     范围：账户范围内 in_plan=1、pool_joined_at 为空、且未被删除（material_status
     不以 DELETE 开头）的素材池行；N 就是各账户 unknownJoinCount 之和。
     已删除素材平台报表里必然找不到创建时间，放进「未知」只会虚增总数，故排除。
+
+    可选 advertiser_id：只统计该账户，范围与单账户卡片 unknownJoinCount 的
+    `advertiser_id == <账户>` 条件完全一致；不传则按 advertiser_ids 统计全部账户。
+    传了 advertiser_id 时以它为准（忽略 advertiser_ids），避免明细与卡片数目分叉。
     """
     from app.models.live import LiveMaterialPoolItem
 
-    ids = [str(item) for item in advertiser_ids or [] if item]
+    single = str(advertiser_id or "").strip()
+    ids = [single] if single else [str(item) for item in advertiser_ids or [] if item]
     page = max(int(page or 1), 1)
     page_size = min(max(int(page_size or 10), 1), 200)
     result = {"total": 0, "page": page, "pageSize": page_size, "items": []}
     if not ids:
         return result
 
+    # 单账户时用等值条件，与卡片 unknownJoinCount 的 SQL 完全一致（IN(单值) 结果相同，这里写成等值更直观）
+    account_cond = (
+        LiveMaterialPoolItem.advertiser_id == single
+        if single
+        else LiveMaterialPoolItem.advertiser_id.in_(ids)
+    )
     base = select(LiveMaterialPoolItem).where(
-        LiveMaterialPoolItem.advertiser_id.in_(ids),
+        account_cond,
         LiveMaterialPoolItem.in_plan.is_(True),
         LiveMaterialPoolItem.pool_joined_at.is_(None),
         # 与卡片 unknownJoinCount 同口径：已删除素材不进明细
