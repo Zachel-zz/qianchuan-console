@@ -30,6 +30,10 @@ class Settings(BaseSettings):
     # 直播大屏单次取数硬超时：超过后立即回退上一次成功快照，避免前端 30 秒超时后显示空 0
     live_board_build_timeout_seconds: float = 25.0
 
+    # 录屏导入根目录（Windows 运行机建议指向插件/人工落盘的共享目录）。
+    # 留空 = backend/data/live_recordings；只读路径与元数据，不做转码/删除。
+    recording_import_dir: str = ""
+
     # 自动追投：每 5 分钟一轮的检测与判断。默认开启（只做判断，不建任务）。
     auto_boost_enabled: bool = True
     # 自动追投真实执行开关：默认关闭；必须和 boost_real_execute 同时为 true 才会建任务
