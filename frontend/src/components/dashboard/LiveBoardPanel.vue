@@ -1515,6 +1515,13 @@ onUnmounted(() => {
   border: 1px solid var(--qc-line);
   border-radius: var(--qc-radius);
   background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.05);
+  transition: box-shadow 0.18s ease;
+}
+
+/* 静态阴影拉开卡片层次，hover 仅加深阴影，不改布局 */
+.lb-card:hover {
+  box-shadow: 0 2px 4px rgba(16, 24, 40, 0.06), 0 10px 24px rgba(16, 24, 40, 0.1);
 }
 
 /* 预算耗尽：卡片保留但整卡加红色描边，与「投放中（绿）/已暂停（灰）」一眼区分 */

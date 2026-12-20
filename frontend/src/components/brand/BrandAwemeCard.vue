@@ -29,7 +29,7 @@
       <div v-if="qianchuans.length" class="aweme-card__accounts">
         <div
           v-for="account in qianchuans"
-          :key="account.advertiserId"
+          :key="qcId(account)"
           class="aweme-card__account"
         >
           <QcUnavailable
@@ -37,8 +37,8 @@
             kind="permission"
             reason="该千川账号不在你的数据范围内"
           />
-          <span v-else class="aweme-card__account-name">{{ account.name || '— 不可用' }}</span>
-          <span class="mono muted">{{ account.advertiserId }}</span>
+          <span v-else class="aweme-card__account-name">{{ qcName(account) || '— 不可用' }}</span>
+          <span class="mono muted">{{ qcId(account) }}</span>
           <StatusLight v-if="account.authStatus === 'authorized'" tone="ok" label="已授权" />
           <StatusLight
             v-else-if="account.authStatus === 'pending'"
@@ -70,7 +70,11 @@ const emit = defineEmits(['unbind-aweme'])
 const nickname = computed(
   () => props.aweme.nickname || props.aweme.name || `抖音号 ${props.aweme.awemeId}`,
 )
-const qianchuans = computed(() => props.aweme.qianchuanAccounts || [])
+// 后端新字段 advertisers[] 优先，兼容旧的 qianchuanAccounts[]
+const qianchuans = computed(() => props.aweme.advertisers || props.aweme.qianchuanAccounts || [])
+const qcId = (account) => account.advertiserId ?? account.advertiser_id ?? account.id ?? ''
+const qcName = (account) =>
+  account.advertiserName ?? account.advertiser_name ?? account.name ?? ''
 
 const initialOf = (text) => (text ? String(text).trim().slice(0, 1).toUpperCase() : '抖')
 </script>
