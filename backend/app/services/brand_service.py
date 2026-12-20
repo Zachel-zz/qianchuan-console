@@ -381,9 +381,13 @@ def get_brand_detail(db: Session, user, brand_id: int) -> dict:
                 "awemeId": aweme.aweme_id,
                 "awemeName": aweme.aweme_name,
                 "avatar": aweme.avatar,
+                # 前端兼容别名：nickname/avatarUrl/qianchuanAccounts
+                "nickname": aweme.aweme_name,
+                "avatarUrl": aweme.avatar,
                 "brandId": aweme.brand_id,
                 "lastSeenAt": _iso(aweme.last_seen_at),
                 "advertisers": adv_payloads,
+                "qianchuanAccounts": adv_payloads,
             }
         )
 
@@ -393,7 +397,9 @@ def get_brand_detail(db: Session, user, brand_id: int) -> dict:
             "awemeCount": len(awemes),
             "advertiserCount": len({item.advertiser_id for item in bridges}),
         },
+        # awemes 为前端当前读取的键；awemeAccounts 保留给已接入的调用方
         "awemeAccounts": aweme_payloads,
+        "awemes": aweme_payloads,
     }
 
 

@@ -8,7 +8,7 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
@@ -43,9 +43,12 @@ def aweme_options(
 
 @router.post("/aweme-sync")
 def sync_aweme_accounts(
+    payload: dict | None = Body(None),
     user: User = Depends(manage_user),
     db: Session = Depends(get_db),
 ):
+    # 前端会带 brandId 表示「在品牌详情页触发」，语义仍是全局同步，忽略该字段
+    _ = payload
     try:
         return svc.sync_aweme_accounts(db, user)
     except svc.BrandError as exc:
@@ -168,6 +171,25 @@ def bind_aweme(
 ):
     try:
         return svc.bind_aweme(db, user, brand_id, payload)
+    except svc.BrandError as exc:
+        raise _http(exc) from exc
+
+
+@router.delete("/{brand_id}/awemes")
+def unbind_aweme_by_body(
+    brand_id: int,
+    payload: dict | None = Body(None),
+    user: User = Depends(manage_user),
+    db: Session = Depends(get_db),
+):
+    """前端当前调用方式：awemeId 放请求体，路径不带 awemeId。"""
+    aweme_id = str((payload or {}).get("awemeId") or "").strip()
+    if not aweme_id:
+        raise HTTPException(
+            status_code=400, detail={"field": "awemeId", "message": "必填"}
+        )
+    try:
+        return svc.unbind_aweme(db, user, brand_id, aweme_id)
     except svc.BrandError as exc:
         raise _http(exc) from exc
 

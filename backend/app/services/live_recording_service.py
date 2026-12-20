@@ -1415,6 +1415,18 @@ def _tags(value) -> list[str]:
     return items[:20]
 
 
+def _normalize_host_status(value) -> str:
+    """主播状态归一：库里只存 active/inactive；前端历史值 disabled 兼容为 inactive。"""
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return ""
+    if raw == "disabled":
+        return "inactive"
+    if raw not in ("active", "inactive"):
+        raise ManifestError("status", "只支持 active / inactive（disabled 兼容为 inactive）")
+    return raw
+
+
 def upsert_host(db, payload: dict) -> dict:
     host_id = str(payload.get("hostId") or payload.get("host_id") or "").strip()
     if not host_id:
@@ -1426,9 +1438,7 @@ def upsert_host(db, payload: dict) -> dict:
     if row is None:
         row = LiveHost(host_id=host_id)
 
-    status = str(payload.get("status") or "").strip()
-    if status and status not in ("active", "inactive"):
-        raise ManifestError("status", "只支持 active / inactive")
+    status = _normalize_host_status(payload.get("status"))
 
     def apply() -> None:
         if created:
@@ -1488,8 +1498,8 @@ def update_host(db, host_id: str, payload: dict) -> dict:
     if row is None:
         raise LookupError("主播不存在")
     if "status" in payload:
-        status = str(payload.get("status") or "").strip()
-        if status not in ("active", "inactive"):
+        status = _normalize_host_status(payload.get("status"))
+        if not status:
             raise ManifestError("status", "只支持 active / inactive")
 
     def apply() -> None:
@@ -1513,7 +1523,7 @@ def update_host(db, host_id: str, payload: dict) -> dict:
                 ensure_ascii=False,
             )
         if "status" in payload:
-            row.status = str(payload.get("status") or "").strip()
+            row.status = status
         if "note" in payload:
             row.note = str(payload.get("note") or "")[:400]
         row.updated_at = utcnow()

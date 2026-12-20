@@ -326,6 +326,11 @@ def test_detail_shows_readonly_advertisers(db):
     assert {item["advertiserId"] for item in aweme["advertisers"]} == {"A1", "A2"}
     assert {item["name"] for item in aweme["advertisers"]} == {"账户一", "账户二"}
     assert all(item["visible"] for item in aweme["advertisers"])
+    # 前端兼容：awemes 别名 + nickname/avatarUrl/qianchuanAccounts
+    assert detail["awemes"] == detail["awemeAccounts"]
+    assert aweme["nickname"] == aweme["awemeName"]
+    assert aweme["avatarUrl"] == aweme["avatar"]
+    assert aweme["qianchuanAccounts"] == aweme["advertisers"]
 
 
 # ---------------------------------------------------------------------------
@@ -359,6 +364,13 @@ def test_live_host_info_library(db):
     assert updated["bio"] == "改过的简介"
     assert updated["tags"] == ["新标签"]
     assert updated["status"] == "inactive"
+
+    # 前端停用传 status=disabled，后端归一为 inactive
+    normalized = host_svc.upsert_host(
+        db, {"hostId": "h1", "name": "小林", "enabled": False, "status": "disabled"}
+    )
+    assert normalized["status"] == "inactive"
+    assert normalized["enabled"] is False
 
     disabled = host_svc.disable_host(db, "h1")
     assert disabled["status"] == "inactive"
@@ -620,6 +632,15 @@ def test_api_aweme_flow_and_conflict_detail(db, api_app, monkeypatch):
     status, detail = _asgi(api_app, "GET", f"/api/v1/brands/{brand_id}")
     assert status == 200
     assert detail["awemeAccounts"][0]["awemeId"] == "aw1"
+    assert detail["awemes"][0]["awemeId"] == "aw1"
+    assert detail["awemes"][0]["nickname"] == "兜底抖音号"
+    assert detail["awemes"][0]["qianchuanAccounts"][0]["advertiserId"] == "A1"
+
+    # aweme-sync 前端会带 brandId：语义仍是全局同步，不能 422
+    status, synced_again = _asgi(
+        api_app, "POST", "/api/v1/brands/aweme-sync", payload={"brandId": brand_id}
+    )
+    assert status == 200 and synced_again["fallback"] == 1
 
     status, body = _asgi(
         api_app, "POST", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"}
@@ -629,9 +650,15 @@ def test_api_aweme_flow_and_conflict_detail(db, api_app, monkeypatch):
     status, by_adv = _asgi(api_app, "GET", "/api/v1/brands/by-advertiser/A1")
     assert status == 200 and by_adv["brand"]["id"] == brand_id
 
+    # 前端当前调用方式：DELETE 集合路径 + body.awemeId
     status, removed = _asgi(
-        api_app, "DELETE", f"/api/v1/brands/{brand_id}/awemes/aw1"
+        api_app, "DELETE", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"}
     )
+    assert status == 200 and removed["removed"] is True
+
+    # 路径版本保留
+    _asgi(api_app, "POST", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"})
+    status, removed = _asgi(api_app, "DELETE", f"/api/v1/brands/{brand_id}/awemes/aw1")
     assert status == 200 and removed["removed"] is True
 
 
