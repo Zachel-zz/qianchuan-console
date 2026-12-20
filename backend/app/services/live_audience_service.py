@@ -4,16 +4,15 @@
 字段名以官方应答原文为准，单位未标注的一律原值落库 + unit=unknown）：
 
 1. GET /open_api/v1.0/qianchuan/today_live/room/product_list/get/
-   · 入参 advertiser_id、room_id（必填）、fields[]；**没有 date_time**；
-   · 文档请求参数表没有 page/page_size，但同页 SDK 示例有 → 文档自相矛盾，
-     这里先不带分页参数请求，读到 page_info.total_page>1 再补 page/page_size 试，
-     被拒就把分页失败记进 pull_error，绝不截断后当全量；
+   · 入参 advertiser_id、room_id、fields[]（三者必填）；**没有 date_time**；
+   · **有 page/page_size（SDK 为准，默认 1/20）**：官方页参数表漏列属文档缺口，
+     这里第 1 页起就带 page/page_size，读 page_info 翻页，绝不截断后当全量；
    · 金额单位文档只标 float、未写单位 → 原值 + unit=unknown，不做换算；
    · `luban_live_pay_order_gmv`（营销 GMV）与 `live_pay_order_gmv_alias`（累积 GMV）
      是两个口径，分列存储，禁止相加。
 2. GET /open_api/v1.0/qianchuan/today_live/room/user/get/
-   · dimension 仅 CITY / GENDER / AGE，action_event 仅 ENTER / PAY，
-     flow_source 仅 ALL / PC；返回人数（value）；
+   · advertiser_id / room_id / action_event(ENTER|PAY) / dimension(enum[]：AGE/CITY/GENDER) 必填；
+     dimension 必须是 JSON 数组（SDK「传入一个数组」），不传 fields（该接口没有这个参数）；
    · 无日期参数 → 只对当日/在播场次调用；占比由服务层按同维度同事件合计现算。
 
 调用约束（用户口径）：
@@ -119,18 +118,18 @@ PRODUCT_FIELD_MAP = {
 AUDIENCE_DIMENSIONS = ("CITY", "GENDER", "AGE")
 AUDIENCE_EVENTS = ("ENTER", "PAY")
 AUDIENCE_FLOW_SOURCE = "ALL"
-# dimension 参数形状：官方只写 CITY/GENDER/AGE。运行机 2026-12-20 实测：
-#   dimension=CITY            → code=40000 dimensions: error unmarshaling parameter "dimension"
-#   dimension=["CITY"]        → code=0（接受）
-#   dimensions=["CITY"]       → code=40000 dimension: parameter "dimension" is required, but missing
-# 因此数组形状放第一位直接命中，标量只作兜底，不再每次都先打一次必然失败的标量请求。
-AUDIENCE_DIMENSION_SHAPES = (
-    ("dimension_json_array", "dimension", lambda value: json.dumps([value])),
-    ("dimension_scalar", "dimension", lambda value: value),
-    ("dimensions_json_array", "dimensions", lambda value: json.dumps([value])),
-    ("dimensions_scalar", "dimensions", lambda value: value),
-    ("dimension_object_array", "dimension", lambda value: json.dumps([{"dimension": value}])),
-)
+# dimension 参数形状：SDK 为 enum[]（AGE/CITY/GENDER），Javadoc 原文「传入一个数组」。
+# 运行机 2026-12-20 实测：dimension=["CITY"] 被接受；标量/对象数组/复数键都被 40000 拒。
+# 业务链路只发 SDK 形状，不再轮流试五种形状；探针保留数组形状 + 一种标量降级用于
+# 明确记录平台拒绝原因（不把降级当成可用路径）。
+AUDIENCE_DIMENSION_PARAM = "dimension"
+AUDIENCE_DIMENSION_SHAPE_NAME = "dimension_json_array"
+AUDIENCE_DIMENSION_FALLBACK = ("dimension_scalar", "dimension", lambda value: value)
+
+
+def _dimension_param(dimension: str) -> str:
+    """SDK 形状：dimension 必须是 JSON 数组字符串。"""
+    return json.dumps([dimension])
 # 同一场次商品/人群快照的最小重拉间隔：详情页按需补齐时用
 EXTRAS_TTL_SECONDS = 300
 PRODUCT_PAGE_SIZE = 100
@@ -207,11 +206,10 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
             "advertiser_id": advertiser_id,
             "room_id": room_id,
             "fields": json.dumps(fields),
+            # 分页以 SDK 为准（文档参数表漏列）：第 1 页也带，保持请求形状一致
+            "page": page,
+            "page_size": PRODUCT_PAGE_SIZE,
         }
-        if page > 1:
-            # 文档请求参数表没有分页，只有 SDK 示例有；第 2 页起才带，被拒就记录
-            params["page"] = page
-            params["page_size"] = PRODUCT_PAGE_SIZE
         body, error = material_board_service._get(
             PRODUCT_LIST_PATH, params, token, retries=1, ttl=0
         )
@@ -254,76 +252,62 @@ def fetch_room_audience(
     dimension: str,
     action_event: str,
     token: str,
-    *,
-    shape: str = "",
 ) -> dict:
     """today_live/room/user/get：单维度单事件的人群分布（人数）。
 
-    平台对 `dimension` 的参数形状敏感：运行机实测传标量 CITY 返回
-    `code=40000 dimensions: error unmarshaling parameter "dimension"`。
-    这里按 `AUDIENCE_DIMENSION_SHAPES` 逐个试，第一个 code=0 的形状返回给调用方，
-    本次同步后续请求优先复用它；所有形状都失败时保留首个错误原文与每次尝试的 code。
+    按 SDK 精确参数：advertiser_id / room_id / action_event / dimension(enum[])；
+    不传 fields（该接口没有这个参数）。dimension 固定 JSON 数组形状，
+    不再轮流试标量/对象数组等形状；失败时保留平台 code / message / request_id。
     """
-    attempts: list[dict] = []
-    ordered = list(AUDIENCE_DIMENSION_SHAPES)
-    if shape:
-        ordered.sort(key=lambda item: item[0] != shape)
-    primary_error = ""
-    for name, key, encode in ordered:
-        params = {
-            "advertiser_id": advertiser_id,
-            "room_id": room_id,
-            "action_event": action_event,
-            "flow_source": AUDIENCE_FLOW_SOURCE,
-            key: encode(dimension),
-        }
-        body, error = material_board_service._get(
-            USER_PORTRAIT_PATH, params, token, retries=1, ttl=0
+    params = {
+        "advertiser_id": advertiser_id,
+        "room_id": room_id,
+        "action_event": action_event,
+        "flow_source": AUDIENCE_FLOW_SOURCE,
+        AUDIENCE_DIMENSION_PARAM: _dimension_param(dimension),
+    }
+    body, error = material_board_service._get(
+        USER_PORTRAIT_PATH, params, token, retries=1, ttl=0
+    )
+    if body is None:
+        message = error or "room/user 调用失败"
+        payload = _platform_error(message)
+        payload["platformMessage"] = (
+            f"{payload.get('platformMessage') or ''}"
+            f"（dimension 形状：{AUDIENCE_DIMENSION_SHAPE_NAME}；未再尝试其他形状）"
         )
-        if body is None:
-            message = error or "room/user 调用失败"
-            attempts.append(
-                {
-                    "shape": name,
-                    "param": key,
-                    "value": params[key],
-                    "code": error_code(message),
-                    "message": message,
-                    "requestId": _request_id(message),
-                }
-            )
-            if not primary_error:
-                primary_error = message
-            continue
-        data = body.get("data") or {}
-        rows = _audience_rows(data, dimension)
-        return {
-            "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
-            "rows": rows,
-            "dimension": dimension,
-            "actionEvent": action_event,
-            "platformCode": 0,
-            "platformMessage": "",
-            "requestId": "",
-            "dimensionShape": name,
-            "attempts": attempts,
-        }
-    payload = _platform_error(primary_error or "room/user 调用失败")
-    shapes = "、".join(item["shape"] for item in attempts)
-    payload.update(
-        {
-            "rows": [],
-            "dimension": dimension,
-            "actionEvent": action_event,
-            "dimensionShape": "",
-            "attempts": attempts,
-        }
-    )
-    payload["platformMessage"] = (
-        f"{payload.get('platformMessage') or ''}（已尝试 dimension 形状：{shapes}）"
-    )
-    payload["errors"] = [payload["platformMessage"]]
-    return payload
+        payload["errors"] = [payload["platformMessage"]]
+        payload.update(
+            {
+                "rows": [],
+                "dimension": dimension,
+                "actionEvent": action_event,
+                "dimensionShape": "",
+                "attempts": [
+                    {
+                        "shape": AUDIENCE_DIMENSION_SHAPE_NAME,
+                        "param": AUDIENCE_DIMENSION_PARAM,
+                        "value": params[AUDIENCE_DIMENSION_PARAM],
+                        "code": error_code(message),
+                        "message": message,
+                        "requestId": _request_id(message),
+                    }
+                ],
+            }
+        )
+        return payload
+    rows = _audience_rows(body.get("data") or {}, dimension)
+    return {
+        "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
+        "rows": rows,
+        "dimension": dimension,
+        "actionEvent": action_event,
+        "platformCode": 0,
+        "platformMessage": "",
+        "requestId": "",
+        "dimensionShape": AUDIENCE_DIMENSION_SHAPE_NAME,
+        "attempts": [],
+    }
 
 
 def _request_id(text: str) -> str:
@@ -338,12 +322,17 @@ def probe_audience_shapes(
     dimension: str = "CITY",
     action_event: str = "ENTER",
 ) -> list[dict]:
-    """只读探针：逐个 dimension 形状打 room/user，返回哪一形状被接受及原文。
+    """只读探针：SDK 形状（dimension 数组）+ 一种明确记录原因的标量降级。
 
     不改库、不写状态；供 `探测直播场次.bat` 在运行机确认参数形状。
+    降级请求只用于记录平台拒绝原文，不代表业务链路会使用该形状。
     """
     attempts: list[dict] = []
-    for name, key, encode in AUDIENCE_DIMENSION_SHAPES:
+    shapes = [
+        (AUDIENCE_DIMENSION_SHAPE_NAME, AUDIENCE_DIMENSION_PARAM, _dimension_param, False),
+        (*AUDIENCE_DIMENSION_FALLBACK, True),
+    ]
+    for name, key, encode, fallback in shapes:
         params = {
             "advertiser_id": advertiser_id,
             "room_id": room_id,
@@ -366,6 +355,12 @@ def probe_audience_shapes(
                     "message": str(error or ""),
                     "requestId": _request_id(error),
                     "rows": 0,
+                    "fallback": fallback,
+                    "fallbackReason": (
+                        "非 SDK 形状；仅用于记录平台拒绝原文，业务链路不使用"
+                        if fallback
+                        else ""
+                    ),
                 }
             )
             continue
@@ -382,61 +377,70 @@ def probe_audience_shapes(
                 "requestId": _request_id(str(body.get("request_id") or "")),
                 "rows": len(_audience_rows(data, dimension)),
                 "dataKeys": sorted(str(key) for key in data.keys())[:10],
+                "fallback": fallback,
+                "fallbackReason": (
+                    "非 SDK 形状；仅用于记录平台拒绝原文，业务链路不使用"
+                    if fallback
+                    else ""
+                ),
             }
         )
     return attempts
 
 
 def probe_product_list(advertiser_id: str, room_id: str, token: str) -> list[dict]:
-    """只读探针：product_list 带 fields / 不带 fields 各打一次，保留 code 与计数。"""
-    probe: list[dict] = []
-    for label, with_fields in (("with_fields", True), ("without_fields", False)):
-        params = {"advertiser_id": advertiser_id, "room_id": room_id}
-        if with_fields:
-            params["fields"] = json.dumps(PRODUCT_FIELDS)
-        body, error = material_board_service._get(
-            PRODUCT_LIST_PATH, params, token, retries=0, ttl=0
-        )
-        if body is None:
-            probe.append(
-                {
-                    "variant": label,
-                    "params": params,
-                    "accepted": False,
-                    "code": error_code(error),
-                    "message": str(error or ""),
-                    "requestId": _request_id(error),
-                    "count": 0,
-                    "dataKeys": [],
-                    "sample": "",
-                }
-            )
-            continue
-        data = body.get("data") or {}
-        batch = (
-            data.get("product_list")
-            or data.get("products")
-            or data.get("list")
-            or data.get("rows")
-            or []
-        )
-        items = [item for item in batch if isinstance(item, dict)]
-        probe.append(
+    """只读探针：product_list 按 SDK 精确参数打一次（fields 必填 + page/page_size）。
+
+    不再试「不带 fields」：运行机已实测会直接 40000，多打一次没有证据价值。
+    """
+    params = {
+        "advertiser_id": advertiser_id,
+        "room_id": room_id,
+        "fields": json.dumps(PRODUCT_FIELDS),
+        "page": 1,
+        "page_size": PRODUCT_PAGE_SIZE,
+    }
+    body, error = material_board_service._get(
+        PRODUCT_LIST_PATH, params, token, retries=0, ttl=0
+    )
+    if body is None:
+        return [
             {
-                "variant": label,
+                "variant": "sdk_fields_page",
                 "params": params,
-                "accepted": int(body.get("code") or 0) == 0,
-                "code": int(body.get("code") or 0),
-                "message": str(body.get("message") or ""),
-                "requestId": _request_id(str(body.get("request_id") or "")),
-                "count": len(items),
-                "dataKeys": sorted(str(key) for key in data.keys())[:10],
-                "pageInfo": data.get("page_info") or {},
-                # 原始首条（截断）用于核对字段名，不落库
-                "sample": json.dumps(items[0], ensure_ascii=False)[:500] if items else "",
+                "accepted": False,
+                "code": error_code(error),
+                "message": str(error or ""),
+                "requestId": _request_id(error),
+                "count": 0,
+                "dataKeys": [],
+                "sample": "",
             }
-        )
-    return probe
+        ]
+    data = body.get("data") or {}
+    batch = (
+        data.get("product_list")
+        or data.get("products")
+        or data.get("list")
+        or data.get("rows")
+        or []
+    )
+    items = [item for item in batch if isinstance(item, dict)]
+    return [
+        {
+            "variant": "sdk_fields_page",
+            "params": params,
+            "accepted": int(body.get("code") or 0) == 0,
+            "code": int(body.get("code") or 0),
+            "message": str(body.get("message") or ""),
+            "requestId": _request_id(str(body.get("request_id") or "")),
+            "count": len(items),
+            "dataKeys": sorted(str(key) for key in data.keys())[:10],
+            "pageInfo": data.get("page_info") or {},
+            # 原始首条（截断）用于核对字段名，不落库
+            "sample": json.dumps(items[0], ensure_ascii=False)[:500] if items else "",
+        }
+    ]
 
 
 def probe_room_board(
@@ -446,71 +450,89 @@ def probe_room_board(
     start_time: str,
     end_time: str,
 ) -> list[dict]:
-    """只读探针：直播大屏 `report/today_live/room/data/get` 的参数形状。
+    """只读探针：直播大屏 `report/today_live/room/data/get` 按 SDK 精确参数。
 
-    运行机 2026-12-20 实测：
-    - ROOM_FLOW_PERFORMANCE：`order_by` 传字段名字符串被 40000 拒绝
-      （order_by: error unmarshaling parameter "order_by"），且原请求的 metrics
-      不是声明里的字段；
-    - ROOM_PRODUCT_LIST：维度里传 room_id 被拒（该主题禁止 room_id）。
-    这里用 config 声明的维度/指标，并分别试 order_by 省略 / 字符串数组 / 对象数组。
+    约束（contract v1.3 §9.4）：
+    - config/get 只传 advertiser_id + data_topics（两个枚举），声明是维度/指标唯一来源；
+    - data/get 传 data_topic / dimensions(string[]) / metrics(string[]) / filters(object[]，空传 []) /
+      start_time / end_time / order_by(object[]，空传 []) / page/page_size(100)；
+      没有 data_period，也没有顶层 room_id；`ROOM_PRODUCT_LIST` 禁止传 room_id；
+    - order_by 只试 SDK 形状（对象数组）+ 一种「空数组」降级，降级失败原因原样记录；
+    - 指标只取声明内按消耗/GMV/ROI 语义命中的字段，不在声明里就不发。
     """
-    cases = [
-        (
-            "flow",
-            "ROOM_FLOW_PERFORMANCE",
-            ["combined_third_flow_category_expand_ecom_nature"],
-            ["total_live_watch_cnt_flow_ecom", "total_live_pay_order_gmv_flow_ecom"],
-        ),
-        (
-            "product",
-            "ROOM_PRODUCT_LIST",
-            ["product_id"],
-            [
-                "live_cost_per_product",
-                "luban_live_pay_order_gmv",
-                "live_pay_order_roi_per_product",
-            ],
-        ),
-    ]
+    config = today_live_service.fetch_room_report_config(advertiser_id, token)
     results: list[dict] = []
-    for case_name, topic, dimensions, metrics in cases:
-        # order_by 排序字段必须出现在本次 metrics/dimensions 里（平台实测：
-        # 传 stat_cost 会报「排序字段(stat_cost)未在指标或维度中传入」），
-        # 所以用该主题声明的第一个指标。
-        order_field = metrics[0]
+    for case_name, topic in (
+        ("flow", "ROOM_FLOW_PERFORMANCE"),
+        ("product", "ROOM_PRODUCT_LIST"),
+    ):
+        declaration = (config.get("topics") or {}).get(topic) or {}
+        declared_dims = [item["field"] for item in declaration.get("dimensions") or []]
+        if topic == "ROOM_PRODUCT_LIST":
+            declared_dims = [field for field in declared_dims if field != "room_id"]
+        dimensions = (
+            ["room_id"]
+            if topic != "ROOM_PRODUCT_LIST" and "room_id" in declared_dims
+            else declared_dims[:1]
+        )
+        roles = today_live_service._pick_report_metrics(declaration)
+        metrics = [
+            roles[role]["field"]
+            for role in ("cost", "gmv", "roi", "orders")
+            if role in roles
+        ]
+        base = {
+            "case": case_name,
+            "dataTopic": topic,
+            "dimensions": dimensions,
+            "metrics": metrics,
+            "declaredDimensions": declared_dims,
+            "declarationMissing": [
+                role for role in ("cost", "gmv", "roi") if role not in roles
+            ],
+        }
+        if not metrics or not dimensions:
+            results.append(
+                {
+                    **base,
+                    "orderByShape": "",
+                    "params": {},
+                    "accepted": False,
+                    "code": None,
+                    "message": (
+                        "config 声明缺少维度或消耗/GMV/ROI 字段；按「声明里没有就不发」未发请求"
+                    ),
+                    "requestId": "",
+                    "count": 0,
+                    "sample": "",
+                }
+            )
+            continue
+        # 排序字段必须在本主题 metrics/dimensions 内；用声明中的第一个选中指标
         shapes = [
-            ("omitted", None),
-            ("string_array", json.dumps([order_field])),
-            # 2026-12-20 21:10 实测 type=2 + 声明字段报 40000「参数错误」，
-            # 没有说明 type 取值/字段限制，补 type=1 与不带 type 两种再判断。
-            ("object_type2", json.dumps([{"type": 2, "field": order_field}])),
-            ("object_type1", json.dumps([{"type": 1, "field": order_field}])),
-            ("object_field_only", json.dumps([{"field": order_field}])),
+            ("sdk_object", json.dumps([{"field": metrics[0], "type": 2}])),
+            ("empty_array", json.dumps([])),
         ]
         for shape_name, order_by in shapes:
             params = {
                 "advertiser_id": advertiser_id,
-                "room_id": room_id,
                 "data_topic": topic,
                 "dimensions": json.dumps(dimensions),
                 "metrics": json.dumps(metrics),
                 "filters": json.dumps([]),
                 "start_time": start_time,
                 "end_time": end_time,
+                "order_by": order_by,
                 "page": 1,
-                "page_size": 10,
+                "page_size": 100,
             }
-            if order_by is not None:
-                params["order_by"] = order_by
             body, error = material_board_service._get(
                 REPORT_DATA_PATH, params, token, retries=0, ttl=0
             )
             if body is None:
                 results.append(
                     {
-                        "case": case_name,
-                        "dataTopic": topic,
+                        **base,
                         "orderByShape": shape_name,
                         "params": params,
                         "accepted": False,
@@ -521,14 +543,18 @@ def probe_room_board(
                         "sample": "",
                     }
                 )
-                continue
+                # 只有 order_by 参数错误才降级到空数组；其它错误直接记录，不换形状重打
+                if shape_name == "sdk_object" and any(
+                    token in str(error or "") for token in ("order_by", "排序", "400153")
+                ):
+                    continue
+                break
             data = body.get("data") or {}
             rows = data.get("rows") or data.get("list") or []
             rows = [item for item in rows if isinstance(item, dict)]
             results.append(
                 {
-                    "case": case_name,
-                    "dataTopic": topic,
+                    **base,
                     "orderByShape": shape_name,
                     "params": params,
                     "accepted": int(body.get("code") or 0) == 0,
@@ -540,6 +566,7 @@ def probe_room_board(
                     "sample": json.dumps(rows[0], ensure_ascii=False)[:500] if rows else "",
                 }
             )
+            break
     return results
 
 
@@ -921,7 +948,6 @@ def sync_session_audience(db, session: DimLiveRoomSession, token: str = "") -> d
                 dimension,
                 action_event,
                 token,
-                shape=accepted_shape,
             )
             if fetched.get("status") in (SourceStatus.ERROR, SourceStatus.PERMISSION_DENIED):
                 message = fetched.get("platformMessage") or "room/user 调用失败"
@@ -938,10 +964,10 @@ def sync_session_audience(db, session: DimLiveRoomSession, token: str = "") -> d
         # 被平台接受的 dimension 参数形状（运行机核对/探针用）
         "dimensionShape": accepted_shape,
     }
-    if accepted_shape and accepted_shape != "dimension_scalar":
-        # 标量形状被平台拒绝时用日志留痕，便于运行机确认实际生效的形状
+    if accepted_shape:
+        # 只发 SDK 数组形状；日志留痕便于运行机确认实际生效的形状
         logger.info(
-            "room/user 使用非标量 dimension 形状 room_id=%s shape=%s",
+            "room/user 使用 SDK dimension 形状 room_id=%s shape=%s",
             session.room_id,
             accepted_shape,
         )

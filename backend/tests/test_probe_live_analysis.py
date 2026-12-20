@@ -56,13 +56,14 @@ def test_walk_topic_nodes_finds_nested_topics():
     assert "ROOM_FLOW_PERFORMANCE" in found
 
 
-def test_get_with_order_by_falls_back_to_string_shape(monkeypatch):
+def test_get_with_order_by_falls_back_to_empty_array(monkeypatch):
+    """order_by 只允许 SDK 对象数组 + 空数组降级，不再试字符串形状。"""
     calls = []
 
     def fake_get(path, params, token, retries=1, ttl=None):
         calls.append(dict(params))
-        if isinstance(params.get("order_by"), str) and params["order_by"].startswith("["):
-            return None, 'code=400153 order_by: parameter "order_by" is required, but missing'
+        if json.loads(params.get("order_by") or "[]"):
+            return None, 'code=40000 order_by 参数错误 request_id=rid-order'
         return {"code": 0, "data": {"rows": [{"stat_cost": 1}]}}, ""
 
     monkeypatch.setattr(probe.material_board_service, "_get", fake_get)
@@ -70,8 +71,8 @@ def test_get_with_order_by_falls_back_to_string_shape(monkeypatch):
         "/x", {"advertiser_id": "1"}, "t", "stat_cost"
     )
     assert body is not None and error == ""
-    assert shape == "字段名字符串"
-    assert sent["order_by"] == "stat_cost"
+    assert shape == "empty_array"
+    assert sent["order_by"] == "[]"
     assert len(calls) == 2
 
 
@@ -102,13 +103,16 @@ def test_b_alternatives_fall_back_to_local_session(monkeypatch):
     db.commit()
     captured: dict = {}
 
-    def fake_probe(advertiser_id, room_id, room_title, aweme_id, start_local, end_local, token):
+    def fake_probe(
+        advertiser_id, room_id, room_title, aweme_id, start_local, end_local, token, metrics=None
+    ):
         captured.update(
             room_id=room_id,
             room_title=room_title,
             aweme_id=aweme_id,
             start_local=start_local,
             end_local=end_local,
+            metrics=metrics,
         )
         return [
             {
@@ -124,6 +128,14 @@ def test_b_alternatives_fall_back_to_local_session(monkeypatch):
             }
         ]
 
+    monkeypatch.setattr(
+        probe.svc,
+        "room_metric_plan",
+        lambda *a, **k: {
+            "status": probe.svc.SourceStatus.OK,
+            "selected": {"cost": {"field": "stat_cost", "unit": "3", "scale": 1.0, "topic": ""}},
+        },
+    )
     monkeypatch.setattr(probe.svc, "probe_room_metric_dimensions", fake_probe)
     out = probe._print_b_dimension_alternatives(db, "1001", None, "t")
     assert out["roomId"] == "room-local"
@@ -134,45 +146,69 @@ def test_b_alternatives_fall_back_to_local_session(monkeypatch):
     assert captured["room_title"] == "秋冬年终狂欢季火热进行中"
 
 
-def test_b_data_period_variants_reports_three_periods(monkeypatch):
-    seen = []
+def test_b_metrics_uses_declared_fields_and_no_data_period(monkeypatch):
+    """B 探针按 SDK：顶层 room_id、不传 data_period、metrics 来自 config 声明。"""
+    import app.services.live_analysis_service as svc
+
+    svc._METRIC_PLAN_CACHE.clear()
+    seen: list[dict] = []
 
     def fake_get(path, params, token, retries=1, ttl=None):
-        seen.append(params.get("data_period"))
-        if params.get("data_period") == "UNI_DATA":
-            return None, "code=400153 data_period invalid"
-        cost = 100.0 if params.get("data_period") == "ALL_DATA" else 0.0
-        return (
-            {
+        if path == svc.ROOM_CONFIG_PATH:
+            return {
                 "code": 0,
                 "data": {
-                    "list": [
+                    "custom_config_datas": [
                         {
-                            "stat_cost_for_roi2": cost,
-                            "total_pay_order_gmv_for_roi2": cost * 2,
-                            "total_prepay_and_pay_order_roi2": 2.0 if cost else 0.0,
+                            "data_topic": "OVERALL_ROI_LIVE_AWEME",
+                            "metrics": [
+                                {"field": "stat_cost_for_roi2", "unit": "3"},
+                                {"field": "total_pay_order_gmv_for_roi2", "unit": "3"},
+                                {"field": "total_prepay_and_pay_order_roi2", "unit": "0"},
+                            ],
                         }
                     ]
                 },
+            }, ""
+        seen.append(dict(params))
+        return {
+            "code": 0,
+            "data": {
+                "list": [
+                    {
+                        "stat_cost_for_roi2": 100.0,
+                        "total_pay_order_gmv_for_roi2": 200.0,
+                        "total_prepay_and_pay_order_roi2": 2.0,
+                    }
+                ]
             },
-            "",
-        )
+        }, ""
 
     monkeypatch.setattr(probe.material_board_service, "_get", fake_get)
-    target = {
-        "room_id": probe.B_DATA_PERIOD_TARGET_ROOM,
-        "day": date(2026, 12, 19),
-        "start_time": "2026-12-19 20:00:00",
-        "end_time": "2026-12-19 23:00:00",
-    }
-    out = probe._print_b_data_period_variants(None, "1001", target, "t")
-    assert seen == ["ALL_DATA", "OVER_ALL_DATA", "UNI_DATA"]
-    by_period = {row["dataPeriod"]: row for row in out["results"]}
-    assert by_period["ALL_DATA"]["accepted"] is True
-    assert by_period["ALL_DATA"]["cost"] == 100.0
-    assert by_period["OVER_ALL_DATA"]["rows"] == 1
-    assert by_period["UNI_DATA"]["accepted"] is False
-    assert "400153" in by_period["UNI_DATA"]["message"]
+    out = probe._print_b_metrics(
+        None,
+        "1001",
+        [
+            {
+                "room_id": "r-1",
+                "day": date(2026, 12, 19),
+                "status": "FINISH",
+                "start_time": "2026-12-19 20:00:00",
+                "end_time": "2026-12-19 23:00:00",
+            }
+        ],
+        "t",
+    )
+    assert out["nonzero"] == 1
+    assert out["details"][0]["cost"] == 100.0
+    assert len(seen) == 1
+    assert seen[0]["room_id"] == "r-1"
+    assert "data_period" not in seen[0]
+    assert json.loads(seen[0]["metrics"]) == [
+        "stat_cost_for_roi2",
+        "total_pay_order_gmv_for_roi2",
+        "total_prepay_and_pay_order_roi2",
+    ]
 
 
 def test_uni_config_marks_room_topics_and_keeps_rejected_topics(monkeypatch):
@@ -271,7 +307,17 @@ def test_no_zero_inference_in_conclusion_text(monkeypatch, capsys):
         "bZeroCost": 32,
         "bNonzero": 0,
         "bCost": None,
-        "bDetails": [],
+        "bDetails": [
+            {
+                "classification": "zero_cost",
+                "roomId": "r-1",
+                "start": "2026-12-19 20:00:00",
+                "end": "2026-12-19 23:00:00",
+                "cost": None,
+                "gmv": None,
+                "roi": None,
+            }
+        ],
         "uniConfig": {
             "code": 0,
             "message": "",
@@ -292,15 +338,6 @@ def test_no_zero_inference_in_conclusion_text(monkeypatch, capsys):
             "rows": 1,
             "allowedDimensions": ["room_id"],
         },
-        "bDataPeriod": {
-            "roomId": probe.B_DATA_PERIOD_TARGET_ROOM,
-            "localCost": 2664.59,
-            "results": [
-                {"dataPeriod": "ALL_DATA", "accepted": True, "code": 0, "rows": 1, "cost": 0.0},
-                {"dataPeriod": "OVER_ALL_DATA", "accepted": True, "code": 0, "rows": 1, "cost": 0.0},
-                {"dataPeriod": "UNI_DATA", "accepted": False, "code": 400153, "rows": 0, "cost": None},
-            ],
-        },
         "roomReport": {"topics": []},
         "reportLiveEmpty": True,
         "liveStatCost": None,
@@ -308,9 +345,8 @@ def test_no_zero_inference_in_conclusion_text(monkeypatch, capsys):
     }
     probe._print_conclusion([item])
     text = capsys.readouterr().out
-    assert "data_period 三档" in text
-    assert "ALL_DATA" in text and "UNI_DATA" in text
-    assert "2664.59" in text
+    assert "§9.5.4" in text
+    assert "维度不支持" in text
     assert "含 room_id 维度的 topic：OVERALL_ROI_LIVE_AWEME" in text
     assert "该接口今日无返回" in text
     # 不出现「字段错误」这类没有证据的推断

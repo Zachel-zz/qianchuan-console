@@ -7,9 +7,10 @@
 场次发现统一走 today_live/room/get（见 today_live_service）。
 
 - 场次指标 B：GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/
-  · room_id 来自 today_live/room/get，start_time=开播时间、end_time=now（在播）；
-  · metrics 取 stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 /
-    total_prepay_and_pay_order_roi2，单位元；
+  · room_id 是顶层请求参数；start_time=开播时间、end_time=下播/now（在播）；
+  · **不传 data_period**（SDK 未声明该接口有该参数），也不做「带参数失败再重试」；
+  · metrics 先读 report/uni_promotion/config/get 的 metrics[].field/unit，按消耗/GMV/ROI
+    语义选字段；字段不在声明里就不发，单位按声明换算（contract v1.3 §9.5.6）；
   · 今日与昨日都跑，返回非 0 才作为本场消耗/GMV/ROI（不再用 today_live.stat_cost，
     那是标准推广口径，全域账户可能为 0）。
 - 素材下钻：素材主题只有 range_stat_time_hour + material_id，没有 room 维度。
@@ -24,7 +25,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import date, datetime, time, timedelta
+import time
+from datetime import date, datetime, time as dt_time, timedelta
 
 from sqlalchemy import and_, func, or_, select
 
@@ -51,24 +53,40 @@ from app.services import (
 logger = logging.getLogger(__name__)
 
 ROOM_METRICS_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/"
+ROOM_CONFIG_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/config/get/"
 
-# B 的请求指标：消耗 / GMV / 支付ROI / 订单 / 净成交 / 退款。
-# 字段名来自官方应答字段清单，单位：金额=元、ROI=倍。
-# 待核对（2026-12，运行机实测 B 返回 1 行但前 3 项全 0）：room 维度到底该用哪个
-# 消耗/GMV/ROI 字段，必须以 report/uni_promotion/config/get 的 data_topic 声明
-# （metrics 名称 + unit + query_limit）为准；`backend/scripts/probe_live_analysis.py`
-# 已能打印该声明，拿到原文后在这里补「接口字段名 + 单位 + 声明原文」，再决定是否替换。
-ROOM_METRIC_FIELDS = [
-    "stat_cost_for_roi2",
-    "total_pay_order_gmv_for_roi2",
-    "total_pay_order_count_for_roi2",
-    "total_prepay_and_pay_order_roi2",
-    "total_order_settle_amount_for_roi2_1h",
-    "total_order_settle_count_for_roi2_1h",
-    "total_prepay_and_pay_settle_roi2_1h",
-    "total_refund_order_gmv_for_roi2_1h_all",
-    "total_refund_order_count_for_roi2_1h",
-]
+# B 的 metrics 不再硬编码：先读 report/uni_promotion/config/get 的 metrics[].field/unit，
+# 按「消耗 / GMV / ROI / 订单 / 净成交 / 退款」语义选字段。候选只表示优先级，
+# 未出现在声明里的字段一律不发（不猜字段）。topic 取直播相关的三个，声明合并后按序命中。
+ROOM_METRIC_TOPICS = (
+    "OVERALL_ROI_LIVE_AWEME",
+    "OVERALL_ROI_LIVE_MATERIAL_VIDEO",
+    "OVERALL_ROI_LIVE_MATERIAL_LIVE",
+)
+ROOM_METRIC_ROLES = {
+    "cost": (
+        "stat_cost_for_roi2",
+        "stat_cost_for_overall_roi2",
+        "stat_cost",
+        "total_live_cost_flow_ecom",
+    ),
+    "gmv": (
+        "total_pay_order_gmv_for_roi2",
+        "total_pay_order_gmv_include_coupon_for_roi2",
+        "total_live_pay_order_gmv_flow_ecom",
+    ),
+    "pay_order_count": ("total_pay_order_count_for_roi2",),
+    "roi": ("total_prepay_and_pay_order_roi2",),
+    "settle_amount": ("total_order_settle_amount_for_roi2_1h",),
+    "settle_order_count": ("total_order_settle_count_for_roi2_1h",),
+    "settle_roi": ("total_prepay_and_pay_settle_roi2_1h",),
+    "refund_amount": ("total_refund_order_gmv_for_roi2_1h_all",),
+    "refund_order_count": ("total_refund_order_count_for_roi2_1h",),
+}
+# B 的三项核心：任一不在 config 声明内就不发请求、不写 0
+ROOM_CORE_ROLES = ("cost", "gmv", "roi")
+_METRIC_PLAN_TTL_SECONDS = 3600
+_METRIC_PLAN_CACHE: dict[str, tuple[float, dict]] = {}
 
 MAX_SPAN_DAYS = 62  # 官方：最大时间范围 62 天
 BACKFILL_DAYS = 30
@@ -102,7 +120,7 @@ def bj_now() -> datetime:
 
 
 def bj_day(day: date) -> datetime:
-    return datetime.combine(day, time.min)
+    return datetime.combine(day, dt_time.min)
 
 
 def to_utc(local: datetime) -> datetime:
@@ -165,7 +183,7 @@ def _clamp_days(start_date: date, end_date: date) -> tuple[date, date]:
 # ---------------------------------------------------------------------------
 
 
-def _metric_rows(data: dict) -> list[dict]:
+def _metric_rows(data: dict, fields: list[str] | tuple[str, ...] = ()) -> list[dict]:
     if not isinstance(data, dict):
         return []
     rows = data.get("list")
@@ -174,9 +192,157 @@ def _metric_rows(data: dict) -> list[dict]:
     if isinstance(rows, list):
         return [item for item in rows if isinstance(item, dict)]
     # 兜底：个别返回把指标直接放在 data 上
-    if any(key in data for key in ROOM_METRIC_FIELDS):
+    if fields and any(key in data for key in fields):
         return [data]
     return []
+
+
+def _config_block_metrics(raw: dict, topic: str) -> dict:
+    """从 config/get 返回里取该 topic 的 metrics 声明（field -> unit）。"""
+    blocks = raw.get("custom_config_datas") or raw.get("data_topics") or []
+    for block in blocks if isinstance(blocks, list) else []:
+        if not isinstance(block, dict):
+            continue
+        if str(block.get("data_topic") or "") != topic:
+            continue
+        metrics: dict[str, str] = {}
+        for item in block.get("metrics") or []:
+            if isinstance(item, str):
+                metrics[item] = ""
+            elif isinstance(item, dict) and item.get("field"):
+                metrics[str(item["field"])] = str(
+                    item.get("unit") if item.get("unit") is not None else ""
+                )
+        return metrics
+    return {}
+
+
+def room_metric_plan(advertiser_id: str, token: str, *, force: bool = False) -> dict:
+    """读取 uni_promotion config/get 声明，按语义选 B 的 metrics（带 1 小时缓存）。
+
+    返回：
+    - selected: role -> {field, unit, scale, topic}
+    - missing:  role -> 候选字段（声明里一个都没命中）
+    - declared: field -> {unit, topic}
+    - topics:   每个 topic 的声明字段数/状态
+    """
+    now = time.time()
+    cached = _METRIC_PLAN_CACHE.get(advertiser_id)
+    if not force and cached and now - cached[0] < _METRIC_PLAN_TTL_SECONDS:
+        return cached[1]
+    declared: dict[str, dict] = {}
+    topics: dict[str, dict] = {}
+    errors: list[str] = []
+    for topic in ROOM_METRIC_TOPICS:
+        params = {"advertiser_id": advertiser_id, "data_topics": json.dumps([topic])}
+        body, error = material_board_service._get(
+            ROOM_CONFIG_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            topics[topic] = {"status": "error", "message": error or "", "fields": 0}
+            errors.append(f"{topic}: {error or 'config/get 调用失败'}")
+            continue
+        metrics = _config_block_metrics(body.get("data") or {}, topic)
+        topics[topic] = {
+            "status": "ok" if metrics else "empty",
+            "message": "",
+            "fields": len(metrics),
+        }
+        for field, unit in metrics.items():
+            declared.setdefault(field, {"unit": unit, "topic": topic})
+    selected: dict[str, dict] = {}
+    missing: dict[str, tuple[str, ...]] = {}
+    for role, candidates in ROOM_METRIC_ROLES.items():
+        hit = next((field for field in candidates if field in declared), "")
+        if hit:
+            unit = declared[hit]["unit"]
+            selected[role] = {
+                "field": hit,
+                "unit": unit,
+                "scale": today_live_service.unit_scale(role, unit),
+                "topic": declared[hit]["topic"],
+            }
+        else:
+            missing[role] = candidates
+    plan = {
+        "status": SourceStatus.OK if declared else SourceStatus.ERROR,
+        "message": "" if declared else ("；".join(errors) or "config 声明为空"),
+        "selected": selected,
+        "missing": missing,
+        "declared": declared,
+        "topics": topics,
+    }
+    # 成功缓存 1 小时；失败只缓存 60 秒，避免逐场同步把 config/get 打成重试风暴
+    _METRIC_PLAN_CACHE[advertiser_id] = (
+        now if declared else now - _METRIC_PLAN_TTL_SECONDS + 60,
+        plan,
+    )
+    return plan
+
+
+def _zero_diagnosis(
+    plan: dict,
+    fields: list[str],
+    start_local: datetime,
+    end_local: datetime,
+    rows: int,
+    status: str,
+) -> dict:
+    """契约 §9.5.4 五步归因留痕；不写「维度不支持」。"""
+    return {
+        "step1Declaration": {
+            "topics": plan.get("topics") or {},
+            "selected": {
+                role: {"field": meta["field"], "unit": meta["unit"], "topic": meta["topic"]}
+                for role, meta in (plan.get("selected") or {}).items()
+            },
+            "missing": {role: list(items) for role, items in (plan.get("missing") or {}).items()},
+        },
+        "step2Request": {"dataPeriod": "未传（SDK 未声明）", "metrics": fields},
+        "step3Window": {
+            "start": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "end": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "basis": "today_live/room/detail 实际开播/下播（北京时间）",
+        },
+        "step4Rows": {"rows": rows, "status": status},
+        "step5CrossCheck": (
+            "未自动执行：需同窗口 report/uni_promotion/data/get 的 range_stat_time_hour "
+            "整桶汇总与单场值交叉验证"
+        ),
+        "conclusion": (
+            "已按契约 §9.5.4 完成 1~3 步仍未取到非 0：可能是该场在该分区无乘方消耗，"
+            "或指标口径不匹配；需第 5 步小时桶交叉验证，不得写成「维度不支持」"
+        ),
+    }
+
+
+def _metric_error_payload(
+    message: str,
+    plan: dict,
+    params: dict,
+    start_local: datetime | None = None,
+    end_local: datetime | None = None,
+    fields: list[str] | None = None,
+) -> dict:
+    denied = is_permission_denied(message)
+    diagnosis = _zero_diagnosis(
+        plan,
+        fields or [],
+        start_local or datetime.min,
+        end_local or datetime.min,
+        0,
+        "error",
+    )
+    return {
+        "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
+        "message": message,
+        "rows": [],
+        "requestParams": params,
+        "platformCode": error_code(message),
+        "platformMessage": message,
+        "requestId": _request_id(message),
+        "diagnosis": diagnosis,
+    }
 
 
 def fetch_room_metrics(
@@ -185,92 +351,143 @@ def fetch_room_metrics(
     start_local: datetime,
     end_local: datetime,
     token: str,
+    *,
+    metric_plan: dict | None = None,
 ) -> dict:
     """B：取一场直播的乘方口径指标（dimension 不传 = 区间汇总）。
 
-    字段口径核对（待运行机 config 声明回传后补原文）：
-    - metrics 只用官方应答字段名 stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 /
-      total_prepay_and_pay_order_roi2，单位元；
-    - `report/uni_promotion/config/get` 的 data_topic 声明里 room 维度可用的 metrics
-      尚未在运行机回传原文，因此这里**不凭猜改字段名**；若声明里 room 维度另有
-      消耗字段，应以声明原文为准替换 ROOM_METRIC_FIELDS 并在这里补链接/原文；
-    - 实测（用户 2026-12）：B 对今日 room_id 返回 1 行但上述三项全 0，
-      所以调用方不得把 0 当真实值（见 _metrics_state 的 zero_cost 分支）。
+    参数按 SDK：
+    - `room_id` 是顶层请求参数（不是维度）；
+    - 不传 `data_period`（SDK 参数表未声明该参数），也不再做「带参数失败再重试」；
+    - `metrics` 先读 `report/uni_promotion/config/get` 的 metrics[].field/unit，
+      按消耗/GMV/ROI 语义选字段；字段不在声明里就不发，单位按声明换算。
 
-    data_period：显式传 settings.report_data_period（默认 OVER_ALL_DATA，整体累计而非
-    分时切片）。素材/商品报表一直用该参数（见 _fetch_report_rows），room 维度是否必需
-    尚未实测；若平台按参数错误拒绝（400153/参数错误），这里去掉该参数重试一次，
-    避免新参数把 B 整条链路打断。
+    全 0 时按契约 §9.5.4 五步记录原因（声明 → 不带 data_period → 窗口 → 行数/零值 → 交叉验证），
+    不写「维度不支持」，也不用 0 当真实值。
     """
-    params = {
+    plan = metric_plan or room_metric_plan(advertiser_id, token)
+    base_params = {
         "advertiser_id": advertiser_id,
         "room_id": room_id,
         "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
         "end_time": end_local.strftime("%Y-%m-%d %H:%M:%S"),
-        "metrics": json.dumps(ROOM_METRIC_FIELDS),
-        "data_period": settings.report_data_period,
-        "order_field": "stat_cost_for_roi2",
-        "order_type": "DESC",
-        "page": 1,
-        "page_size": 10,
     }
-    body, error = material_board_service._get(ROOM_METRICS_PATH, params, token, retries=2, ttl=0)
-    if body is None and _looks_like_param_error(error):
-        retry_params = {key: value for key, value in params.items() if key != "data_period"}
-        body, error = material_board_service._get(
-            ROOM_METRICS_PATH, retry_params, token, retries=1, ttl=0
+    if plan.get("status") != SourceStatus.OK:
+        message = f"无法读取 report/uni_promotion/config/get 声明：{plan.get('message') or '未知原因'}"
+        payload = _metric_error_payload(
+            message, plan, base_params, start_local, end_local
         )
-        if body is not None:
-            params = retry_params
-            logger.info(
-                "B 不接受 data_period，已去掉重试成功 room_id=%s；响应=%s",
-                room_id,
-                _params_brief(params),
-            )
-    if body is None:
-        message = error or "场次指标接口失败"
-        denied = is_permission_denied(message)
-        return {
-            "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
-            "message": message,
-            "rows": [],
-            "requestParams": params,
-            "platformCode": error_code(message),
-            "platformMessage": message,
-            "requestId": _request_id(message),
-        }
-    rows = _metric_rows(body.get("data") or {})
-    if not rows:
+        payload["status"] = SourceStatus.EMPTY
+        return payload
+    missing = [role for role in ROOM_CORE_ROLES if role not in (plan.get("selected") or {})]
+    if missing:
+        message = (
+            "config 声明里缺少消耗/GMV/ROI 核心字段（缺：{}）；按「声明里没有就不发」"
+            "未请求 B，也不用 0 补".format("、".join(missing))
+        )
+        diagnosis = _zero_diagnosis(plan, [], start_local, end_local, 0, "empty")
         return {
             "status": SourceStatus.EMPTY,
-            "message": "场次指标返回空（room_id 无乘方数据）",
+            "message": message,
+            "rows": [],
+            "requestParams": base_params,
+            "diagnosis": diagnosis,
+        }
+    selected = plan["selected"]
+    fields = [
+        selected[role]["field"]
+        for role in ROOM_METRIC_ROLES
+        if role in selected
+    ]
+    params = dict(base_params)
+    params.update(
+        {
+            "metrics": json.dumps(fields),
+            "order_field": selected["cost"]["field"],
+            "order_type": "DESC",
+            "page": 1,
+            "page_size": 10,
+        }
+    )
+    body, error = material_board_service._get(ROOM_METRICS_PATH, params, token, retries=2, ttl=0)
+    if body is None:
+        message = error or "场次指标接口失败"
+        payload = _metric_error_payload(
+            message, plan, params, start_local, end_local, fields
+        )
+        payload["diagnosis"]["step2Request"]["requestError"] = message
+        return payload
+    rows = _metric_rows(body.get("data") or {}, fields)
+    if not rows:
+        diagnosis = _zero_diagnosis(plan, fields, start_local, end_local, 0, "empty")
+        return {
+            "status": SourceStatus.EMPTY,
+            "message": "场次指标返回 0 行（empty），不是 0 消耗；原因见 diagnosis 五步",
             "rows": [],
             "requestParams": params,
+            "diagnosis": diagnosis,
         }
-    total = {key: 0.0 for key in ROOM_METRIC_FIELDS}
-    for item in rows:
-        for key in ROOM_METRIC_FIELDS:
-            value = _num(item.get(key))
-            if value is not None:
-                total[key] += value
+    totals: dict[str, float] = {}
+    hits: dict[str, bool] = {}
+    for role, meta in selected.items():
+        total = 0.0
+        hit = False
+        for item in rows:
+            value = _num(item.get(meta["field"]))
+            if value is None:
+                continue
+            hit = True
+            total += value * meta["scale"]
+        totals[role] = round(total, 4)
+        hits[role] = hit
+    missing_in_response = [role for role in ROOM_CORE_ROLES if not hits.get(role)]
+    if missing_in_response:
+        # 声明的字段在返回行里缺失：不用 0 补，按 empty 记录，保留原始行供核对
+        diagnosis = _zero_diagnosis(
+            plan, fields, start_local, end_local, len(rows), "missing_fields"
+        )
+        diagnosis["step4Rows"]["missingFields"] = [
+            selected[role]["field"] for role in missing_in_response
+        ]
+        return {
+            "status": SourceStatus.EMPTY,
+            "message": (
+                "场次级返回 {} 行但缺少声明中的核心字段：{}；不用 0 补，保留原文供核对".format(
+                    len(rows), "、".join(selected[role]["field"] for role in missing_in_response)
+                )
+            ),
+            "rows": rows,
+            "requestParams": params,
+            "diagnosis": diagnosis,
+        }
     stat_datetime = str((rows[0].get("stat_datetime") if rows else "") or "")
+    zero = not (
+        (totals.get("cost") or 0) > 0
+        or (totals.get("gmv") or 0) > 0
+        or (totals.get("pay_order_count") or 0) > 0
+    )
+    diagnosis = _zero_diagnosis(
+        plan, fields, start_local, end_local, len(rows), "zero_cost" if zero else "nonzero"
+    )
     return {
         "status": SourceStatus.OK,
-        "message": "",
+        "message": (
+            "zero_cost：有行但消耗/GMV/订单全为 0；已按契约 §9.5.4 完成声明/参数/窗口核对，"
+            "需小时桶交叉验证，不得写成「维度不支持」"
+            if zero
+            else ""
+        ),
         "rows": rows,
-        "totals": total,
+        "totals": totals,
+        "roles": {role: meta["field"] for role, meta in selected.items()},
+        "units": {role: meta["unit"] for role, meta in selected.items()},
         "requestParams": params,
         # 官方：dimension 为空时 stat_datetime 返回 room_id，不能当时间解析
         "stat_datetime": stat_datetime,
-        "roi_from_platform": len(rows) == 1
-        and _num(rows[0].get("total_prepay_and_pay_order_roi2")) is not None,
+        "roi_from_platform": bool(hits.get("roi")),
+        "diagnosis": diagnosis,
+        "zero_cost": zero,
     }
-
-
-def _looks_like_param_error(message: str) -> bool:
-    """平台把参数校验失败返回成 400153 / 参数错误时，允许去掉新参数重试一次。"""
-    text = str(message or "")
-    return any(token in text for token in ("400153", "参数", "parameter", "param"))
 
 
 # ---------------------------------------------------------------------------
@@ -278,13 +495,6 @@ def _looks_like_param_error(message: str) -> bool:
 # ---------------------------------------------------------------------------
 
 UNI_DATA_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/data/get/"
-# 先试 4 个核心指标；若平台以 40000 拒绝指标名，再退化为只查 stat_cost
-ALT_METRICS = [
-    "stat_cost",
-    "total_pay_order_gmv_for_roi2",
-    "total_pay_order_count_for_roi2",
-    "total_prepay_and_pay_order_roi2",
-]
 
 
 def _alt_totals(rows: list[dict], metrics: list[str]) -> dict:
@@ -307,18 +517,27 @@ def probe_room_metric_dimensions(
     start_local: datetime,
     end_local: datetime,
     token: str,
+    metrics: list[str] | None = None,
 ) -> list[dict]:
     """只读探针：用 config 声明里真实存在的维度重试 B，判断场次级指标能否取到。
 
-    运行机 2026-12-20 结论：uni_promotion 五个 topic 的 dimensions 都没有
-    `room_id`，因此 `dimension_data/room/get` 传 room_id 只能得到 1 行全 0。
-    这里改走 `report/uni_promotion/data/get`：
+    契约 v1.3 §9.5.3：`data/get` 没有 room_id 维度不等于「uni_promotion 不能按 room_id」，
+    场次级走 `dimension_data/room/get` 的顶层 room_id；这里只是 data/get 的替代路径对照：
     - room_name + 过滤该场直播间名（最接近场次级，依赖名字唯一）；
     - anchor_show_id + 时间窗（账号级，不是场次级，需明确标注）；
     - stat_time_day（日级对照）；
     - range_stat_time_hour（小时对照，可按场次窗口求和）。
-    任何一档拿到非 0 才说明该路径可用；全 0/报错都按原文返回，不猜字段。
+    metrics 必须由调用方传入 config 声明里真实存在的字段；为空则不发请求，不猜字段。
+    任何一档拿到非 0 才说明该路径可用；全 0/报错都按原文返回。
     """
+    metrics = [field for field in (metrics or []) if field]
+    if not metrics:
+        return [
+            {
+                "strategy": "skipped",
+                "skipped": "config 声明里没有可用于替代路径的指标，未发请求（不猜字段）",
+            }
+        ]
     start_text = start_local.strftime("%Y-%m-%d %H:%M:%S")
     end_text = end_local.strftime("%Y-%m-%d %H:%M:%S")
     room_name = str(room_title or "")
@@ -350,28 +569,28 @@ def probe_room_metric_dimensions(
     }
     results: list[dict] = []
     for strategy, (topic, dimensions) in topics.items():
-        metrics = list(ALT_METRICS)
+        strategy_metrics = list(metrics)
         params = {
             "advertiser_id": advertiser_id,
             "data_topic": topic,
             "data_period": settings.report_data_period,
             "dimensions": json.dumps(dimensions),
-            "metrics": json.dumps(metrics),
+            "metrics": json.dumps(strategy_metrics),
             "filters": json.dumps(filters_for[strategy] or []),
             "start_time": start_text,
             "end_time": end_text,
-            "order_by": json.dumps([{"type": 2, "field": metrics[0]}]),
+            "order_by": json.dumps([{"type": 2, "field": strategy_metrics[0]}]),
             "page": 1,
             "page_size": 20,
         }
         body, error = material_board_service._get(
             UNI_DATA_PATH, params, token, retries=1, ttl=0
         )
-        if body is None and "metric" in str(error or "").lower():
-            # 指标名不被该 topic 支持时退化为只查消耗，保住「有无非 0」这个结论
-            metrics = ["stat_cost"]
-            params["metrics"] = json.dumps(metrics)
-            params["order_by"] = json.dumps([{"type": 2, "field": metrics[0]}])
+        if body is None and "metric" in str(error or "").lower() and len(strategy_metrics) > 1:
+            # 指标名不被该 topic 支持时退化为只查声明里的第一个字段（不新造字段）
+            strategy_metrics = strategy_metrics[:1]
+            params["metrics"] = json.dumps(strategy_metrics)
+            params["order_by"] = json.dumps([{"type": 2, "field": strategy_metrics[0]}])
             body, error = material_board_service._get(
                 UNI_DATA_PATH, params, token, retries=1, ttl=0
             )
@@ -394,7 +613,7 @@ def probe_room_metric_dimensions(
             continue
         data = body.get("data") or {}
         rows = [item for item in (data.get("rows") or []) if isinstance(item, dict)]
-        totals = _alt_totals(rows, metrics)
+        totals = _alt_totals(rows, strategy_metrics)
         nonzero = any(value > 0 for value in totals.values())
         results.append(
             {
@@ -455,8 +674,9 @@ def metrics_state(fact: FactLiveRoomSessionMetrics | None) -> str:
 METRICS_STATE_MESSAGES = {
     "nonzero": "",
     "zero_cost": (
-        "平台返回了场次指标行但消耗/GMV/ROI 全为 0，疑为字段口径不匹配；"
-        "不作为本场真实 0，页面显示「—」"
+        "平台返回了场次指标行但消耗/GMV/订单全为 0；已按契约 §9.5.4 核对 config 声明、"
+        "不带 data_period、窗口对齐，仍为 0，需同窗口小时桶交叉验证；"
+        "不作为本场真实 0，页面显示「—」，不得写成「维度不支持」"
     ),
     "no_rows": "没有可用的场次指标行（尚未同步或接口返回 0 行）",
     "error": "场次指标接口报错或无权限，详见平台原文",
@@ -464,26 +684,35 @@ METRICS_STATE_MESSAGES = {
 
 
 def _fact_values(payload: dict) -> dict:
+    """按 config 声明实际命中的 role 取数；未声明的字段不写，避免用 0 冒充。"""
     totals = payload.get("totals") or {}
-    cost = totals.get("stat_cost_for_roi2", 0.0)
-    gmv = totals.get("total_pay_order_gmv_for_roi2", 0.0)
-    roi = totals.get("total_prepay_and_pay_order_roi2", 0.0)
-    roi_source = "platform" if payload.get("roi_from_platform") else "computed"
-    if roi_source == "computed":
-        roi = gmv / cost if cost else 0.0
-    return {
-        "cost": round(cost, 2),
-        "gmv": round(gmv, 2),
-        "roi": round(roi, 4),
-        "settle_amount": round(totals.get("total_order_settle_amount_for_roi2_1h", 0.0), 2),
-        "settle_order_count": totals.get("total_order_settle_count_for_roi2_1h", 0.0),
-        "settle_roi": round(totals.get("total_prepay_and_pay_settle_roi2_1h", 0.0), 4),
-        "refund_amount": round(totals.get("total_refund_order_gmv_for_roi2_1h_all", 0.0), 2),
-        "refund_order_count": totals.get("total_refund_order_count_for_roi2_1h", 0.0),
-        "pay_order_count": totals.get("total_pay_order_count_for_roi2", 0.0),
-        "roi_source": roi_source,
-        "stat_datetime_raw": str(payload.get("stat_datetime") or "")[:64],
+    roles = payload.get("roles") or {}
+    values: dict[str, float] = {}
+    cost = float(totals.get("cost") or 0.0)
+    gmv = float(totals.get("gmv") or 0.0)
+    values["cost"] = round(cost, 2)
+    values["gmv"] = round(gmv, 2)
+    if payload.get("roi_from_platform"):
+        values["roi"] = round(float(totals.get("roi") or 0.0), 4)
+        values["roi_source"] = "platform"
+    else:
+        values["roi"] = round(gmv / cost if cost else 0.0, 4)
+        values["roi_source"] = "computed"
+    optional = {
+        "settle_amount": 2,
+        "settle_order_count": 0,
+        "settle_roi": 4,
+        "refund_amount": 2,
+        "refund_order_count": 0,
+        "pay_order_count": 0,
     }
+    for role, digits in optional.items():
+        if role not in roles:
+            continue
+        value = float(totals.get(role) or 0.0)
+        values[role] = round(value, digits) if digits else value
+    values["stat_datetime_raw"] = str(payload.get("stat_datetime") or "")[:64]
+    return values
 
 
 def _metric_window(row: DimLiveRoomSession) -> tuple[datetime, datetime] | None:
@@ -535,7 +764,8 @@ def _apply_metrics(db, advertiser_id: str, updates: list[dict]) -> None:
                         setattr(row, key, value)
                     row.pull_status = "ok"
                     row.pull_error = (
-                        "zero_cost：平台返回行但消耗/GMV/订单全 0，不作为真实 0"[:255]
+                        "zero_cost：有行但消耗/GMV/订单全 0；已按契约 §9.5.4 核对声明/参数/窗口，"
+                        "需小时桶交叉验证，不作为真实 0"[:255]
                         if all_zero
                         else ""
                     )
@@ -646,13 +876,24 @@ def sync_metrics(
                     "requestWindow": [f"{start_local}", f"{end_local}"],
                     # 请求参数留痕：字段名/单位有争议时能直接核对
                     "requestParams": payload.get("requestParams") or {},
+                    "roles": payload.get("roles") or {},
+                    "units": payload.get("units") or {},
+                    # §9.5.4 五步归因留痕：全 0 时能看出声明/参数/窗口/行数依据
+                    "diagnosis": payload.get("diagnosis") or {},
                 },
                 ensure_ascii=False,
                 default=str,
             )
         else:
             values = {}
-            raw = json.dumps({"error": payload.get("message")}, ensure_ascii=False)
+            raw = json.dumps(
+                {
+                    "error": payload.get("message"),
+                    "diagnosis": payload.get("diagnosis") or {},
+                },
+                ensure_ascii=False,
+                default=str,
+            )
             errors.append(f"room {row.room_id}：{payload.get('message') or '指标拉取失败'}")
             logger.warning(
                 "直播分析场次指标失败 advertiser_id=%s room_id=%s status=%s message=%s",

@@ -115,11 +115,14 @@
 
 ### 直播场次指标口径（room 维度）
 
-- 场次发现：`GET /open_api/v1.0/qianchuan/today_live/room/get/`（列表，`date_time` 支持历史回溯）+ `room/detail/get`（实际开播/下播时间，用户已核对与千川后台一致）。v3 `report/live_room/analysis/get` 属巨量引擎接口，千川应用无权限（40002），已停用。
-- 场次指标：`GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/`，`room_id` 来自 today_live，`start_time`=开播、`end_time`=下播（FINISH 用平台 `end_time`，在播用 now），`data_period=OVER_ALL_DATA`，metrics 为 `stat_cost_for_roi2` / `total_pay_order_gmv_for_roi2` / `total_prepay_and_pay_order_roi2`，单位元。
-- **实测事实（2026-12-20，用户运行机探针）**：`report/uni_promotion/config/get` 五个 topic 的 `dimensions` 里**没有任何 `room_id`**（只有 `room_name` / `anchor_show_id` / `anchor_id` / `range_stat_time_hour` / `stat_time_day` 等）。因此 B 的 `dimension_data/room/get` 传 `room_id` 返回 1 行全 0，且 `ALL_DATA / OVER_ALL_DATA / UNI_DATA` 三档对 7 场历史场次全部 `zero_cost`：**不是字段名错、不是分区值错，是该维度不被支持**。**结论：uni_promotion 不能按 room_id 取场次级指标**，不要继续在 room_id 上换字段重试。
-- 替代路径（`report/uni_promotion/data/get` + `room_name` / `anchor_show_id` / `stat_time_day` / `range_stat_time_hour`）只在探针里试，拿到非 0 前**不写场次指标**：`room_name` 可能串场、`anchor_show_id` 是账号级、日/小时是账号对照，都不能直接当本场值。2026-12-20 21:10 复跑时 5 个账户 × 4 策略共 20 次请求**全部**被 `40000 order_by: parameter "order_by" is required, but missing` 拦住（`rows=0`、`totals={}`）——是探针漏传 `order_by`，**没有进入查数阶段**，既不能判「可用」也不能判「全 0」；已补 `order_by=[{"type":2,"field":本策略首个指标}]`，复跑后才能定论。生产维持本地小时快照估算。
-- `report/today_live/room/data/get` 的 `order_by` 实测：省略 → `required`；字符串数组 → `Field must be set to object`；对象数组（`type=2` + 声明指标）→ `40000 参数错误`（无细节，已补 `type=1`/不带 `type` 继续探）；排序字段必须在本主题 metrics/dimensions 内；`ROOM_PRODUCT_LIST` 维度禁止传 `room_id`（改用 `product_id` 后已不再报该错）。
+- 场次发现：`GET /open_api/v1.0/qianchuan/today_live/room/get/`（列表，`date_time` 支持历史回溯）+ `room/detail/get`（实际开播/下播时间，用户已核对与千川后台一致）。v3 `report/live_room/analysis/get` 是**巨量引擎 v3.0 接口**（类名 `ReportLiveRoomAnalysisGetV30Api`，路径 `/open_api/v3.0/`），千川应用在鉴权阶段即 40002，已停用；不要因「参数没对齐」重接。
+- 场次指标：`GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/`，`room_id` 是**顶层请求参数**；`start_time`=开播、`end_time`=下播（FINISH 用平台 `end_time`，在播用 now）；**不传 `data_period`**（SDK 参数表未声明该接口有该参数），也不再做「带参数失败再重试」。
+- B 的 metrics 不再硬编码：先读 `report/uni_promotion/config/get` 的 `metrics[].field/unit`，按消耗/GMV/ROI 语义选字段（`ROOM_METRIC_ROLES` 只表示优先级）；字段不在声明里就不发，单位按声明换算（`0` 无单位 / `1` 千分之一分 / `2` 分 / `3` 元 / `4` 个 / `10` 百分比）。消耗/GMV/ROI 任一未声明时不发 B 请求，也不用 0 补。
+- **旧结论作废（契约 v1.3 §9.5.3）**：「`config/get` 没有 `room_id` 维度 → 场次级不可取 / 该维度不被支持」是跨接口外推，不成立。正确表述是三条：① `report/uni_promotion/data/get` 没有 `room_id` 维度 → 该接口不能拆场次；② 场次级有官方专接口 `dimension_data/room/get`，`room_id` 为顶层必填 → 「不能按 room_id 取数」为假；③ 返回 1 行全 0 推不出「维度不支持」，只能说明本次请求的指标/窗口/分区/该场实际消耗中至少一项不匹配。
+- 全 0 按契约 §9.5.4 五步判定，不得跳步：① 核 `config/get` 的 `metrics[].field/unit/exclusion_dims`；② 发一次**不带 `data_period`** 的干净请求；③ 窗口对齐 `room/detail` 实际开播/下播；④ 行数与零值三态（`empty` / `zero_cost` / `error`）；⑤ 同窗口 `data/get` 的 `range_stat_time_hour` 整桶汇总交叉验证。只有 ①②③ 全部成立且仍全 0，才可写「该场在该分区确无乘方消耗」。
+- 替代路径（`report/uni_promotion/data/get` + `room_name` / `anchor_show_id` / `stat_time_day` / `range_stat_time_hour`）只在探针里试，拿到非 0 前**不写场次指标**：`room_name` 可能串场、`anchor_show_id` 是账号级、日/小时是账号对照，都不能直接当本场值；探针的 `order_by` 与 metrics 也必须来自声明。生产维持本地小时快照估算。
+- `report/today_live/room/config|data` 按 SDK 精确参数：config 只传 `advertiser_id` + `data_topics`（只有 `ROOM_FLOW_PERFORMANCE` / `ROOM_PRODUCT_LIST` 两个枚举）；data 传 `data_topic` / `dimensions`(string[]) / `metrics`(string[]) / `filters`(object[]，空传 `[]`) / `start_time` / `end_time` / `order_by`(object[]，空传 `[]`) / `page_size=100`；**没有 `data_period`，也没有顶层 `room_id`**。`ROOM_PRODUCT_LIST` 的声明里有 `room_id`，但 data/get 传 `room_id` 会被拒，禁止传；排序字段必须在本主题 metrics/dimensions 内。
+- 直播大屏的 `order_by` 只按 SDK 对象数组调用；若被 40000/400153 拒绝，唯一降级是空数组 `[]` 并记录失败原因，不再轮流试省略/字符串等形状。
 - 因此场次 DTO 增加 `metricsStatus`：`nonzero`（可直接用）/ `zero_cost`（有行但全 0，不当真实 0）/ `no_rows`（无事实行或 0 行）/ `error`（报错或无权限）。只有 `nonzero` 返回数值，其余返回 `null`（前端显示「—」），原始 0 值保留在 `platformRaw` 作为证据。
 - 平台指标不可用时，列表与详情给本地小时快照估算并标 `estimate=true` / `estimateSource=hour_bucket_sum`，绝不静默填 0；小时桶归因口径不变。
 - 重复拉取保护：若本次 B 返回全 0 而库里已有非 0 值，保留上次非 0 值（`pull_error` 记 `zero_cost`），避免一次抖动把历史数据擦成 0。
@@ -132,8 +135,8 @@
 
 | 能力 | 接口 | 关键限制 |
 |---|---|---|
-| 场次 × 商品 | `GET /open_api/v1.0/qianchuan/today_live/room/product_list/get/` | `room_id` 必填、**无 `date_time`** → 只有当日/在播场次；文档请求参数表无 `page/page_size`，但同页 SDK 示例有（自相矛盾），代码先不传、读到 `page_info.total_page>1` 再补分页，被拒则记 `products_error` 不截断 |
-| 直播间人群 | `GET /open_api/v1.0/qianchuan/today_live/room/user/get/` | `dimension` 仅 `CITY`/`GENDER`/`AGE`，且**必须是数组**（实测 `dimension=["CITY"]` 被接受，标量被 `40000 error unmarshaling parameter "dimension"` 拒绝）；`action_event` 仅 `ENTER`/`PAY`，`flow_source` 仅 `ALL`/`PC`；返回人数（`value`），无日期参数 → 只对当日场次 |
+| 场次 × 商品 | `GET /open_api/v1.0/qianchuan/today_live/room/product_list/get/` | `room_id`、`fields` 必填、**无 `date_time`** → 只有当日/在播场次；**有 `page/page_size`（SDK 为准，默认 1/20）**，官方页参数表漏列属文档缺口，代码第 1 页起就带 `page/page_size`，读 `page_info` 翻页，绝不截断后当全量 |
+| 直播间人群 | `GET /open_api/v1.0/qianchuan/today_live/room/user/get/` | `dimension` 仅 `CITY`/`GENDER`/`AGE`，且**必须是数组**（实测 `dimension=["CITY"]` 被接受，标量被 `40000 error unmarshaling parameter "dimension"` 拒绝）；不传 `fields`（该接口没有这个参数）；`action_event` 仅 `ENTER`/`PAY`，`flow_source` 仅 `ALL`/`PC`；返回人数（`value`），无日期参数 → 只对当日场次 |
 
 **商品字段（原样落 `fact_live_session_product`，唯一键 `advertiser_id + room_id + stat_date + product_id`）**
 

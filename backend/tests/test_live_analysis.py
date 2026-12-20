@@ -984,17 +984,39 @@ def test_today_room_metrics_unavailable_does_not_fake_zero(db, monkeypatch):
 
 
 def test_today_room_metrics_reads_positive_values(db, monkeypatch):
+    sent: list[dict] = []
+
     def fake_get(path, params, token, retries=1, ttl=0):
+        sent.append(dict(params))
         if path == today_live_service.REPORT_CONFIG_PATH:
-            return {"code": 0, "data": {"data_topic_list": ["ROOM_FLOW_PERFORMANCE"]}}, ""
+            # config 只传 advertiser_id + data_topics，不传 room_id
+            return {
+                "code": 0,
+                "data": {
+                    "custom_config_datas": [
+                        {
+                            "data_topic": "ROOM_FLOW_PERFORMANCE",
+                            "dimensions": [{"field": "room_id"}],
+                            "metrics": [
+                                {"field": "stat_cost", "unit": "3"},
+                                {"field": "luban_live_pay_order_gmv", "unit": "3"},
+                                {"field": "ad_live_prepay_and_pay_order_gmv_roi", "unit": "0"},
+                            ],
+                        }
+                    ]
+                },
+            }, ""
         return {
             "code": 0,
             "data": {
                 "rows": [
                     {
-                        "stat_cost": 123.45,
-                        "luban_live_pay_order_gmv": 456.7,
-                        "ad_live_prepay_and_pay_order_gmv_roi": 3.7,
+                        "dimensions": {"room_id": "r-1"},
+                        "metrics": {
+                            "stat_cost": 123.45,
+                            "luban_live_pay_order_gmv": 456.7,
+                            "ad_live_prepay_and_pay_order_gmv_roi": 3.7,
+                        },
                     }
                 ]
             },
@@ -1006,9 +1028,24 @@ def test_today_room_metrics_reads_positive_values(db, monkeypatch):
     assert payload["values"]["cost"] == 123.45
     assert payload["values"]["gmv"] == 456.7
     assert payload["values"]["roi"] == 3.7
-    # 单位官方未标注：只给原值，不做换算
-    assert payload["unit"] == "unknown"
+    assert payload["unit"] == "declared"
+    assert payload["units"]["cost"] == "3"
     assert payload["dataTopic"] == "ROOM_FLOW_PERFORMANCE"
+    # 第一条是 config：只传 data_topics 两个枚举，无 room_id
+    assert json.loads(sent[0]["data_topics"]) == [
+        "ROOM_FLOW_PERFORMANCE",
+        "ROOM_PRODUCT_LIST",
+    ]
+    assert "room_id" not in sent[0]
+    # 第二条是 data：SDK 必填四件套，空数组也要传，且无 data_period / 顶层 room_id
+    data_params = sent[1]
+    assert data_params["data_topic"] == "ROOM_FLOW_PERFORMANCE"
+    assert json.loads(data_params["dimensions"]) == ["room_id"]
+    assert json.loads(data_params["filters"]) == []
+    assert json.loads(data_params["order_by"]) == [{"field": "stat_cost", "type": 2}]
+    assert data_params["page_size"] == 100
+    assert "data_period" not in data_params
+    assert "room_id" not in data_params
 
 
 def test_today_live_history_unsupported_keeps_local_sessions(db, monkeypatch):
@@ -1105,10 +1142,11 @@ def test_sync_metrics_counts_nonzero_cost(db, monkeypatch):
         lambda *args, **kwargs: {
             "status": SourceStatus.OK,
             "rows": [{"room_id": "r-metric", "stat_datetime": "r-metric"}],
-            "totals": {
-                "stat_cost_for_roi2": 88.0,
-                "total_pay_order_gmv_for_roi2": 176.0,
-                "total_prepay_and_pay_order_roi2": 2.0,
+            "totals": {"cost": 88.0, "gmv": 176.0, "roi": 2.0, "pay_order_count": 1.0},
+            "roles": {
+                "cost": "stat_cost_for_roi2",
+                "gmv": "total_pay_order_gmv_for_roi2",
+                "roi": "total_prepay_and_pay_order_roi2",
             },
             "stat_datetime": "r-metric",
             "roi_from_platform": True,
@@ -1226,7 +1264,13 @@ def test_sync_metrics_keeps_last_nonzero_when_platform_returns_zero(db, monkeypa
             "status": SourceStatus.OK,
             "message": "",
             "rows": [{"stat_datetime": "r-keep"}],
-            "totals": {key: 0.0 for key in svc.ROOM_METRIC_FIELDS},
+            "totals": {"cost": 0.0, "gmv": 0.0, "roi": 0.0, "pay_order_count": 0.0},
+            "roles": {
+                "cost": "stat_cost_for_roi2",
+                "gmv": "total_pay_order_gmv_for_roi2",
+                "roi": "total_prepay_and_pay_order_roi2",
+            },
+            "units": {"cost": "3", "gmv": "3", "roi": "0"},
             "stat_datetime": "r-keep",
             "roi_from_platform": False,
         },
@@ -1239,10 +1283,33 @@ def test_sync_metrics_keeps_last_nonzero_when_platform_returns_zero(db, monkeypa
     assert "zero_cost" in fact.pull_error
 
 
-def test_fetch_room_metrics_sends_data_period_and_surfaces_request_id(monkeypatch):
-    calls = []
+def _declaration(cost="stat_cost_for_roi2", unit="3"):
+    return {
+        "code": 0,
+        "data": {
+            "custom_config_datas": [
+                {
+                    "data_topic": "OVERALL_ROI_LIVE_AWEME",
+                    "dimensions": [{"field": "room_id"}],
+                    "metrics": [
+                        {"field": cost, "unit": unit},
+                        {"field": "total_pay_order_gmv_for_roi2", "unit": "3"},
+                        {"field": "total_prepay_and_pay_order_roi2", "unit": "0"},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+def test_fetch_room_metrics_uses_declared_metrics_without_data_period(monkeypatch):
+    """SDK 未声明 data_period：首次就不传；metrics 只发 config 声明内的字段。"""
+    svc._METRIC_PLAN_CACHE.clear()
+    calls: list[dict] = []
 
     def fake_get(path, params, token, retries=2, ttl=None, max_wait=None):
+        if path == svc.ROOM_CONFIG_PATH:
+            return _declaration(), ""
         calls.append(dict(params))
         return None, "code=40000 下游依赖服务相关错误 request_id=req-1"
 
@@ -1254,42 +1321,48 @@ def test_fetch_room_metrics_sends_data_period_and_surfaces_request_id(monkeypatc
     assert payload["platformCode"] == 40000
     assert payload["requestId"] == "req-1"
     assert "下游依赖服务相关错误" in payload["platformMessage"]
-    # data_period 显式传，与素材报表同口径（OVER_ALL_DATA）
-    assert calls[0]["data_period"] == "OVER_ALL_DATA"
-    assert calls[0]["metrics"]
+    # 顶层 room_id，不是维度；不传 data_period
+    assert calls[0]["room_id"] == "r-1"
+    assert "data_period" not in calls[0]
+    assert json.loads(calls[0]["metrics"]) == [
+        "stat_cost_for_roi2",
+        "total_pay_order_gmv_for_roi2",
+        "total_prepay_and_pay_order_roi2",
+    ]
+    # 全 0/报错也要留 §9.5.4 五步归因
+    assert payload["diagnosis"]["step2Request"]["dataPeriod"].startswith("未传")
 
 
-def test_fetch_room_metrics_retries_without_data_period_on_param_error(monkeypatch):
-    """平台不接受 data_period 时去掉该参数重试一次，不能因此整条 B 链路失败。"""
-    calls = []
+def test_fetch_room_metrics_skips_when_core_field_not_declared(monkeypatch):
+    """声明里缺核心字段就不发 B 请求，也不用 0 补。"""
+    svc._METRIC_PLAN_CACHE.clear()
+    calls: list[str] = []
 
     def fake_get(path, params, token, retries=2, ttl=None, max_wait=None):
-        calls.append(dict(params))
-        if "data_period" in params:
-            return None, "code=400153 请求参数设置错误"
-        return (
-            {
+        calls.append(path)
+        if path == svc.ROOM_CONFIG_PATH:
+            # 只有消耗，没有 GMV/ROI
+            return {
+                "code": 0,
                 "data": {
-                    "list": [
+                    "custom_config_datas": [
                         {
-                            "stat_cost_for_roi2": 12.5,
-                            "total_pay_order_gmv_for_roi2": 25.0,
-                            "total_prepay_and_pay_order_roi2": 2.0,
+                            "data_topic": "OVERALL_ROI_LIVE_AWEME",
+                            "metrics": [{"field": "stat_cost_for_roi2", "unit": "3"}],
                         }
                     ]
-                }
-            },
-            "",
-        )
+                },
+            }, ""
+        raise AssertionError("核心字段缺失时不应请求 dimension_data/room/get")
 
     monkeypatch.setattr(svc.material_board_service, "_get", fake_get)
     payload = svc.fetch_room_metrics(
         "1001", "r-2", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0), "t"
     )
-    assert payload["status"] == SourceStatus.OK
-    assert len(calls) == 2
-    assert "data_period" not in calls[1]
-    assert "data_period" not in payload["requestParams"]
+    assert payload["status"] == SourceStatus.EMPTY
+    assert "缺" in payload["message"] and "gmv" in payload["message"]
+    assert calls and all(path == svc.ROOM_CONFIG_PATH for path in calls)
+    assert payload["diagnosis"]["step4Rows"]["status"] == "empty"
 
 
 def test_sync_today_sessions_persists_aweme_avatar(db, monkeypatch):

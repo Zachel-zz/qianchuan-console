@@ -19,11 +19,16 @@
   · 用户实测：5 个账户 4 个 LIVING、1 个 FINISH，实际开播与本地最后一条 DELIVERY_OK
     相差 0.1~0.2 分钟。
 - 场次指标改用 uni_promotion/dimension_data/room/get（见 live_analysis_service）：
-  room_id 来自 today_live，start_time=开播时间、end_time=now，单位元。
+  room_id 是顶层参数，start_time=开播时间、end_time=下播/now；不传 data_period；
+  metrics/unit 以 config/get 声明为准，全 0 按契约 §9.5.4 五步记录。
 - GET /open_api/v1.0/qianchuan/report/today_live/room/config/get/
-  GET /open_api/v1.0/qianchuan/report/today_live/room/data/get/（data_topic 必填）
-  · 仅作为今日指标补充尝试；参数组合与金额单位官方没有给出可核对样例，
-    拿到 >0 的值才 available=true 并标注 unit=unknown，否则明确返回不可用。
+  GET /open_api/v1.0/qianchuan/report/today_live/room/data/get/
+  · 按 SDK 精确参数调用：config 只传 advertiser_id + data_topics（两个枚举）；
+    data 传 data_topic / dimensions(string[]) / metrics(string[]) / filters(object[]，空传 []) /
+    start_time / end_time / order_by(object[]，空传 [])；本接口没有 data_period，也没有顶层 room_id；
+  · 指标只取 config/get 声明内、且按消耗/GMV/ROI 语义命中的字段；声明里没有就不发，不猜字段；
+  · 单位按声明换算；`ROOM_PRODUCT_LIST` 声明里有 room_id 但 data/get 传 room_id 会被拒，禁止传；
+  · 拿到 >0 的值才 available=true，否则明确返回不可用，不用 0 冒充。
 
 接入边界：
 - 今日场次写入 dim_live_room_session（source=today_live，start_basis=platform_detail），
@@ -80,17 +85,58 @@ SESSION_STATUSES = ("LIVING", "FINISH")
 PAGE_SIZE = 100
 MAX_PAGES = 5
 
-# 今日指标字段候选：today_live 与 report/today_live 两套命名都试，命中的字段名随结果返回
-METRIC_COST_FIELDS = ("stat_cost", "stat_cost_for_roi2", "cost")
-METRIC_GMV_FIELDS = ("luban_live_pay_order_gmv", "total_pay_order_gmv_for_roi2", "pay_order_gmv", "gmv")
-METRIC_ROI_FIELDS = (
-    "ad_live_prepay_and_pay_order_gmv_roi",
-    "total_prepay_and_pay_order_roi2",
-    "pay_order_roi",
-    "roi",
-)
-METRIC_ORDER_FIELDS = ("luban_live_pay_order_count", "total_pay_order_count_for_roi2", "pay_order_count")
-DEFAULT_TOPICS = ("ROOM_FLOW_PERFORMANCE", "ROOM_TRADE_PERFORMANCE")
+# 今日直播大屏只允许这两个 data_topic 枚举（SDK 原文）
+REPORT_TOPICS = ("ROOM_FLOW_PERFORMANCE", "ROOM_PRODUCT_LIST")
+# 消耗 / GMV / ROI / 订单 的语义候选：只作为「声明里挑哪个字段」的优先级，
+# 未出现在 config/get metrics[].field 里的候选一律不发（不猜字段）。
+REPORT_METRIC_CANDIDATES = {
+    "cost": (
+        "stat_cost",
+        "stat_cost_for_roi2",
+        "total_live_cost_flow_ecom",
+        "live_cost_per_product",
+        "cost",
+    ),
+    "gmv": (
+        "total_live_pay_order_gmv_flow_ecom",
+        "luban_live_pay_order_gmv",
+        "total_pay_order_gmv_for_roi2",
+        "pay_order_gmv",
+    ),
+    "roi": (
+        "ad_live_prepay_and_pay_order_gmv_roi",
+        "total_prepay_and_pay_order_roi2",
+        "live_pay_order_roi_per_product",
+        "pay_order_roi",
+    ),
+    "orders": (
+        "total_live_pay_order_count_flow_ecom",
+        "luban_live_pay_order_count",
+        "total_pay_order_count_for_roi2",
+        "pay_order_count",
+    ),
+}
+# config/get metrics[].unit 枚举（官方）：0 无单位 / 1 千分之一分 / 2 分 / 3 元 / 4 个 / 10 百分比
+# SDK 示例也可能给中文单位，这里同时兼容。
+_AMOUNT_UNIT_SCALES = {
+    "1": 0.00001,
+    "千分之一分": 0.00001,
+    "2": 0.01,
+    "分": 0.01,
+    "3": 1.0,
+    "元": 1.0,
+}
+_RATIO_UNIT_SCALES = {"10": 0.01, "百分比": 0.01}
+
+
+def unit_scale(role: str, unit) -> float:
+    """按声明单位把原值换算成「元 / 倍 / 个」；未声明或未知单位按原值返回。"""
+    text = str(unit if unit is not None else "").strip()
+    if role in ("roi", "settle_roi"):
+        return _RATIO_UNIT_SCALES.get(text, 1.0)
+    if role in ("cost", "gmv", "settle_amount", "refund_amount"):
+        return _AMOUNT_UNIT_SCALES.get(text, 1.0)
+    return 1.0
 METRIC_CACHE_TTL_SECONDS = 35 * 60
 RAW_LIMIT = 4000
 
@@ -874,154 +920,299 @@ def resolve_aweme_avatar(db, advertiser_id: str, aweme_id: str = "") -> dict:
 # ---------------------------------------------------------------------------
 
 
-def _metric_rows(data) -> list[dict]:
-    if not isinstance(data, dict):
-        return []
-    rows = data.get("rows") or data.get("list")
-    if isinstance(rows, list):
-        return [item for item in rows if isinstance(item, dict)]
-    # 汇总型返回：指标直接铺在 data 上
-    if any(key in data for key in METRIC_COST_FIELDS + METRIC_GMV_FIELDS + METRIC_ROI_FIELDS):
-        return [data]
-    return []
+def _decl_items(value) -> list[dict]:
+    """config/get 的 dimensions/metrics 声明归一化：字符串与对象数组都认。"""
+    items: list[dict] = []
+    for item in value or []:
+        if isinstance(item, str):
+            field = item.strip()
+            items.append({"field": field, "name": "", "unit": "", "sortable": False})
+        elif isinstance(item, dict):
+            field = str(item.get("field") or item.get("name") or "").strip()
+            if not field:
+                continue
+            items.append(
+                {
+                    "field": field,
+                    "name": str(item.get("name") or ""),
+                    "unit": str(item.get("unit") if item.get("unit") is not None else ""),
+                    "sortable": bool(item.get("sortable")),
+                }
+            )
+    return items
 
 
-def _pick(rows: list[dict], fields: tuple[str, ...]) -> tuple[float | None, str]:
-    """按候选字段名取第一个 >0 的数值；0 视为「平台没给可用值」，不当真实数据。"""
-    for field in fields:
-        total = 0.0
-        hit = False
-        for row in rows:
-            value = _num(row.get(field))
-            if value is not None:
-                hit = True
-                total += value
-        if hit and total > 0:
-            return total, field
-    return None, ""
+def fetch_room_report_config(advertiser_id: str, token: str) -> dict:
+    """report/today_live/room/config/get：按 SDK 只传 advertiser_id + data_topics。
+
+    `data_topics` 只有两个合法枚举：ROOM_FLOW_PERFORMANCE / ROOM_PRODUCT_LIST。
+    该接口没有 room_id 参数；声明是 data/get 唯一合法的维度/指标来源。
+    """
+    params = {
+        "advertiser_id": advertiser_id,
+        "data_topics": json.dumps(list(REPORT_TOPICS)),
+    }
+    body, error = _request(REPORT_CONFIG_PATH, params, token, retries=1)
+    if body is None:
+        return {
+            "status": _error_payload(error or "room/config 调用失败")["status"],
+            "message": error or "room/config 调用失败",
+            "topics": {},
+            "params": params,
+            "raw": "",
+        }
+    data = body.get("data") or {}
+    blocks = (
+        data.get("custom_config_datas")
+        or data.get("data_topics")
+        or data.get("config_datas")
+        or []
+    )
+    topics: dict[str, dict] = {}
+    for block in blocks if isinstance(blocks, list) else []:
+        if not isinstance(block, dict):
+            continue
+        topic = str(block.get("data_topic") or "").strip()
+        if not topic:
+            continue
+        topics[topic] = {
+            "dimensions": _decl_items(block.get("dimensions")),
+            "metrics": _decl_items(block.get("metrics")),
+        }
+    return {
+        "status": SourceStatus.OK if topics else SourceStatus.EMPTY,
+        "message": "" if topics else "room/config 返回缺少 custom_config_datas 声明",
+        "topics": topics,
+        "params": params,
+        "raw": json.dumps(body, ensure_ascii=False, default=str)[:RAW_LIMIT],
+    }
 
 
-def _collect_metrics(rows: list[dict]) -> dict:
-    cost, cost_field = _pick(rows, METRIC_COST_FIELDS)
-    gmv, gmv_field = _pick(rows, METRIC_GMV_FIELDS)
-    roi, roi_field = _pick(rows, METRIC_ROI_FIELDS)
-    orders, orders_field = _pick(rows, METRIC_ORDER_FIELDS)
+def _pick_report_metrics(declaration: dict) -> dict:
+    """在 config 声明内按语义挑字段；返回 role -> {field, unit, scale}。"""
+    declared = {item["field"]: item for item in declaration.get("metrics") or []}
+    selected: dict[str, dict] = {}
+    for role, candidates in REPORT_METRIC_CANDIDATES.items():
+        for candidate in candidates:
+            if candidate not in declared:
+                continue
+            unit = declared[candidate].get("unit") or ""
+            selected[role] = {
+                "field": candidate,
+                "unit": str(unit),
+                "scale": unit_scale(role, unit),
+            }
+            break
+    return selected
+
+
+def _flatten_metric_row(row: dict) -> dict:
+    """data/get 行是 dimensions{}/metrics{} 嵌套；拍平成字段名 → 值。"""
+    flat: dict = {}
+    for key in ("dimensions", "metrics"):
+        block = row.get(key)
+        if isinstance(block, dict):
+            flat.update(block)
+    flat.update({key: value for key, value in row.items() if key not in ("dimensions", "metrics")})
+    return flat
+
+
+def _order_by_param_error(error: str) -> bool:
+    text = str(error or "")
+    return any(token in text for token in ("40000", "400153")) and (
+        "order_by" in text or "排序" in text
+    )
+
+
+def fetch_today_room_metrics(advertiser_id: str, room_id: str, token: str) -> dict:
+    """report/today_live/room/{config,data}/get 取今日本场指标（SDK 精确参数）。
+
+    参数约束：
+    - config：advertiser_id + data_topics(两个枚举)，无 room_id；
+    - data：data_topic / dimensions(string[]) / metrics(string[]) / filters(object[]，空传 []) /
+      start_time / end_time / order_by(object[]，空传 []) / page=1 / page_size=100；
+      该接口没有 data_period，也没有顶层 room_id，`ROOM_PRODUCT_LIST` 禁止传 room_id；
+    - dimensions/metrics 只来自 config 声明；消耗/GMV/ROI 任一未声明就不发请求、不用 0 补。
+
+    任何一步失败或字段全 0，都返回 available=False + 平台原文；不写 0、不猜字段。
+    """
+    attempts: list[dict] = []
+    config = fetch_room_report_config(advertiser_id, token)
+    attempts.append(
+        {
+            "path": REPORT_CONFIG_PATH,
+            "status": "ok" if config["status"] == SourceStatus.OK else "error",
+            "message": config.get("message") or "",
+            "params": config.get("params") or {},
+        }
+    )
+    flow = (config.get("topics") or {}).get("ROOM_FLOW_PERFORMANCE") or {}
+    roles = _pick_report_metrics(flow)
+    missing = [role for role in ("cost", "gmv", "roi") if role not in roles]
+    if config["status"] != SourceStatus.OK or not flow:
+        reason = (
+            config.get("message")
+            or "room/config 未声明 ROOM_FLOW_PERFORMANCE，未发 data/get"
+        ) + "；未发 data/get，不做 0 冒充"
+        return {
+            "available": False,
+            "roomId": room_id,
+            "source": "",
+            "dataTopic": "ROOM_FLOW_PERFORMANCE",
+            "unit": "unknown",
+            "values": {"cost": None, "gmv": None, "roi": None, "payOrderCount": None},
+            "reason": reason,
+            "platformCode": error_code(config.get("message") or ""),
+            "platformMessage": config.get("message") or "",
+            "attempts": attempts,
+            "raw": config.get("raw") or "",
+            "fetchedAt": utcnow().isoformat(timespec="seconds"),
+        }
+    if missing:
+        reason = (
+            "room/config 的 ROOM_FLOW_PERFORMANCE 声明里缺少消耗/GMV/ROI 字段（缺：{}）；"
+            "按「声明里没有就不发」不请求 data/get，也不用 0 补".format("、".join(missing))
+        )
+        return {
+            "available": False,
+            "roomId": room_id,
+            "source": "",
+            "dataTopic": "ROOM_FLOW_PERFORMANCE",
+            "unit": "unknown",
+            "values": {"cost": None, "gmv": None, "roi": None, "payOrderCount": None},
+            "reason": reason,
+            "platformCode": 0,
+            "platformMessage": "",
+            "attempts": attempts,
+            "raw": config.get("raw") or "",
+            "fetchedAt": utcnow().isoformat(timespec="seconds"),
+        }
+
+    declared_dims = [item["field"] for item in flow.get("dimensions") or []]
+    # ROOM_FLOW_PERFORMANCE 声明里有 room_id 时优先按 room_id 取，再在本地挑本场；
+    # ROOM_PRODUCT_LIST 禁止传 room_id，这里只查 flow 主题，不涉及该主题。
+    dimensions = ["room_id"] if "room_id" in declared_dims else declared_dims[:1]
+    metrics = [roles[role]["field"] for role in ("cost", "gmv", "roi", "orders") if role in roles]
+    now = bj_now()
+    start_text = now.replace(hour=0, minute=0, second=0, microsecond=0).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+    params = {
+        "advertiser_id": advertiser_id,
+        "data_topic": "ROOM_FLOW_PERFORMANCE",
+        "dimensions": json.dumps(dimensions),
+        "metrics": json.dumps(metrics),
+        "filters": json.dumps([]),
+        "start_time": start_text,
+        "end_time": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "order_by": json.dumps([{"field": metrics[0], "type": 2}]),
+        "page": 1,
+        "page_size": 100,
+    }
+    body, error = _request(REPORT_DATA_PATH, params, token, retries=1)
+    order_by_shape = "sdk_object"
+    if body is None and _order_by_param_error(error):
+        # 唯一降级：order_by 必填但允许空数组；记录失败原因，不再试字符串/省略等形状
+        fallback = dict(params)
+        fallback["order_by"] = json.dumps([])
+        attempts.append(
+            {
+                "path": REPORT_DATA_PATH,
+                "topic": "ROOM_FLOW_PERFORMANCE",
+                "status": "order_by_rejected",
+                "message": error or "",
+                "params": params,
+            }
+        )
+        body, error = _request(REPORT_DATA_PATH, fallback, token, retries=1)
+        params = fallback
+        order_by_shape = "empty_array"
+    attempts.append(
+        {
+            "path": REPORT_DATA_PATH,
+            "topic": "ROOM_FLOW_PERFORMANCE",
+            "status": "ok" if body is not None else "error",
+            "message": error or "",
+            "params": params,
+            "orderByShape": order_by_shape,
+        }
+    )
+    if body is None:
+        message = error or "room/data 调用失败"
+        return {
+            "available": False,
+            "roomId": room_id,
+            "source": "",
+            "dataTopic": "ROOM_FLOW_PERFORMANCE",
+            "unit": "declared",
+            "values": {"cost": None, "gmv": None, "roi": None, "payOrderCount": None},
+            "reason": f"今日场次级接口 room/data 失败：{message}；不做 0 冒充",
+            "platformCode": error_code(message),
+            "platformMessage": message,
+            "attempts": attempts,
+            "raw": "",
+            "fetchedAt": utcnow().isoformat(timespec="seconds"),
+        }
+
+    data = body.get("data") or {}
+    rows = [item for item in (data.get("rows") or data.get("list") or []) if isinstance(item, dict)]
+    flat_rows = [_flatten_metric_row(item) for item in rows]
+    if "room_id" in dimensions:
+        flat_rows = [
+            item for item in flat_rows if str(item.get("room_id") or "") == str(room_id)
+        ]
+    totals = {role: 0.0 for role in roles}
+    hits = {role: False for role in roles}
+    for item in flat_rows:
+        for role, meta in roles.items():
+            value = _num(item.get(meta["field"]))
+            if value is None:
+                continue
+            hits[role] = True
+            totals[role] += value * meta["scale"]
+    cost = totals["cost"] if hits["cost"] else None
+    gmv = totals["gmv"] if hits["gmv"] else None
+    roi = totals["roi"] if hits["roi"] else None
+    orders = totals.get("orders") if hits.get("orders") else None
     roi_source = "platform" if roi is not None else ""
     if roi is None and cost and gmv:
-        roi = round(gmv / cost, 4)
+        roi = gmv / cost
         roi_source = "computed"
-    return {
+    values = {
         "cost": round(cost, 2) if cost is not None else None,
         "gmv": round(gmv, 2) if gmv is not None else None,
         "roi": round(roi, 4) if roi is not None else None,
         "payOrderCount": orders,
-        "costField": cost_field,
-        "gmvField": gmv_field,
-        "roiField": roi_field,
-        "payOrderField": orders_field,
+        "costField": roles.get("cost", {}).get("field", ""),
+        "gmvField": roles.get("gmv", {}).get("field", ""),
+        "roiField": roles.get("roi", {}).get("field", ""),
+        "payOrderField": roles.get("orders", {}).get("field", ""),
         "roiSource": roi_source,
     }
-
-
-def _config_topics(config_body: dict | None) -> list[str]:
-    """从 config 返回里找可用 data_topic；找不到就用候选清单。"""
-    if not isinstance(config_body, dict):
-        return list(DEFAULT_TOPICS)
-    data = config_body.get("data")
-    source = data if isinstance(data, dict) else config_body
-    topics: list[str] = []
-    value = source.get("data_topic_list") or source.get("data_topics") or source.get("topics")
-    if isinstance(value, list):
-        topics.extend(str(item) for item in value if item)
-    elif isinstance(value, str) and value:
-        topics.append(value)
-    single = source.get("data_topic")
-    if isinstance(single, str) and single:
-        topics.append(single)
-    for item in topics:
-        if item.upper() in ("ROOM_FLOW_PERFORMANCE", "ROOM_TRADE_PERFORMANCE"):
-            return [item]
-    return topics[:1] or list(DEFAULT_TOPICS)
-
-
-def fetch_today_room_metrics(advertiser_id: str, room_id: str, token: str) -> dict:
-    """尝试 report/today_live/room/{config,data}/get 取今日本场指标。
-
-    任何一步失败或字段全 0，都返回 available=False + 平台原文；不写 0、不猜单位。
-    """
-    attempts: list[dict] = []
-    config_body, config_error = _request(
-        REPORT_CONFIG_PATH, {"advertiser_id": advertiser_id, "room_id": room_id}, token, retries=1
-    )
-    attempts.append(
-        {
-            "path": REPORT_CONFIG_PATH,
-            "status": "ok" if config_body is not None else "error",
-            "message": config_error or "",
-        }
-    )
-    topics = _config_topics(config_body)
-    last_error = config_error or ""
-    last_code = error_code(config_error) if config_error else None
-    for topic in topics:
-        params = {
-            "advertiser_id": advertiser_id,
-            "room_id": room_id,
-            "data_topic": topic,
-        }
-        body, error = _request(REPORT_DATA_PATH, params, token, retries=1)
-        attempts.append(
-            {
-                "path": REPORT_DATA_PATH,
-                "topic": topic,
-                "status": "ok" if body is not None else "error",
-                "message": error or "",
-            }
-        )
-        if body is None:
-            last_error = error or last_error
-            last_code = (error_code(error) if error else None) or last_code
-            continue
-        rows = _metric_rows(body.get("data") or {})
-        values = _collect_metrics(rows)
-        if values["cost"] is not None or values["gmv"] is not None or values["roi"] is not None:
-            return {
-                "available": True,
-                "roomId": room_id,
-                "source": REPORT_DATA_PATH,
-                "dataTopic": topic,
-                # today_live 系接口官方没有标注金额单位，这里只给原值
-                "unit": "unknown",
-                "values": values,
-                "reason": "",
-                "platformCode": 0,
-                "platformMessage": "",
-                "attempts": attempts,
-                "raw": json.dumps(body, ensure_ascii=False, default=str)[:RAW_LIMIT],
-                "fetchedAt": utcnow().isoformat(timespec="seconds"),
-            }
+    available = any(values[key] is not None and values[key] > 0 for key in ("cost", "gmv", "roi"))
     return {
-        "available": False,
+        "available": available,
         "roomId": room_id,
-        "source": "",
-        "dataTopic": topics[0] if topics else "",
-        "unit": "unknown",
-        "values": {
+        "source": REPORT_DATA_PATH,
+        "dataTopic": "ROOM_FLOW_PERFORMANCE",
+        "unit": "declared",
+        "units": {role: meta["unit"] for role, meta in roles.items()},
+        "values": values if available else {
             "cost": None,
             "gmv": None,
             "roi": None,
             "payOrderCount": None,
         },
-        "reason": (
-            "今日场次级接口（report/today_live/room/data/get）未返回可用的消耗/GMV/ROI"
-            "（字段缺失或全为 0），不做 0 冒充；页面按本地小时快照估算并标注"
+        "reason": "" if available else (
+            "room/data 有 {} 行但未取到非 0 消耗/GMV/ROI（按声明字段 {}）；"
+            "不做 0 冒充，页面按本地小时快照估算并标注".format(
+                len(flat_rows), "/".join(metrics)
+            )
         ),
-        "platformCode": last_code,
-        "platformMessage": last_error,
+        "platformCode": 0,
+        "platformMessage": "",
         "attempts": attempts,
-        "raw": json.dumps(config_body, ensure_ascii=False, default=str)[:RAW_LIMIT]
-        if config_body is not None
-        else "",
+        "raw": json.dumps(body, ensure_ascii=False, default=str)[:RAW_LIMIT],
         "fetchedAt": utcnow().isoformat(timespec="seconds"),
     }
 

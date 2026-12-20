@@ -214,7 +214,7 @@ def test_audience_failure_keeps_platform_text(db, monkeypatch):
     result = live_audience_service.sync_session_audience(db, session, "token")
     assert result["status"] == "error"
     assert "40000" in result["message"] and "rid-a" in result["message"]
-    assert "已尝试 dimension 形状" in result["message"]
+    assert "未再尝试其他形状" in result["message"]
     assert session.audience_status == "error"
     payload = live_audience_service.audience_payload(db, session)
     assert payload["available"] is False and "40000" in payload["message"]
@@ -250,21 +250,31 @@ def test_audience_dimension_shape_json_array_first(db, monkeypatch):
     assert payload["available"] is True
 
 
-def test_probe_audience_shapes_reports_accepted_shape(db, monkeypatch):
+def test_probe_audience_shapes_sdk_first_and_one_fallback(db, monkeypatch):
+    """探针只打 SDK 数组形状 + 一种标量降级，降级失败原因要记录。"""
     session = _session(db)
 
     def fake_get(path, params, token, retries=0, max_wait=None, ttl=None):
-        if "dimensions" in params:
-            return None, 'code=40000 dimension: parameter "dimension" is required, but missing request_id=rid-shape'
-        return {"code": 0, "data": {"city": [{"city_name": "上海", "value": 1}]}}, ""
+        value = params.get("dimension")
+        if isinstance(value, str) and value.startswith("["):
+            return {"code": 0, "data": {"city": [{"city_name": "上海", "value": 1}]}}, ""
+        return (
+            None,
+            'code=40000 dimensions: error unmarshaling parameter "dimension" '
+            "request_id=rid-shape",
+        )
 
     monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
     attempts = live_audience_service.probe_audience_shapes("A", session.room_id, "token")
-    accepted = [item for item in attempts if item["accepted"]]
-    rejected = [item for item in attempts if not item["accepted"]]
-    assert accepted and accepted[0]["shape"] == "dimension_json_array"
-    assert rejected and rejected[0]["code"] == 40000
-    assert rejected[0]["requestId"] == "rid-shape"
+    assert [item["shape"] for item in attempts] == [
+        "dimension_json_array",
+        "dimension_scalar",
+    ]
+    assert attempts[0]["accepted"] is True and attempts[0]["fallback"] is False
+    assert attempts[1]["accepted"] is False and attempts[1]["fallback"] is True
+    assert attempts[1]["code"] == 40000
+    assert attempts[1]["requestId"] == "rid-shape"
+    assert "非 SDK 形状" in attempts[1]["fallbackReason"]
 
 
 def test_products_empty_is_not_zero_cost(db, monkeypatch):
@@ -309,22 +319,25 @@ def test_products_empty_after_finish_says_live_only(db, monkeypatch):
     assert "仅直播中可采" in payload["message"]
 
 
-def test_probe_product_list_prints_both_variants(db, monkeypatch):
+def test_probe_product_list_uses_sdk_fields_and_page(db, monkeypatch):
+    """product_list 探针只打 SDK 形状：fields 必填 + page/page_size，不再试不带 fields。"""
     session = _session(db)
-    variants: list[bool] = []
+    calls: list[dict] = []
 
     def fake_get(path, params, token, retries=0, max_wait=None, ttl=None):
-        with_fields = "fields" in params
-        variants.append(with_fields)
-        rows = [] if with_fields else _product_rows()
-        return {"code": 0, "data": {"product_list": rows, "page_info": {"total_page": 1}}}, ""
+        calls.append(dict(params))
+        return {
+            "code": 0,
+            "data": {"product_list": _product_rows(), "page_info": {"total_page": 1}},
+        }, ""
 
     monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
     probe = live_audience_service.probe_product_list("A", session.room_id, "token")
-    assert variants == [True, False]
-    assert [item["variant"] for item in probe] == ["with_fields", "without_fields"]
-    assert probe[0]["count"] == 0 and probe[1]["count"] == 2
-    assert probe[0]["code"] == 0 and probe[1]["code"] == 0
+    assert len(calls) == 1
+    assert "fields" in calls[0]
+    assert calls[0]["page"] == 1 and calls[0]["page_size"] == 100
+    assert [item["variant"] for item in probe] == ["sdk_fields_page"]
+    assert probe[0]["count"] == 2 and probe[0]["code"] == 0
 
 
 def test_finished_session_keeps_last_products_snapshot(db, monkeypatch):
@@ -410,6 +423,7 @@ def test_probe_room_metric_dimensions_uses_declared_dims(monkeypatch):
         datetime(2026, 12, 19, 10, 0),
         datetime(2026, 12, 19, 14, 0),
         "token",
+        metrics=["stat_cost"],
     )
     assert [item["strategy"] for item in results] == [
         "room_name",
@@ -425,48 +439,58 @@ def test_probe_room_metric_dimensions_uses_declared_dims(monkeypatch):
     assert all(json.loads(item["order_by"])[0]["field"] == "stat_cost" for item in calls)
 
 
-def test_probe_room_board_order_by_shapes(monkeypatch):
-    """大屏探针：order_by 试省略/字符串数组/对象数组，product_list 不塞 room_id。"""
+def test_probe_room_board_uses_sdk_params(monkeypatch):
+    """大屏探针：config 声明维度/指标 + SDK order_by；不再带顶层 room_id。"""
     calls: list[dict] = []
 
     def fake_get(path, params, token, retries=0, max_wait=None, ttl=None):
-        calls.append(dict(params))
-        order_by = params.get("order_by")
-        if order_by is None:
-            return (
-                None,
-                'code=40000 order_by: parameter "order_by" is required, but missing '
-                "request_id=rid-order-missing",
-            )
-        if order_by is not None and isinstance(json.loads(order_by), list):
-            parsed = json.loads(order_by)
-            if parsed and isinstance(parsed[0], str):
-                return (
-                    None,
-                    'code=40000 order_by: 0: Field must be set to object request_id=rid-order',
-                )
+        calls.append({"path": path, **params})
+        if path == live_audience_service.today_live_service.REPORT_CONFIG_PATH:
+            return {
+                "code": 0,
+                "data": {
+                    "custom_config_datas": [
+                        {
+                            "data_topic": "ROOM_FLOW_PERFORMANCE",
+                            "dimensions": [{"field": "room_id"}],
+                            "metrics": [
+                                {"field": "stat_cost", "unit": "3"},
+                                {"field": "total_live_pay_order_gmv_flow_ecom", "unit": "3"},
+                            ],
+                        },
+                        {
+                            "data_topic": "ROOM_PRODUCT_LIST",
+                            "dimensions": [{"field": "product_id"}, {"field": "room_id"}],
+                            "metrics": [
+                                {"field": "live_cost_per_product", "unit": "3"},
+                                {"field": "luban_live_pay_order_gmv", "unit": "3"},
+                            ],
+                        },
+                    ]
+                },
+            }, ""
+        assert json.loads(params["filters"]) == []
+        assert json.loads(params["order_by"])[0]["type"] == 2
         return {"code": 0, "data": {"rows": [{"product_id": "1"}]}}, ""
 
     monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
     results = live_audience_service.probe_room_board(
         "A", "7721255606186855208", "token", "2026-12-20 13:36:25", "2026-12-20 18:42:14"
     )
-    assert len(results) == 10
-    assert {item["orderByShape"] for item in results if item["accepted"]} == {
-        "object_type2",
-        "object_type1",
-        "object_field_only",
+    # 两个 topic 各打一次 SDK 形状（首枪被接受，不再降级）
+    assert len(results) == 2
+    assert {item["dataTopic"] for item in results} == {
+        "ROOM_FLOW_PERFORMANCE",
+        "ROOM_PRODUCT_LIST",
     }
-    assert all("room_id" not in item["params"]["dimensions"] for item in results)
-    ordered = [
-        json.loads(item["params"]["order_by"])[0]["field"]
-        for item in results
-        if item["orderByShape"].startswith("object")
-    ]
-    assert set(ordered) == {
-        "total_live_watch_cnt_flow_ecom",
-        "live_cost_per_product",
-    }
+    assert all(item["accepted"] and item["orderByShape"] == "sdk_object" for item in results)
+    data_calls = [item for item in calls if item["path"] == live_audience_service.REPORT_DATA_PATH]
+    assert all("room_id" not in item for item in data_calls)
+    assert all(item["page_size"] == 100 for item in data_calls)
+    product = next(item for item in data_calls if item["data_topic"] == "ROOM_PRODUCT_LIST")
+    assert "room_id" not in json.loads(product["dimensions"])
+    flow = next(item for item in data_calls if item["data_topic"] == "ROOM_FLOW_PERFORMANCE")
+    assert json.loads(flow["dimensions"]) == ["room_id"]
 
 
 def test_capture_living_extras_only_touches_living(db, monkeypatch):
