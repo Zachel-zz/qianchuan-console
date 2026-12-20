@@ -52,11 +52,28 @@
       </div>
       <span class="la__hint">
         按北京日切 · 默认今天 · 默认按开播时间倒序 · 默认每页 10 条
-        <template v-if="includesToday"> · 含今天每 60 秒自动刷新</template>
       </span>
-      <el-button class="la__refresh" size="small" :loading="loading" @click="reload">
-        刷新
-      </el-button>
+      <div class="la__refresh-group">
+        <div class="la__filter">
+          <span class="la__label">刷新间隔</span>
+          <el-select
+            v-model="refreshMode"
+            class="la__refresh-select"
+            size="small"
+            data-testid="live-analysis-refresh-mode"
+          >
+            <el-option
+              v-for="item in REFRESH_OPTIONS"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
+        </div>
+        <el-button class="la__refresh" size="small" :loading="loading" @click="reload">
+          刷新
+        </el-button>
+      </div>
     </div>
 
     <!-- 场次列表：今天与历史共用同一张表，由日期筛选决定范围 -->
@@ -387,7 +404,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
@@ -436,7 +453,6 @@ const activeRow = ref(null)
 let loadSeq = 0
 let loadInFlight = null
 let pollTimer = null
-const POLL_INTERVAL_MS = 60 * 1000
 
 // ---------------- 历史场次的数据状态（local_only / 真实 40002） ----------------
 
@@ -588,14 +604,6 @@ const isTodayRange = computed(() => {
   return dateParams.value.startDate === today && dateParams.value.endDate === today
 })
 
-// 区间包含今天才需要自动刷新（正在播的场次结束时间/时长/状态都会变）
-const includesToday = computed(() => {
-  const today = todayText()
-  const { startDate, endDate } = dateParams.value
-  if (!startDate || !endDate) return false
-  return startDate <= today && endDate >= today
-})
-
 // 正在播：状态 LIVING 一律按直播中展示，结束时间与时长随现在变化
 const isLiveRow = (row) => String(row?.status || '').toUpperCase() === 'LIVING'
 
@@ -690,7 +698,6 @@ const handleDateChange = ({ period: nextPeriod, startDate, endDate }) => {
     customRange.value = [startDate, endDate]
   }
   page.value = 1
-  syncPolling()
   load(true)
 }
 
@@ -735,17 +742,31 @@ const formatDuration = (minutes) => {
   return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`
 }
 
-// ---------------- 含今天时的 60 秒自动刷新 ----------------
+// ---------------- 自动刷新档位（默认手动；接口数据未完善，不再固定 60 秒） ----------------
 
-// 页面切到后台不轮询；上一轮未返回时 load() 复用在途请求，不会叠发
-const startPolling = () => {
-  stopPolling()
-  pollTimer = setInterval(() => {
-    if (document.hidden) return
-    load()
-  }, POLL_INTERVAL_MS)
+const REFRESH_STORAGE_KEY = 'qc_live_analysis_refresh_interval'
+const REFRESH_OPTIONS = [
+  { value: 'manual', label: '手动刷新', ms: 0 },
+  { value: '10m', label: '10 分钟', ms: 10 * 60 * 1000 },
+  { value: '30m', label: '30 分钟', ms: 30 * 60 * 1000 },
+]
+
+// 刷新页面后保留上次选择；脏值/隐私模式读不到时回落到手动
+const readRefreshMode = () => {
+  try {
+    const saved = localStorage.getItem(REFRESH_STORAGE_KEY)
+    return REFRESH_OPTIONS.some((item) => item.value === saved) ? saved : 'manual'
+  } catch {
+    return 'manual'
+  }
 }
 
+const refreshMode = ref(readRefreshMode())
+const refreshIntervalMs = computed(
+  () => REFRESH_OPTIONS.find((item) => item.value === refreshMode.value)?.ms || 0,
+)
+
+// 手动档不建定时器；页面切到后台时跳过本轮，回到前台补一次
 const stopPolling = () => {
   if (pollTimer) {
     clearInterval(pollTimer)
@@ -753,20 +774,34 @@ const stopPolling = () => {
   }
 }
 
-const syncPolling = () => {
-  if (includesToday.value) startPolling()
-  else stopPolling()
+const startPolling = () => {
+  stopPolling()
+  if (!refreshIntervalMs.value) return
+  pollTimer = setInterval(() => {
+    if (document.hidden) return
+    load()
+  }, refreshIntervalMs.value)
 }
 
+// 切档立即生效：只重建定时器，不额外触达接口（手动刷新不受间隔限制）
+watch(refreshMode, (value) => {
+  try {
+    localStorage.setItem(REFRESH_STORAGE_KEY, value)
+  } catch {
+    /* 隐私模式下写不进去不影响本次会话 */
+  }
+  startPolling()
+})
+
 const onVisibilityChange = () => {
-  if (document.hidden || !includesToday.value) return
-  // 回到前台补一次，避免看到过期数据（在途时复用在途请求）
+  if (document.hidden) return
+  // 回到前台补一轮，避免看到过期数据（在途时复用在途请求）
   load()
 }
 
 onMounted(() => {
   load()
-  syncPolling()
+  startPolling()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
@@ -847,8 +882,19 @@ onUnmounted(() => {
   color: var(--qc-ink-3);
 }
 
-.la__refresh {
+.la__refresh-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-left: auto;
+}
+
+.la__refresh-select {
+  width: 108px;
+}
+
+.la__refresh {
+  margin-left: 0;
 }
 
 .la__alert {
