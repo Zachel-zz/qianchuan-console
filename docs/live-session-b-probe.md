@@ -1,17 +1,21 @@
 # 直播场次指标（B）探针步骤与判断表
 
 > 目的：用运行机真实返回回答三个问题，**不猜字段**：
-> ① `report/uni_promotion/config/get` 是否声明了 room 维度与当前 metrics；
-> ② B 对 T-1 / T-7 换 `data_period` 三档是否有值；
-> ③ `report/today_live/room/config|data` 修正参数后能否拿到今日场次指标。
+> ① `report/uni_promotion/config/get` 声明了哪些消耗/GMV/ROI 字段与单位；
+> ② B 按 SDK（顶层 `room_id`、不传 `data_period`、metrics 取声明）能否拿到非 0；
+> ③ `report/today_live/room/config|data` 按 SDK 精确参数能否拿到今日场次指标。
 >
 > 全部只读：探针不改库、不建表、不触发同步、不改配置。
 
 ## 0. 结论先行（2026-12-20 运行机实测）
 
-1. `uni_promotion` 五个 topic 的 `dimensions` **都没有 `room_id`** → B 按 `room_id` 取场次指标不可得，
-   `zero_cost` 不是「当天没投放」，是维度不被支持；场次消耗/GMV 继续用本地小时快照估算并标 `estimate`。
-   12-19 场次 `7720982503498435362` 三档 `data_period` 均返回 1 行全 0，本地估算 2664.59 元。
+1. **旧结论已作废（契约 v1.3 §9.5.3）**：「五个 topic 没有 `room_id` 维度 → 不能按 room_id 取数 /
+   该维度不被支持」是跨接口外推。正确表述：① `report/uni_promotion/data/get` 没有 `room_id` 维度
+   → 该接口不能拆场次；② 场次级有官方专接口 `dimension_data/room/get`，`room_id` 为**顶层必填**
+   → 「不能按 room_id」为假；③ 返回 1 行全 0 推不出「维度不支持」。
+   B 已收口为：顶层 `room_id`、**不传 `data_period`**、metrics 取 `config/get` 声明并换算单位；
+   全 0 按 §9.5.4 五步记录原因，不写「维度不支持」。12-19 场次 `7720982503498435362`
+   本地估算 2664.59 元，仍需按五步第 5 步小时桶交叉验证，不能与本机估算互证。
 2. 人群 `dimension=["CITY"]` 被接受（标量被 40000 拒）；已下播场次返回 0 行。
 3. 商品 `fields` 必填；已下播场次 0 行。**2026-12-20 20:55 与 21:10 两次复测，4 个账户各自的
    LIVING 场次商品/人群仍全部 0 行**（第 5 个账户当天无在播），因此「仅直播中可采」
@@ -35,24 +39,30 @@
 
    想一次跑全部账户就去掉 `--advertiser-id`；只想跑场次/权限、不跑 B 就加 `--no-b`。
 3. 日志里重点找这几段（脚本标题固定，可直接搜索）：
-   - `--- report/uni_promotion/config/get  data_topic=OVERALL_ROI_LIVE_AWEME ---`
-   - `--- B data_period 三档实测  room_id=... ---`（固定对照场次 7720982503498435362）
-   - `--- T-1/T-7 data_period 三档 ---`（本轮新增，对 T-1 / T-7 各最多 4 场）
-   - `--- report/today_live/room/config/get  room_id=... ---` 与紧跟的 `data/get`
+   - `--- B 指标声明（report/uni_promotion/config/get） advertiser_id=... ---`
+     （看 topics / 选中字段 / 单位换算 / 声明未命中；这是 B metrics 的唯一来源）
+   - `--- B dimension_data/room  room_id=... ---`
+     （看请求参数里是否有顶层 `room_id`、**没有** `data_period`、metrics 是否与声明一致；
+     全 0 时看 `§9.5.4 五步归因` 的 step1~step5）
+   - `--- report/today_live/room/config/get ... ---` 与紧跟的
+     `--- report/today_live/room/data/get ... ---`（看 SDK 必填四件套与 order_by 形状）
+   - `--- 场次画像参数探针 room_id=... ---`
+     （`room/user` 只看 `dimension_json_array`；标量那条只是降级留证；`product_list` 只看
+     `sdk_fields_page`；`room/data` 看 `sdk_object` / `empty_array`）
 4. 回传时保留 **code / message / 字段名 / 行数 / 数值**，不要只发结论。
 
 ## 2. 判断表（按输出特征判，不看文档猜测）
 
 | # | 输出特征（原文） | 结论 | 下一步 |
 |---|---|---|---|
-| 1 | `config/get` 对应 topic `code=0`，且该 topic 的 `dimensions` 里**有** `room_id`，`metrics` 里**有** `stat_cost_for_roi2` / `total_pay_order_gmv_for_roi2`，并带 `unit` | room 维度已被该 topic 声明，字段名可用 | 继续看第 3/4 行；单位以声明为准写入口径文档 |
-| 2 | `config/get` 的 `dimensions` **没有** `room_id`，或 `metrics` 里没有上述字段 | B 的 room 维度/字段不在声明里，现在的全 0 不能解释为「当天没投放」 | 停止用未声明字段；把声明原文回传后按声明替换字段，**不猜** |
-| 3 | 同一历史 room，`ALL_DATA` 有行且消耗>0，`OVER_ALL_DATA` 有行但全 0，`UNI_DATA` 同 | **分区值（data_period）导致全 0** | 把 `REPORT_DATA_PERIOD` 改成 `ALL_DATA` 后重启后端，再核对同一场 |
-| 4 | 三档都被接受（`code=0`）且有行，但三项指标全 0 | 该场在该分区确实没有全域投放，或字段口径不匹配 | 用第 1 行的声明字段复核；仍无值就保持「—」并标 zero_cost，**不写 0** |
-| 5 | 三档返回参数错误（如 `400153` / `40000`，message 提到 `data_period`） | 该接口不接受 `data_period` | 保持现有「去掉参数重试」逻辑；把 code/message 原文回传 |
-| 6 | T-1 / T-7 三档有行且非 0，12-19 场次仍全 0 | 12-19 那场本身无全域投放或窗口不对 | 对比窗口：`start_time`/`end_time` 用 today_live detail 的实际开播/关播；窗口不一致先修窗口 |
-| 7 | `today_live/room/config/get` `code=0`，`ROOM_FLOW_PERFORMANCE` 声明里有消耗字段；`data/get` `code=0` 且有行 | 今日大屏指标可用 | 按声明字段接入今日指标，仍只在非 0 时展示 |
-| 8 | `today_live/room/data/get` 返回 `40000`，message 指向 `order_by` / 参数 | 参数形状不被接受 | 以日志里 `orderByShape` 被接受的形状为准，改请求参数（脚本会两种形状都试） |
+| 1 | `config/get` 对应 topic `code=0`，`metrics` 里**有**消耗/GMV/ROI 语义字段并带 `unit` | 字段声明可用；B 会只发这些字段并按 `unit` 换算 | 看 B 段请求参数与 `units`；声明原文留档 |
+| 2 | `config/get` 的 `metrics` 里**没有**消耗/GMV/ROI 任一字段 | 按「声明里没有就不发」，B 不发请求、不写 0 | 把声明原文回传；**不猜字段**，也不写「维度不支持」 |
+| 3 | B 请求参数里出现 `data_period` | 不符合 SDK（该接口未声明此参数） | 删掉该参数；本仓库 B 已固定不传 |
+| 4 | `rows=0`（`code=0`） | `empty`：平台返回 0 行，不是 0 消耗 | 看 `diagnosis.step4Rows`，保持「—」 |
+| 5 | `rows≥1` 但消耗/GMV/订单全 0 | `zero_cost`：按 §9.5.4 五步记录原因 | 看 `diagnosis.step1~step5`；补第 5 步小时桶交叉验证，**不写「维度不支持」「当天没投放」** |
+| 6 | 第 5 步小时桶汇总非 0、单场仍 0 | 差异需能被小时边界解释 | 对比窗口：`start_time`/`end_time` 用 today_live detail 的实际开播/关播；窗口不一致先修窗口 |
+| 7 | `today_live/room/config/get` `code=0`，`ROOM_FLOW_PERFORMANCE` 声明里有消耗/GMV/ROI；`data/get` `code=0` 且有行 | 今日大屏指标可用 | 按声明字段接入今日指标，仍只在非 0 时展示 |
+| 8 | `today_live/room/data/get` 返回 `40000`，message 指向 `order_by` | SDK 对象数组形状未被接受 | 看日志 `orderByShape`：唯一降级是 `empty_array`；仍失败就按原文回传，不再试字符串/省略 |
 
 ## 3. 今日场次商品 / 人群（12-20 是否真的取到）
 
@@ -95,17 +105,17 @@
 
 结论与代码对齐：
 
-- 人群固定**第一条**就用 `dimension=["CITY"]`（`AUDIENCE_DIMENSION_SHAPES` 首位），标量只作兜底；
-  不再每次都先打一次必然失败的标量请求。
+- 人群业务链路**只发 SDK 数组形状** `dimension=["CITY"]`，不传 `fields`；探针保留数组形状 +
+  一次标量降级（`fallback=true`，仅记录平台拒绝原文，业务不使用）。
 - `rows=0` 标 `empty`，文案「平台返回 0 行；该场已结束，人群明细可能仅直播中可采…不计为 0 人」。
 - 商品：`fields` 必填（不带 fields 报 `code=40000 fields: parameter "fields" is required, but missing`），
-  **已删除「去掉 fields 重试」**，同步只带 fields 打一次；已结束场次 0 行按「仅直播中可采」提示。
-  注意：2026-12-20 20:55 复测的 4 场 LIVING 也全部 0 行（见 3.8），该提示只是保守措辞，
-  **不代表直播中一定能采到**。
+  同步与探针都**只发带 fields + page/page_size 的 SDK 形状**，不再试「去掉 fields」；
+  已结束场次 0 行按「仅直播中可采」提示。注意：2026-12-20 20:55 复测的 4 场 LIVING 也全部 0 行
+  （见 3.8），该提示只是保守措辞，**不代表直播中一定能采到**。
 
-## 3.6 B 换路径：uni_promotion 没有 room_id 维度（2026-12-20 实测）
+## 3.6 B 场次级：旧结论作废（contract v1.3 §9.5.3）
 
-`report/uni_promotion/config/get` 五个 topic 的 `dimensions` 并集：
+`report/uni_promotion/config/get` 五个 topic 的 `dimensions` 并集（2026-12-20 实测）：
 
 ```
 ad_id, ad_name, anchor_icon, anchor_id, anchor_name, anchor_show_id,
@@ -113,9 +123,19 @@ qianchuan_product_id, qianchuan_product_name, qianchuan_product_info,
 range_stat_time_hour, room_icon, room_name, stat_time_day, ...
 ```
 
-**没有任何 topic 声明 `room_id`**。因此 `dimension_data/room/get` 传 `room_id` 只能拿到 1 行，
-且 `ALL_DATA / OVER_ALL_DATA / UNI_DATA` 三档对 7 场历史场次全部 `zero_cost` —— 不是分区值问题，
-也不是字段名问题，是该维度不被支持。
+**确实没有任何 topic 声明 `room_id`**，但这只能推出「`report/uni_promotion/data/get` 不能按场次拆」，
+**推不出「`dimension_data/room/get` 不能用」**：
+`dimension_data/room/get` 的 `room_id` 是**顶层必填请求参数**（SDK `QianchuanReportUniPromotionDimensionDataRoomGetV10Api`），
+不是维度。旧文「传 room_id 只能 1 行全 0 → 该维度不被支持 → uni_promotion 不能按 room_id 取场次级指标」
+**作废**。
+
+收口后的 B：
+
+- 顶层 `room_id`；**不传 `data_period`**（SDK 未声明该接口有该参数）；
+- `metrics` 读 `config/get` 的 `metrics[].field/unit`，按消耗/GMV/ROI 语义选字段，声明里没有就不发；
+- 单位按声明换算；`order_field` 用声明内命中的消耗字段；
+- 全 0 按 §9.5.4 五步记录（声明 → 不带 data_period → 窗口 → 行数/零值 → 小时桶交叉验证），
+  **不得写「维度不支持」**，也不得用 0 当真实值。
 
 替代探针（`report/uni_promotion/data/get`）会依次跑：
 
@@ -139,9 +159,10 @@ range_stat_time_hour, room_icon, room_name, stat_time_day, ...
 - `ROOM_PRODUCT_LIST`：dimensions 含 `product_id`、`room_id` 等；**该主题禁止传 `room_id`**
   （`code=40000 数据主题【直播间商品列表】的维度字段禁止传入room_id`）。
 
-`data/get` 的 `order_by` 三种形状由探针逐个打：省略 / 字符串数组 / 对象数组；同时打印
-`code / count / request_id / data_keys / 首条 sample / 实际参数`。实测三种里只有对象数组形状正确，
-且排序字段必须是本主题 metrics/dimensions 内的字段（见 3.8）；裸字符串与字符串数组都会被 40000 拒。
+`data/get` 的 `order_by` 现在只按 SDK 形状调用：对象数组 `[{"field": 声明字段, "type": 2}]`；
+若被 40000/400153 拒绝，唯一降级是空数组 `[]`（必填空传）并记录失败原因，
+不再试省略/字符串/`type=1`/不带 type 等形状。排序字段必须在本主题 metrics/dimensions 内；
+`ROOM_PRODUCT_LIST` 不传 `room_id`（声明里有也不传）。
 
 ## 3.8 2026-12-20 20:55 复测：修正探针本身的问题
 
@@ -149,7 +170,7 @@ range_stat_time_hour, room_icon, room_name, stat_time_day, ...
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
-| `today_live/room/data/get` 仍传 `dimensions=["room_id"]`、旧 metrics、`order_by` 字符串 | `_print_today_room_report` 旧函数硬编码 `room_id`，且从 config 节点名（`board_traffic_source`/`board_product_list`）匹配不到 `ROOM_FLOW_PERFORMANCE`/`ROOM_PRODUCT_LIST`，退回旧候选指标 | 已删除该旧函数；统一走 `live_audience_service.probe_room_board`（config 声明维度 + 3 种 order_by + 实际参数） |
+| `today_live/room/data/get` 仍传 `dimensions=["room_id"]`、旧 metrics、`order_by` 字符串 | `_print_today_room_report` 旧函数硬编码 `room_id`，且从 config 节点名（`board_traffic_source`/`board_product_list`）匹配不到 `ROOM_FLOW_PERFORMANCE`/`ROOM_PRODUCT_LIST`，退回旧候选指标 | 已删除该旧函数；统一走 `live_audience_service.probe_room_board`（config 声明维度/指标 + SDK order_by + 空数组降级 + 实际参数） |
 | 替代路径只打「没有可用的对照场次，未调用」 | 账户 2 没有 12-19 固定对照场次 | 已加回退：无固定对照时取本地当天（优先 LIVING）最近一场，仍打印窗口 |
 | 账户 1 替代路径报 `name 'live_analysis_service' is not defined` | 脚本导入别名是 `svc` | 已改为 `svc.probe_room_metric_dimensions` |
 
@@ -177,7 +198,7 @@ dimensions 仍不能带 `room_id`。
 结论：这两个接口对这些账户/场次在**直播中同样返回 0 行**，「仅直播中可采」不成立或不是唯一条件；
 不能推断成 0 个商品/0 人。5 分钟快照保留（无害），但要等有数据的账户/场次才能验证。
 
-## 3.9 2026-12-20 21:10 复测：B 四策略被 order_by 提前拦住
+## 3.9 2026-12-20 21:10 复测：B 四策略被 order_by 提前拦住（历史，已由 3.10 取代）
 
 四个策略（room_id=7720982503498435362，12-19 窗口 19:55:31~次日 00:38:39，
 本地快照差分估算 2664.59 元）全部返回：
@@ -207,8 +228,8 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 | product | 省略 / 字符串数组 | `required` / `Field must be set to object` |
 | product | `[{"type":2,"field":"live_cost_per_product"}]` | `40000 参数错误`（无细节） |
 
-所以 dimension 用 `product_id`、不传 `room_id` 是对的（已不再报「维度禁止 room_id」），
-当前唯一卡点是 `order_by` 对象结构；已追加 `type=1`、不带 `type` 两种形状。
+所以 dimension 用 `product_id`、不传 `room_id` 是对的（已不再报「维度禁止 room_id」）；
+`order_by` 对象结构当时未定论，已在 3.10 收口为「SDK 对象数组 + 空数组降级」，不再追加 `type=1` 等形状。
 
 同轮商品/人群：5 个账户都跑了探针，其中 4 个账户各 1 场 LIVING
 （1721805372122123 / 7721355305740765952 20:03、1750433182156815 / 7721351848728267560 19:48、
@@ -223,8 +244,43 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 `40000 parameter "dimension" is required, but missing` 拒，
 对象数组被 `40000 0: value is not one of the allowed values ... correct is AGE, CITY, GENDER` 拒。
 
+## 3.10 2026-12-20 契约 v1.3 收口（本次）
+
+本次不再扩大探针矩阵，按 SDK 契约固定形状：
+
+- **B（`dimension_data/room/get`）**
+  - 顶层 `room_id`；`start_time` = detail 实际开播，`end_time` = 平台 `end_time`（FINISH）或 now；
+  - **不传 `data_period`**，也不再跑 `ALL_DATA / OVER_ALL_DATA / UNI_DATA` 三档；
+  - B 段先打印 `report/uni_promotion/config/get` 的 `topics / 选中字段 / 单位换算 / 声明未命中`；
+    请求 `metrics` 与声明一致；全 0 打印 §9.5.4 五步归因。
+- **今日大屏（`report/today_live/room/config|data`）**
+  - config 只传 `advertiser_id + data_topics`（两个枚举）；
+  - data 传 `data_topic / dimensions(string[]) / metrics(string[]) / filters([]) /
+    start_time / end_time / order_by(object[]) / page=1 / page_size=100`；
+  - 无 `data_period`、无顶层 `room_id`；`ROOM_PRODUCT_LIST` 不传 `room_id`；
+  - `order_by` 只打 `sdk_object`，被拒时降级 `empty_array` 并记录原因。
+- **场次画像**
+  - `room/user`：`dimension=["CITY"]`（`dimension_json_array`）打一次；标量仅 `fallback=true` 留证；
+  - `product_list`：`fields + page/page_size` 的 `sdk_fields_page` 打一次，不再试不带 fields。
+
+**下一次运行机探针该看哪几段**（按顺序）：
+
+1. `--- B 指标声明（report/uni_promotion/config/get） ... ---`
+   → 看 `topics` 是否 `code=0`、选中字段是否覆盖消耗/GMV/ROI、`missing` 是否有核心项；
+2. `--- B dimension_data/room  room_id=... ---`
+   → 看请求参数无 `data_period`、有顶层 `room_id`、`metrics` 与声明一致；
+   全 0 看 `§9.5.4 五步归因`，特别看 `step4Rows.status` 与 `step5CrossCheck`；
+3. `--- report/today_live/room/config/get ... ---` + `--- report/today_live/room/data/get ... ---`
+   → 看 `data_topics` 两个枚举、`filters=[]`、`order_by` 形状与 `page_size=100`；
+4. `--- 场次画像参数探针 room_id=... ---`
+   → `room/user` 只看 `dimension_json_array` 是否 `code=0`；`product_list` 只看 `sdk_fields_page`；
+   `room/data` 只看 `sdk_object` 是否被接受，失败时看 `empty_array` 的原文。
+
+判断口径：只有非 0 才叫可用；`empty` 与 `zero_cost` 都不是 0 值，页面继续显示「—」。
+
 ## 4. 边界（不得违反）
 
 - 探针只打印原文，不做 0 推断；任何字段是否可用，以 `code/message/字段名/行数` 为准。
 - 页面指标只有「非 0」才展示数值；`zero_cost` / `no_rows` 一律显示「—」，原始 0 只留在 `platformRaw` 作证据。
 - 不因为「文档没写」推断平台不支持；也不因为「返回 0」推断字段错误。
+- B 全 0 时**不得写「维度不支持」**；只能按契约 §9.5.4 五步记录到哪一步、还缺哪一步。

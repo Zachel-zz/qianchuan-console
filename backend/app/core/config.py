@@ -68,9 +68,12 @@ class Settings(BaseSettings):
     qc_access_token: str = ""
     qc_token_file: str = ""
 
-    # 报表分区（report/uni_promotion/data/get 必填参数 data_period）：
+    # 报表分区（report/uni_promotion/data/get 的 data_period 是可选参数，SDK 未标必填；
+    # 且 Javadoc 注明仅当 adlab_scene=OVERALL_PROJECT 时支持传入）：
     # OVER_ALL_DATA=乘方期间（升级后当前口径）；UNI_DATA=全域期间（升级前历史）；
-    # ALL_DATA=两阶段合并，合并后 ROI 无业务意义，因此不作为默认值，只能在明确需要时显式选择。
+    # ALL_DATA=两阶段合并（默认值，不传即取它），合并后 ROI 无业务意义，
+    # 因此不作为本仓库默认值，只能在明确需要时显式选择。
+    # 注意：report/uni_promotion/dimension_data/room/get 的 SDK 参数表未声明该参数，B 不传。
     report_data_period: str = "OVER_ALL_DATA"
 
     # 新建商品计划走哪个千川写接口：
