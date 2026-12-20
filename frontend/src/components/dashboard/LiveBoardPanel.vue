@@ -7,7 +7,7 @@
           <QcUnavailable
             v-if="boardUnavailable"
             :value="null"
-            :reason="board.notes?.reason || '本次取数超时或失败，且该账户范围还没有成功过的数据'"
+            :reason="unavailableReason"
             kind="snapshot"
           />
           <template v-else>{{ rooms.length }} 个直播间</template>
@@ -15,14 +15,19 @@
         <span v-if="selectedIds.length" class="live-board__filter-note">
           已选 {{ rooms.length }}/{{ allRooms.length }}
         </span>
+        <!-- 顶部只留「最近更新」；每张卡的更新时间写在卡片内，不再有整屏「下次自动刷新 30s」 -->
         <span class="live-board__meta">
+          <span v-if="mode === 'legacy'" class="live-board__legacy" :title="legacyReason">
+            已回退整屏刷新 ·
+          </span>
+          <template v-else>按账户独立刷新 · </template>
           状态探测 {{ statusProbeText }} · 素材快照 {{ sampleText }}
-          <template v-if="board.generatedAt"> · 数据截至 {{ formatUtcDateTime(board.generatedAt) }}</template>
+          <template v-if="globalUpdatedAt"> · 最近更新 {{ clockText(globalUpdatedAt) }}</template>
         </span>
       </div>
       <div class="live-board__actions">
         <span
-          v-if="roundSkip"
+          v-if="roundSkip && mode === 'legacy'"
           class="live-board__skip"
           data-testid="live-board-round-skip"
         >
@@ -36,7 +41,7 @@
             <el-icon class="live-board__skip-help"><InfoFilled /></el-icon>
           </el-tooltip>
         </span>
-        <span class="live-board__countdown">{{ countdownText }}</span>
+        <span v-if="mode === 'legacy'" class="live-board__countdown">{{ countdownText }}</span>
         <el-popover placement="bottom-end" :width="440" trigger="click" popper-class="lb-caliber-pop">
           <template #reference>
             <el-button size="small" text>数据口径</el-button>
@@ -59,23 +64,30 @@
             </ul>
           </div>
         </el-popover>
-        <el-button size="small" :icon="Refresh" :loading="loading" @click="load(true)">刷新</el-button>
+        <el-button size="small" :icon="Refresh" :loading="refreshingAny" @click="manualRefreshAll">刷新</el-button>
       </div>
     </div>
 
     <el-alert
-      v-if="errorMessage"
+      v-if="globalError"
       class="live-board__alert"
       type="warning"
       :closable="false"
       show-icon
       :title="alertTitle"
-      :description="errorMessage"
+      :description="globalError"
     />
 
     <div class="panel__body">
-      <div v-if="loading && !rooms.length" v-loading="true" class="live-board__loading">
-        正在汇总在播直播间…
+      <!-- 首屏账户列表还没回来：先给骨架卡，不做整屏 loading，也不冒充「没有直播间」 -->
+      <div v-if="!cards.length && !accountsState.loaded" class="live-board__grid">
+        <article v-for="n in 2" :key="n" class="lb-card lb-card--pending">
+          <div class="lb-skeleton__bar lb-skeleton__bar--title" />
+          <div class="lb-skeleton__bar" />
+          <div class="lb-skeleton__bar lb-skeleton__bar--short" />
+          <div class="lb-skeleton__bar" />
+          <p class="lb-card__skeleton-text">正在读取在播账户…</p>
+        </article>
       </div>
 
       <div v-else-if="!rooms.length" class="live-board__empty">
@@ -119,18 +131,24 @@
           v-for="room in rooms"
           :key="room.advertiserId"
           class="lb-card"
-          :class="{ 'lb-card--budget': room.budgetExhausted }"
+          :class="{
+            'lb-card--budget': room.budgetExhausted,
+            'lb-card--ended': room._endedAt,
+            'lb-card--stale': room._stale && !room._endedAt,
+            'lb-card--pending': !room._hasData,
+          }"
         >
           <header class="lb-card__head">
             <div class="lb-card__ident">
               <RoomAvatar
                 :src="room.awemeAvatar || room.roomAvatar"
-                :name="room.roomTitle || room.anchorName || room.advertiserName"
+                :name="room.roomTitle || room.anchorName || room.awemeName || room.advertiserName"
               />
               <div class="lb-card__ident-text">
                 <div class="lb-card__name">{{ room.advertiserName || '未知账户' }}</div>
                 <div class="lb-card__sub">
-                  {{ room.anchorName || '未取到主播名' }} · {{ maskAccountId(room.advertiserId) }}
+                  {{ room.anchorName || room.awemeName || '未取到主播名' }} ·
+                  {{ maskAccountId(room.advertiserId) }}
                 </div>
               </div>
             </div>
@@ -149,19 +167,59 @@
               本场跨天 · 已含昨日
             </el-tag>
             <el-tag
-              v-if="room.staleRefresh"
+              v-if="room._endedAt"
               type="info"
               effect="plain"
               size="small"
-              :title="
-                room.retainedReason === 'not_in_rooms'
-                  ? '本轮大屏返回里没有这个账户（已下播或停止投放），按你的要求保留卡片与上一轮数据'
-                  : '本次刷新该账户读取失败，卡片保留上一次成功的数据'
-              "
+              title="账户已不在在播列表：卡片保留 2 分钟灰态后再移出，避免突然消失"
             >
-              {{ room.retainedReason === 'not_in_rooms' ? '本轮未返回 · 保留上轮数据' : '本轮未更新' }}
+              已下播
             </el-tag>
           </header>
+
+          <!-- 每张卡自己的更新时间 / 过期 / 冷却：某张卡慢或失败只影响这张卡，不整屏 loading -->
+          <div class="lb-card__freshness">
+            <span v-if="room._updatedAt" class="lb-card__updated">
+              更新于 {{ clockText(room._updatedAt) }}
+            </span>
+            <span v-else class="lb-card__updated lb-card__updated--pending">尚未更新</span>
+            <el-tag
+              v-if="room._stale && !room._endedAt"
+              type="warning"
+              effect="plain"
+              size="small"
+              :title="staleTitle(room)"
+            >
+              数据可能过期
+            </el-tag>
+            <el-tag
+              v-if="cooldownText(room)"
+              type="info"
+              effect="plain"
+              size="small"
+              :title="room._cooldownReason || '后端本轮跳过该账户，稍后自动重试'"
+            >
+              {{ cooldownText(room) }}
+            </el-tag>
+            <span v-if="room._inFlight" class="lb-card__refreshing">刷新中…</span>
+          </div>
+
+          <template v-if="!room._hasData">
+            <div class="lb-card__skeleton">
+              <div class="lb-skeleton__bar" />
+              <div class="lb-skeleton__bar lb-skeleton__bar--short" />
+              <div class="lb-skeleton__bar" />
+            </div>
+            <p class="lb-card__skeleton-text">
+              <template v-if="room._error">
+                首次取数失败：{{ room._error }}，下一轮自动重试
+              </template>
+              <template v-else>
+                等待首次刷新（按该账户开播秒数错峰，之后每 60 秒一次）…
+              </template>
+            </p>
+          </template>
+          <template v-else>
 
           <div v-if="budgetUsageOf(room) !== null" class="lb-card__gauge">
             <BudgetGauge :usage="budgetUsageOf(room)" :budget="room.dailyBudget" />
@@ -268,7 +326,7 @@
                   </span>
                 </el-tooltip>
               </span>
-              <el-radio-group v-model="materialSort" size="small" @change="load(true)">
+              <el-radio-group v-model="materialSort" size="small" @change="manualRefreshAll">
                 <el-radio-button label="cost">按消耗</el-radio-button>
                 <el-radio-button label="roi">按 ROI</el-radio-button>
               </el-radio-group>
@@ -289,6 +347,7 @@
             </li>
           </ul>
           <p v-if="room.errors?.length" class="lb-card__error">{{ room.errors.join('；') }}</p>
+          </template>
         </article>
         </div>
       </div>
@@ -320,7 +379,7 @@ import { useRouter } from 'vue-router'
 import { ArrowRight, InfoFilled, Refresh, VideoCamera } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
-import { fetchLiveBoard } from '@/api/modules/ops'
+import { fetchLiveBoard, fetchLiveBoardAccounts, fetchLiveBoardRoom } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import BudgetGauge from '@/components/common/BudgetGauge.vue'
 import QcUnavailable from '@/components/common/QcUnavailable.vue'
@@ -369,37 +428,186 @@ const MISSING_LABELS = {
   topMaterials: '素材排行',
 }
 
-// 接口数据产生节奏：状态 60s 一次、素材累计快照 300s 一次；
-// 页面按 30s 轮询，服务端有 45s 整份响应缓存，命中缓存时不会额外打千川接口。
-const POLL_INTERVAL_MS = 30 * 1000
+// 刷新节奏：每张卡各自 60 秒；账户列表 60 秒；手动刷新每张间隔约 1 秒错峰
+const CARD_INTERVAL_MS = 60 * 1000
+const ACCOUNTS_INTERVAL_MS = 60 * 1000
+const MANUAL_STAGGER_MS = 1000
+const RESUME_STAGGER_MS = 400
+// 下播账户保留 2 分钟灰态，避免卡片突然消失
+const ENDED_KEEP_MS = 2 * 60 * 1000
+// 回退整屏模式仍按 30 秒轮询：服务端有 45 秒整份缓存，命中缓存不额外打千川接口
+const LEGACY_POLL_MS = 30 * 1000
 
+// 刷新模式：per-account = 按账户独立刷新；legacy = 新接口未就绪时回退旧整屏接口
+const mode = ref('per-account')
+const legacyReason = ref('')
+// 仅回退整屏模式使用：保留旧 board 结构给顶部/空态/口径文案
 const board = ref({ rooms: [], liveCount: 0, notes: {}, generatedAt: null, skipped: [] })
+// 每账户一张卡：卡片对象本身也是 room 数据载体（就地合并，DOM 不重建）
+const cards = ref([])
+const accountsState = ref({ loaded: false, error: '', refreshedAt: null, stale: false })
 const materialSort = ref('cost')
 const loading = ref(false)
 const errorMessage = ref('')
+const countdown = ref(0)
+// 回退整屏模式的后端「本轮跳过 / 冷却」信息（按账户模式下冷却落在每张卡上）
+const roundSkip = ref(null)
+let tickTimer = null
+let accountsNextAt = 0
+let accountsInFlight = null
+let legacyNextAt = 0
+let legacyInFlight = null
+let lastFetchAt = 0
+// 冷却结束前不再自动发请求，避免在限流期继续打接口（仅回退整屏模式）
+let nextAllowedAt = 0
+let requestSeq = 0
+let manualPending = 0
+let manualOk = 0
+let manualFailed = 0
+
+// 开播时间的秒数：13:35:32 → 32，把该账户的 60 秒刷新对齐到每分钟 :32
+const startSecondOf = (startAt, advertiserId) => {
+  const match = String(startAt || '').match(/\d{1,2}:\d{2}:(\d{2})/)
+  if (match) return Number(match[1])
+  // 没有开播时间（未开播 / 字段缺失）时按账户号散列，避免所有卡挤在同一秒发请求
+  const text = String(advertiserId || '')
+  let hash = 0
+  for (let i = 0; i < text.length; i += 1) hash = (hash * 31 + text.charCodeAt(i)) % 60
+  return hash
+}
+
+// 下一次落在「每分钟第 phase 秒」的时刻（严格晚于 now），也就是该账户的首刷延迟
+const nextPhaseAt = (phase, now = Date.now()) => {
+  const second = (((Number(phase) || 0) % 60) + 60) % 60
+  const date = new Date(now)
+  date.setMilliseconds(0)
+  date.setSeconds(second)
+  let target = date.getTime()
+  if (target <= now) target += CARD_INTERVAL_MS
+  return target
+}
+
+// 后端时间字段（UTC ISO）转毫秒；解析不出来返回 0
+const parseTime = (value) => {
+  if (!value) return 0
+  const text = String(value)
+  const ms = Date.parse(/[zZ]|[+-]\d{2}:?\d{2}$/.test(text) ? text : `${text}Z`)
+  return Number.isNaN(ms) ? 0 : ms
+}
+
+// 只采信落在合理窗口内的 nextRefreshAt，避免时区不一致把下次刷新推到几小时后
+const nextRunFromServer = (value, phase) => {
+  const ms = parseTime(value)
+  const now = Date.now()
+  if (ms && ms > now + 1000 && ms <= now + 90 * 1000) return ms
+  return nextPhaseAt(phase, now)
+}
+
+// 新接口未上线（404/405/501）或超时：回退旧整屏接口，保证灰度期间页面可用
+const isFallbackError = (error) => {
+  const status = error?.response?.status
+  if (status === 404 || status === 405 || status === 501) return true
+  return error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT'
+}
+
+// 单卡冷却：兼容 { remainingSeconds, reason } / 纯数字 / cooldownSeconds 三种形态
+const readCooldown = (data) => {
+  const raw = data?.cooldown
+  const seconds = Number(
+    typeof raw === 'number'
+      ? raw
+      : raw?.remainingSeconds ?? raw?.seconds ?? data?.cooldownSeconds ?? data?.retryAfterSeconds,
+  )
+  const reason = String(
+    (typeof raw === 'object' ? raw?.reason : '') || data?.cooldownReason || data?.skipReason || '',
+  ).trim()
+  if (!Number.isFinite(seconds) || seconds <= 0) return null
+  return { seconds: Math.round(seconds), reason }
+}
+
+// 本地时间 HH:mm:ss：卡片只写「更新于」，不再出现整屏「数据截止」
+const clockText = (ms) => (ms ? new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }) : '—')
+
+const cooldownText = (card) =>
+  card._cooldownSeconds ? `本轮跳过，稍后重试（约 ${card._cooldownSeconds}s）` : ''
+
+const staleTitle = (card) => {
+  const at = card._updatedAt ? clockText(card._updatedAt) : '未知时间'
+  const reason = card._error || card._cooldownReason || '本次刷新未返回该账户'
+  return `${reason}；卡片保留 ${at} 的数据，其余卡不受影响`
+}
+
+const latestUpdatedAt = () =>
+  cards.value.reduce((max, card) => Math.max(max, card._updatedAt || 0), 0)
+
+// 建卡：账户列表字段先顶上，等该卡自己的单卡接口返回后再就地合并 room 数据
+const createCard = (account) => {
+  const phase = startSecondOf(account?.startAt, account?.advertiserId)
+  return {
+    advertiserId: String(account?.advertiserId || ''),
+    advertiserName: account?.advertiserName || '',
+    awemeId: account?.awemeId || '',
+    awemeName: account?.awemeName || '',
+    awemeAvatar: account?.awemeAvatar || '',
+    startAt: account?.startAt || '',
+    accountStatus: account?.status || '',
+    // 下划线字段是本卡的本地状态，不会与后端 room 字段重名
+    _phase: phase,
+    _hasData: false,
+    _updatedAt: 0,
+    _error: '',
+    _stale: false,
+    _cooldownUntil: 0,
+    _cooldownSeconds: 0,
+    _cooldownReason: '',
+    _endedAt: 0,
+    _inFlight: false,
+    _nextRunAt: nextPhaseAt(phase),
+    _manual: false,
+  }
+}
+
+const globalUpdatedAt = computed(() => latestUpdatedAt())
+const allRooms = computed(() => cards.value)
+
 // 服务端明确没有可用快照：页头计数与空态都不能显示 0 / 「没有在播」
-const boardUnavailable = computed(() => board.value?.hasSnapshot === false)
-// 横幅标题：回退快照时写清快照时间；没有快照时明确说「暂无可用快照」，不冒充上次数据
+const boardUnavailable = computed(() => {
+  if (mode.value === 'legacy') return board.value?.hasSnapshot === false
+  const anyData = cards.value.some((card) => card._hasData)
+  if (anyData) return false
+  return Boolean(accountsState.value.error) || cards.value.some((card) => card._error)
+})
+// 缺数原因：按账户模式下把失败账户的原因汇总成一句，不再冒充「直播间全空」
+const unavailableReason = computed(() => {
+  if (mode.value === 'legacy') {
+    return board.value.notes?.reason || '本次取数超时或失败，且该账户范围还没有成功过的数据'
+  }
+  const failed = cards.value.filter((card) => card._error)
+  if (failed.length) return `${failed.length} 个账户取数失败：${failed[0]._error}`
+  return accountsState.value.error || '本次取数超时或失败，且该账户范围还没有成功过的数据'
+})
+// 横幅标题：回退整屏模式沿用旧文案；按账户模式只报账户列表失败
 const alertTitle = computed(() => {
+  if (mode.value !== 'legacy') return '在播账户列表读取失败，已保留上一次数据'
   if (board.value?.hasSnapshot === false) return '暂无可用快照，请稍后重试'
   const at = board.value?.snapshotAt || board.value?.generatedAt
   return at
     ? `大屏刷新失败，展示 ${formatUtcDateTime(at)} 的上一次成功快照`
     : '大屏刷新失败，展示的是上一次成功的数据'
 })
-const countdown = ref(0)
-// 后端返回的「本轮跳过 / 冷却」信息：有值时页面提示并顺延下一次自动刷新
-const roundSkip = ref(null)
-let pollTimer = null
-let countdownTimer = null
-let lastFetchAt = 0
-// 冷却结束前不再自动发请求，避免在限流期继续打接口
-let nextAllowedAt = 0
-let requestSeq = 0
-let inFlight = null
+// 顶部横幅只报账户列表级失败；单卡失败写在卡片内，不整屏报警
+const globalError = computed(() => {
+  if (mode.value === 'legacy') return errorMessage.value
+  if (!accountsState.value.error) return ''
+  return cards.value.length
+    ? `在播账户列表读取失败：${accountsState.value.error}（卡片保留上一轮数据，下一分钟重试）`
+    : `在播账户列表读取失败：${accountsState.value.error}`
+})
+const refreshingAny = computed(
+  () => loading.value || cards.value.some((card) => card._inFlight),
+)
 
-const allRooms = computed(() => board.value.rooms || [])
-
+// 开播时间取状态变更口径字段 liveStartAt（无时区 UTC ISO），转毫秒用于排序；
 // 开播时间取状态变更口径字段 liveStartAt（无时区 UTC ISO），转毫秒用于排序；
 // 取不到（未开播/口径缺失）返回 null，排序时统一放最后
 const liveStartMs = (room) => {
@@ -410,14 +618,20 @@ const liveStartMs = (room) => {
   return Number.isNaN(ms) ? null : ms
 }
 
-// 取数仍然只有一份 board：选择只是在渲染层过滤 + 重排，不重新请求、不另算口径
+// 单卡还没返回数据时用账户列表的 startAt 兜底，取不到则放最后
+const cardStartMs = (card) => {
+  const fromRoom = liveStartMs(card)
+  return fromRoom === null ? parseTime(card?.startAt) || null : fromRoom
+}
+
+// 选择只是在渲染层过滤 + 重排，不重新请求、不另算口径
 const rooms = computed(() => {
   const ids = props.selectedIds || []
   if (!ids.length) {
     // 全部展示：按开播时间正序（开播越早越靠前），取不到开播时间的放最后
     return [...allRooms.value].sort((a, b) => {
-      const ta = liveStartMs(a)
-      const tb = liveStartMs(b)
+      const ta = cardStartMs(a)
+      const tb = cardStartMs(b)
       if (ta === null && tb === null) return 0
       if (ta === null) return 1
       if (tb === null) return -1
@@ -425,10 +639,21 @@ const rooms = computed(() => {
     })
   }
   // 选中若干直播间：按点击顺序展示
-  const byId = new Map(allRooms.value.map((room) => [room.advertiserId, room]))
-  return ids.map((id) => byId.get(id)).filter(Boolean)
+  const byId = new Map(allRooms.value.map((room) => [String(room.advertiserId), room]))
+  return ids.map((id) => byId.get(String(id))).filter(Boolean)
 })
-const skipped = computed(() => board.value.skipped || [])
+// 空态下列出取不到数据的账户：按账户独立刷新后，失败只落在对应卡片
+const skipped = computed(() => {
+  if (mode.value === 'legacy') return board.value.skipped || []
+  return cards.value
+    .filter((card) => card._error && !card._endedAt)
+    .map((card) => ({
+      advertiserId: card.advertiserId,
+      advertiserName: card.advertiserName,
+      reason: card._error,
+      reasonKind: 'error',
+    }))
+})
 const statusProbeText = computed(() =>
   board.value.statusProbeIntervalSeconds ? `${board.value.statusProbeIntervalSeconds}s` : '60s',
 )
@@ -654,18 +879,20 @@ const readRoundSkip = (data) => {
   }
 }
 
+/* ---------- 回退整屏模式：旧 /dashboard/live-board 轮询（新接口未就绪时） ---------- */
+
 const load = async (manual = false) => {
-  if (inFlight) {
+  if (legacyInFlight) {
     // 自动轮询在途时直接复用在途请求；手动刷新不能被它吞掉，
     // 等这一轮结束后再强制回源一次，保证点「刷新」一定有新结果。
-    if (!manual) return inFlight
+    if (!manual) return legacyInFlight
     try {
-      await inFlight
+      await legacyInFlight
     } catch {
       /* 上一轮失败已由它自己提示，这里继续发强制刷新 */
     }
   }
-  inFlight = (async () => {
+  legacyInFlight = (async () => {
     const seq = ++requestSeq
     loading.value = true
     try {
@@ -684,7 +911,7 @@ const load = async (manual = false) => {
       const skip = readRoundSkip(data)
       roundSkip.value = skip
       if (skip) {
-        const waitSeconds = skip.seconds > 0 ? skip.seconds : Math.round(POLL_INTERVAL_MS / 1000)
+        const waitSeconds = skip.seconds > 0 ? skip.seconds : Math.round(LEGACY_POLL_MS / 1000)
         nextAllowedAt = Date.now() + waitSeconds * 1000
       } else {
         nextAllowedAt = 0
@@ -697,13 +924,15 @@ const load = async (manual = false) => {
           skipped: data?.skipped || [],
           hasSnapshot: false,
         }
+        cards.value = []
         errorMessage.value = data?.notes?.reason || '暂无可用快照，请稍后重试'
-        emit('board-loaded', board.value)
+        emitBoard()
         if (manual) notifyRefresh(data)
         return
       }
       applyBoard(data)
       lastFetchAt = Date.now()
+      syncCardsFromLegacy()
       if (data?.stale) {
         // 回退快照：横幅写清快照时间，明细入口仍可用（快照里的未知条数照常显示）
         errorMessage.value =
@@ -714,8 +943,7 @@ const load = async (manual = false) => {
           ? '本次刷新有账户读取失败，已保留上一次成功的数据'
           : ''
       }
-      // 页面顶部的选择器 / 四个统计与卡片共用这一份 board，不另取数
-      emit('board-loaded', board.value)
+      emitBoard()
       if (manual) notifyRefresh(data)
     } catch (error) {
       if (seq !== requestSeq) return
@@ -730,8 +958,9 @@ const load = async (manual = false) => {
           hasSnapshot: false,
           stale: true,
         }
+        cards.value = []
         errorMessage.value = `暂无可用快照，请稍后重试（${describeApiError(error)}）`
-        emit('board-loaded', board.value)
+        emitBoard()
         if (manual) ElMessage.error(errorMessage.value)
         return
       }
@@ -739,55 +968,321 @@ const load = async (manual = false) => {
       if (manual) ElMessage.error(`刷新失败：${errorMessage.value}`)
     } finally {
       if (seq === requestSeq) loading.value = false
+      legacyNextAt = Math.max(Date.now() + LEGACY_POLL_MS, nextAllowedAt || 0)
+      if (manual) refreshCountdown()
     }
-    if (manual) refreshCountdown()
   })()
   try {
-    await inFlight
+    await legacyInFlight
   } finally {
-    inFlight = null
+    legacyInFlight = null
   }
 }
 
-// 下次自动刷新的时刻：常规按轮询周期，后端要求冷却时以冷却结束时间为准
-const nextPollAt = () =>
-  Math.max(lastFetchAt ? lastFetchAt + POLL_INTERVAL_MS : 0, nextAllowedAt || 0)
+// 回退整屏数据 -> 卡片：保持卡片对象引用，模板与按账户模式共用一套渲染
+const syncCardsFromLegacy = () => {
+  const prev = new Map(cards.value.map((card) => [String(card.advertiserId), card]))
+  const at = parseTime(board.value?.generatedAt) || Date.now()
+  const next = []
+  for (const room of board.value?.rooms || []) {
+    const id = String(room.advertiserId || '')
+    if (!id) continue
+    let card = prev.get(id)
+    if (card) {
+      prev.delete(id)
+    } else {
+      card = createCard({ advertiserId: room.advertiserId, advertiserName: room.advertiserName })
+    }
+    Object.assign(card, room)
+    card._hasData = true
+    card._updatedAt = at
+    card._error = ''
+    card._stale = Boolean(room.staleRefresh)
+    next.push(card)
+  }
+  cards.value = next
+}
 
-const refreshCountdown = () => {
-  const target = nextPollAt()
-  if (!target) {
-    countdown.value = Math.round(POLL_INTERVAL_MS / 1000)
+/* ---------- 回退判定 ---------- */
+
+// 新接口未就绪：直接切旧整屏接口（灰度期兜底），不清空已有卡片，不白屏
+const switchToLegacy = (reason) => {
+  if (mode.value === 'legacy') return
+  mode.value = 'legacy'
+  legacyReason.value = reason
+  accountsState.value = { ...accountsState.value, error: '' }
+  legacyNextAt = 0
+  load(true)
+}
+
+/* ---------- 按账户独立刷新 ---------- */
+
+// 账户列表每 60 秒刷新：新增在播账户建卡插入，下播账户保留 2 分钟灰态
+const loadAccounts = async () => {
+  if (accountsInFlight || mode.value !== 'per-account') return accountsInFlight
+  accountsInFlight = (async () => {
+    try {
+      const data = await fetchLiveBoardAccounts({}, { silent: true })
+      accountsState.value = {
+        loaded: true,
+        error: '',
+        refreshedAt: data?.refreshedAt || data?.serverTime || null,
+        stale: data?.stale === true,
+      }
+      applyAccounts(Array.isArray(data?.accounts) ? data.accounts : [])
+      accountsNextAt = Date.now() + ACCOUNTS_INTERVAL_MS
+      emitBoard()
+    } catch (error) {
+      // 新接口不存在 / 超时：回退旧整屏接口，保证灰度期间页面可用
+      if (isFallbackError(error)) {
+        switchToLegacy(`按账户接口暂不可用（${describeApiError(error)}）`)
+        return
+      }
+      // 其它失败：保留现有卡片，下一分钟再试，不清空页面
+      accountsState.value = { ...accountsState.value, error: describeApiError(error) }
+      accountsNextAt = Date.now() + ACCOUNTS_INTERVAL_MS
+      emitBoard()
+    } finally {
+      accountsInFlight = null
+    }
+  })()
+  return accountsInFlight
+}
+
+const applyAccounts = (accounts) => {
+  const now = Date.now()
+  const prev = new Map(cards.value.map((card) => [String(card.advertiserId), card]))
+  const next = []
+  for (const account of accounts) {
+    const id = String(account?.advertiserId || '')
+    if (!id) continue
+    const card = prev.get(id)
+    if (card) {
+      prev.delete(id)
+      // 仍在播：只更新账户信息，恢复可能存在的灰态；数据仍由该卡自己的计时刷新
+      card.advertiserName = account.advertiserName || card.advertiserName
+      card.awemeId = account.awemeId || card.awemeId
+      card.awemeName = account.awemeName || card.awemeName
+      card.awemeAvatar = account.awemeAvatar || card.awemeAvatar
+      card.startAt = account.startAt || card.startAt
+      card.accountStatus = account.status || card.accountStatus
+      card._endedAt = 0
+      next.push(card)
+    } else {
+      // 新在播账户：建卡后按它自己的开播秒数错峰首刷，不与其他卡同一秒
+      next.push(createCard(account))
+    }
+  }
+  for (const card of prev.values()) {
+    // 本轮没返回 = 下播 / 停止投放：保留 2 分钟灰态，避免卡片突然消失
+    if (!card._endedAt) card._endedAt = now
+    if (now - card._endedAt < ENDED_KEEP_MS) next.push(card)
+  }
+  cards.value = next
+}
+
+// 单卡刷新：失败/冷却只影响这张卡，保留上次成功数据并标「数据可能过期」
+const fetchCard = async (card, { manual = false } = {}) => {
+  if (mode.value !== 'per-account' || card._endedAt) return
+  // 手动批次里的卡由计时器到点触发，所以以卡上的 _manual 标记为准
+  const isManual = manual || card._manual === true
+  if (card._inFlight) {
+    // 在途不发：同一张卡不叠加请求
+    if (isManual) finishManual(card)
     return
   }
-  countdown.value = Math.max(0, Math.round((target - Date.now()) / 1000))
+  card._inFlight = true
+  try {
+    const data = await fetchLiveBoardRoom(
+      {
+        advertiserId: String(card.advertiserId),
+        material_sort: materialSort.value,
+        material_limit: 20,
+        ...(isManual ? { refresh: true } : {}),
+      },
+      { silent: true },
+    )
+    const room = data?.room && typeof data.room === 'object' ? data.room : null
+    if (room) {
+      // 就地合并：卡片对象引用不变，DOM 不重建、滚动位置不丢
+      Object.assign(card, room)
+      card._hasData = true
+      card._updatedAt = parseTime(data?.refreshedAt || data?.serverTime) || Date.now()
+      card._error = ''
+      card._stale = data?.stale === true
+      if (data?.screenStatus && !room.screenStatus) card.screenStatus = data.screenStatus
+    }
+    const cool = readCooldown(data)
+    if (cool) {
+      card._cooldownSeconds = cool.seconds
+      card._cooldownUntil = Date.now() + cool.seconds * 1000
+      card._cooldownReason = cool.reason
+      // 本轮被跳过：保留上次数据，并明确标成可能过期
+      if (!room) card._stale = true
+    } else {
+      card._cooldownSeconds = 0
+      card._cooldownUntil = 0
+      card._cooldownReason = ''
+    }
+    if (!room && !cool) {
+      card._error = '接口未返回该账户数据'
+      card._stale = card._hasData
+    }
+    card._nextRunAt = nextRunFromServer(data?.nextRefreshAt, card._phase)
+  } catch (error) {
+    if (isFallbackError(error)) {
+      switchToLegacy(`按账户接口暂不可用（${describeApiError(error)}）`)
+      return
+    }
+    // 单卡超时/失败：只标记这张卡，下一分钟按它自己的秒数重试
+    card._error = describeApiError(error)
+    card._stale = card._hasData
+    card._nextRunAt = nextPhaseAt(card._phase)
+  } finally {
+    card._inFlight = false
+    if (isManual) finishManual(card)
+    emitBoard()
+  }
 }
 
-// 页面不可见（切标签页 / 最小化）时暂停轮询：后台不再持续占用千川接口配额；
-// 回到前台若已超过一个轮询周期，立即补一次，避免看到过期数据。
+// 到点且不在途、不在冷却的卡才发请求（每张卡独立 60 秒）
+const runDueCards = (now = Date.now()) => {
+  for (const card of cards.value) {
+    if (card._endedAt || card._inFlight) continue
+    if (!card._manual && card._cooldownUntil && now < card._cooldownUntil) continue
+    if (card._nextRunAt > now) continue
+    fetchCard(card)
+  }
+}
+
+const finishManual = (card) => {
+  card._manual = false
+  if (manualPending > 0) manualPending -= 1
+  if (card._error) manualFailed += 1
+  else manualOk += 1
+  if (manualPending > 0) return
+  const parts = [`已刷新 ${manualOk} 个直播间`]
+  if (manualFailed) {
+    parts.push(`${manualFailed} 个读取失败，已保留该卡上次数据`)
+    ElMessage.warning(parts.join(' · '))
+  } else {
+    ElMessage.success(parts.join(' · '))
+  }
+}
+
+// 手动刷新：所有卡各自错峰约 1 秒触发，不合并回整屏请求
+const manualRefreshAll = () => {
+  if (mode.value === 'legacy') return load(true)
+  const now = Date.now()
+  const targets = cards.value.filter((card) => !card._endedAt && !card._inFlight)
+  if (!targets.length) {
+    // 没有可刷新的卡（还没拉到账户 / 全在途）：补一次账户列表，避免按钮无反应
+    accountsNextAt = 0
+    return loadAccounts()
+  }
+  manualPending = targets.length
+  manualOk = 0
+  manualFailed = 0
+  targets.forEach((card, index) => {
+    card._manual = true
+    card._nextRunAt = now + index * MANUAL_STAGGER_MS
+  })
+  runDueCards(now)
+}
+
+/* ---------- 对外 board（直播盯盘页的选择器与四个统计共用） ---------- */
+
+const emitBoard = () => {
+  const liveCards = cards.value.filter((card) => card._hasData && !card._endedAt)
+  const latest = latestUpdatedAt()
+  if (mode.value === 'legacy') {
+    emit('board-loaded', {
+      ...board.value,
+      rooms: liveCards,
+      liveCount: liveCards.length,
+    })
+    return
+  }
+  const failedCards = cards.value.filter((card) => card._error && !card._endedAt)
+  // 账户列表正常返回且确实没有在播账户：合法空态，不能被当成「取数失败」
+  const accountsEmpty = accountsState.value.loaded && !cards.value.length
+  emit('board-loaded', {
+    // 还没出数据的卡也放进去：选择器要知道这些直播间存在，统计仍按有数据的卡计算
+    rooms: cards.value.filter((card) => !card._endedAt && (card._hasData || !card._error)),
+    skipped: failedCards.map((card) => ({
+      advertiserId: card.advertiserId,
+      advertiserName: card.advertiserName,
+      reason: card._error,
+      reasonKind: 'error',
+    })),
+    liveCount: liveCards.length,
+    generatedAt: latest ? new Date(latest).toISOString() : null,
+    hasSnapshot: liveCards.length > 0 || accountsEmpty,
+    notes: accountsState.value.error
+      ? { reason: `在播账户列表读取失败：${accountsState.value.error}` }
+      : !liveCards.length && cards.value.length
+        ? { reason: '各账户首轮数据正在读取（按开播秒数错峰），请稍候自动更新' }
+        : {},
+    statusProbeIntervalSeconds: 60,
+    sampleIntervalSeconds: 300,
+    refreshMode: mode.value,
+  })
+}
+
+/* ---------- 计时器 ---------- */
+
+// 下次自动刷新的时刻（仅回退整屏模式展示）
+const refreshCountdown = () => {
+  if (!legacyNextAt) {
+    countdown.value = Math.round(LEGACY_POLL_MS / 1000)
+    return
+  }
+  countdown.value = Math.max(0, Math.round((legacyNextAt - Date.now()) / 1000))
+}
+
+// 页面隐藏时所有计时都不干活（不请求、不改状态）；恢复时补一轮
+const tick = () => {
+  if (document.hidden) return
+  const now = Date.now()
+  if (mode.value === 'legacy') {
+    if (!legacyInFlight && now >= legacyNextAt) load()
+    refreshCountdown()
+    return
+  }
+  if (!accountsInFlight && accountsNextAt && now >= accountsNextAt) loadAccounts()
+  runDueCards(now)
+}
+
 const onVisibilityChange = () => {
   if (document.hidden) return
-  refreshCountdown()
-  if (Date.now() < nextAllowedAt) return
-  if (!lastFetchAt || Date.now() - lastFetchAt >= POLL_INTERVAL_MS) load()
+  if (mode.value === 'legacy') {
+    refreshCountdown()
+    if (Date.now() < nextAllowedAt) return
+    if (!lastFetchAt || Date.now() - lastFetchAt >= LEGACY_POLL_MS) load()
+    return
+  }
+  // 恢复：账户列表立即补一次，各卡按 400ms 错峰补一轮（在途的跳过）
+  loadAccounts()
+  const now = Date.now()
+  let index = 0
+  for (const card of cards.value) {
+    if (card._endedAt || card._inFlight) continue
+    card._nextRunAt = now + index * RESUME_STAGGER_MS
+    index += 1
+  }
+  runDueCards(now)
 }
 
 onMounted(() => {
-  load()
-  refreshCountdown()
-  pollTimer = setInterval(() => {
-    // 页面在后台不轮询；上一轮未返回时 load() 会复用在途请求，不会叠加
-    if (document.hidden) return
-    if (Date.now() < nextAllowedAt) return
-    load()
-  }, POLL_INTERVAL_MS)
-  countdownTimer = setInterval(refreshCountdown, 1000)
+  // 先拉在播账户列表建卡，各卡再按自己的开播秒数错峰首刷
+  loadAccounts()
+  tickTimer = setInterval(tick, 1000)
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange)
-  clearInterval(pollTimer)
-  clearInterval(countdownTimer)
+  clearInterval(tickTimer)
   requestSeq += 1
 })
 </script>
@@ -847,6 +1342,12 @@ onUnmounted(() => {
   color: var(--qc-ink-3);
 }
 
+/* 回退整屏模式：明确标出当前不是按账户刷新，悬停可看原因 */
+.live-board__legacy {
+  color: var(--qc-warning);
+  cursor: help;
+}
+
 .live-board__filter-note {
   font-size: 11px;
   color: var(--qc-ink-2);
@@ -890,15 +1391,6 @@ onUnmounted(() => {
 
 .live-board__alert {
   margin: 0 16px 12px;
-}
-
-.live-board__loading {
-  min-height: 160px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--qc-ink-3);
-  font-size: 13px;
 }
 
 .live-board__empty {
@@ -980,6 +1472,89 @@ onUnmounted(() => {
   border-color: rgba(179, 38, 30, 0.45);
   border-left-width: 3px;
   background: var(--qc-danger-soft);
+}
+
+/* 按账户刷新后的单卡状态：等待首刷 / 数据可能过期 / 已下播灰态 */
+.lb-card--pending {
+  background: var(--qc-inset);
+}
+
+.lb-card--stale:not(.lb-card--budget) {
+  border-color: rgba(162, 98, 0, 0.35);
+}
+
+.lb-card--ended {
+  opacity: 0.6;
+  background: var(--qc-inset);
+}
+
+/* 卡片内的「更新于 / 过期 / 冷却」一行：只描述这张卡自己的新鲜度 */
+.lb-card__freshness {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: -4px;
+  font-size: 11.5px;
+}
+
+.lb-card__updated {
+  color: var(--qc-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.lb-card__updated--pending {
+  color: var(--qc-ink-3);
+}
+
+.lb-card__refreshing {
+  font-size: 11px;
+  color: var(--qc-primary);
+}
+
+.lb-card__skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lb-card__skeleton-text {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--qc-ink-3);
+}
+
+.lb-skeleton__bar {
+  height: 10px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--qc-inset), var(--qc-line), var(--qc-inset));
+  background-size: 200% 100%;
+  animation: lb-skeleton 1.4s ease-in-out infinite;
+}
+
+.lb-skeleton__bar--title {
+  height: 14px;
+  width: 46%;
+}
+
+.lb-skeleton__bar--short {
+  width: 64%;
+}
+
+@keyframes lb-skeleton {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lb-skeleton__bar {
+    animation: none;
+  }
 }
 
 .lb-card__head {
