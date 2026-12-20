@@ -8,7 +8,27 @@ export const PERMISSIONS = {
   AUDIT_VIEW: 'audit:view',
   USER_MANAGE: 'user:manage',
   SYNC_RUN: 'sync:run',
+  BRANDS_VIEW: 'brand:view',
+  BRANDS_PROFILE_EDIT: 'brand:profile_edit',
+  BRANDS_MANAGE: 'brand:manage',
+  LIVE_VIEW: 'live:view',
+  LIVE_TASK_EDIT: 'live:task_edit',
 }
+
+// 品牌品类：与 advertisers.industry 词表一致，不新增行业枚举
+export const BRAND_CATEGORY_OPTIONS = [
+  { value: '女装', label: '女装' },
+  { value: '男装', label: '男装' },
+  { value: '其他服装配饰', label: '其他服装配饰' },
+]
+
+// 画像状态：empty 未导入 / draft 待业务确认 / confirmed 业务已确认
+export const BRAND_PROFILE_STATUS = {
+  empty: { label: '未导入', type: 'info' },
+  draft: { label: '待确认', type: 'warning' },
+  confirmed: { label: '已确认', type: 'success' },
+}
+
 
 export const ACTION_OPTIONS = [
   { value: 'budget', label: '修改日预算', unit: '元', placeholder: '请输入新预算（100 ~ 1000000）' },

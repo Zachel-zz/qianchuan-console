@@ -40,6 +40,24 @@ const routes = [
         meta: { title: '商品库', permission: PERMISSIONS.DASHBOARD_VIEW },
       },
       {
+        path: 'brands',
+        name: 'brands',
+        component: () => import('@/views/BrandsView.vue'),
+        meta: { title: '品牌管理', permission: PERMISSIONS.BRANDS_VIEW },
+      },
+      {
+        path: 'brands/:brandId',
+        name: 'brand-detail',
+        component: () => import('@/views/BrandDetailView.vue'),
+        meta: { title: '品牌详情', permission: PERMISSIONS.BRANDS_VIEW },
+      },
+      {
+        path: 'hosts',
+        name: 'hosts',
+        component: () => import('@/views/HostsView.vue'),
+        meta: { title: '主播信息库', permission: PERMISSIONS.LIVE_VIEW },
+      },
+      {
         path: 'batch',
         name: 'batch',
         component: () => import('@/views/BatchView.vue'),
