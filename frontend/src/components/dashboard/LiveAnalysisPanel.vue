@@ -54,6 +54,13 @@
         按北京日切 · 默认今天 · 默认按开播时间倒序 · 默认每页 10 条
       </span>
       <div class="la__refresh-group">
+        <span
+          v-if="refreshMode === 'manual' && snapshotLabel"
+          class="la__snapshot"
+          data-testid="live-analysis-snapshot-at"
+        >
+          {{ snapshotLabel }}
+        </span>
         <div class="la__filter">
           <span class="la__label">刷新间隔</span>
           <el-select
@@ -375,7 +382,9 @@
             :image-size="64"
           >
             <p v-if="!loading" class="la__empty-hint">{{ emptyHint }}</p>
-            <el-button v-if="!loading" size="small" @click="reload">重新加载</el-button>
+            <el-button v-if="!loading" size="small" @click="reload">
+              {{ manualPending ? '刷新获取' : '重新加载' }}
+            </el-button>
           </el-empty>
         </template>
       </el-table>
@@ -453,6 +462,50 @@ const activeRow = ref(null)
 let loadSeq = 0
 let loadInFlight = null
 let pollTimer = null
+
+// ---------------- 刷新档位（默认手动）与本地快照 ----------------
+// 手动档不自动请求列表接口，只展示「上次成功取数」的快照；档位与快照都按账户+区间+分页隔离
+const REFRESH_STORAGE_KEY = 'qc_live_analysis_refresh_interval'
+const SNAPSHOT_PREFIX = 'qc_live_analysis_snapshot:'
+const REFRESH_OPTIONS = [
+  { value: 'manual', label: '手动刷新', ms: 0 },
+  { value: '10m', label: '10 分钟', ms: 10 * 60 * 1000 },
+  { value: '30m', label: '30 分钟', ms: 30 * 60 * 1000 },
+]
+
+// 刷新页面后保留上次选择；脏值/隐私模式读不到时回落到手动
+const readRefreshMode = () => {
+  try {
+    const saved = localStorage.getItem(REFRESH_STORAGE_KEY)
+    return REFRESH_OPTIONS.some((item) => item.value === saved) ? saved : 'manual'
+  } catch {
+    return 'manual'
+  }
+}
+
+const refreshMode = ref(readRefreshMode())
+const refreshIntervalMs = computed(
+  () => REFRESH_OPTIONS.find((item) => item.value === refreshMode.value)?.ms || 0,
+)
+// 当前 key 的上次成功取数时间与来源（manual / auto）
+const snapshotAt = ref(0)
+const snapshotSource = ref('')
+const clockText = (ms) =>
+  ms ? new Date(ms).toLocaleTimeString('zh-CN', { hour12: false }) : ''
+const snapshotLabel = computed(() =>
+  snapshotAt.value
+    ? `${snapshotSource.value === 'manual' ? '上次手动刷新' : '上次更新'} ${clockText(snapshotAt.value)}`
+    : '',
+)
+// 手动档且该 key 还没有任何成功取数：显示「尚未刷新」空态，绝不自动请求
+const manualPending = computed(
+  () =>
+    refreshMode.value === 'manual' &&
+    !snapshotAt.value &&
+    !rows.value.length &&
+    !loading.value &&
+    !error.value,
+)
 
 // ---------------- 历史场次的数据状态（local_only / 真实 40002） ----------------
 
@@ -552,6 +605,7 @@ const historyAlert = computed(() => {
 })
 
 const emptyDescription = computed(() => {
+  if (manualPending.value) return '尚未刷新，点击刷新获取数据'
   if (loading.value) return '正在加载场次…'
   if (historyStatus.value === 'error') return '场次同步失败，暂无可展示场次'
   if (isTodayRange.value) return '今日暂无场次'
@@ -562,6 +616,9 @@ const emptyDescription = computed(() => {
 })
 
 const emptyHint = computed(() => {
+  if (manualPending.value) {
+    return '当前为「手动刷新」档：页面不会自动请求接口，点右上角「刷新」才会取数。'
+  }
   if (historyStatus.value === 'error') {
     return `接口原文：${statusMessageText.value}；空列表不代表消耗为 0。`
   }
@@ -664,11 +721,11 @@ const load = async (manual = false) => {
       if (data.pageSize) pageSize.value = Number(data.pageSize)
       note.value = Array.isArray(data.notes) ? data.notes.join('；') : data.notes || ''
       dataStatus.value = data.dataStatus || null
+      // 成功才写快照：手动档下次进来直接读它，失败时保留旧快照
+      writeSnapshot(manual ? 'manual' : 'auto')
     } catch (err) {
       if (seq !== loadSeq) return
-      rows.value = []
-      total.value = 0
-      dataStatus.value = null
+      // 失败保留上一次成功的数据（缓存也在），只把错误提示叠在上方
       error.value = describeApiError(err)
     } finally {
       if (seq === loadSeq) {
@@ -687,9 +744,10 @@ const load = async (manual = false) => {
 // 刷新 / 换账户 / 换日期都只走同一个列表接口，不再有独立的今日分区请求
 const reload = () => load(true)
 
+// 换账户 / 换日期 / 翻页 / 换页长：手动档不请求接口，只切到对应快照
 const handleAccountChange = () => {
   page.value = 1
-  load(true)
+  refreshByMode()
 }
 
 const handleDateChange = ({ period: nextPeriod, startDate, endDate }) => {
@@ -698,18 +756,18 @@ const handleDateChange = ({ period: nextPeriod, startDate, endDate }) => {
     customRange.value = [startDate, endDate]
   }
   page.value = 1
-  load(true)
+  refreshByMode()
 }
 
 const handlePageChange = (nextPage) => {
   page.value = nextPage
-  load(true)
+  refreshByMode()
 }
 
 const handleSizeChange = (nextSize) => {
   pageSize.value = nextSize
   page.value = 1
-  load(true)
+  refreshByMode()
 }
 
 const openDetail = (row) => {
@@ -742,31 +800,9 @@ const formatDuration = (minutes) => {
   return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`
 }
 
-// ---------------- 自动刷新档位（默认手动；接口数据未完善，不再固定 60 秒） ----------------
+// ---------------- 自动刷新与本地快照 ----------------
 
-const REFRESH_STORAGE_KEY = 'qc_live_analysis_refresh_interval'
-const REFRESH_OPTIONS = [
-  { value: 'manual', label: '手动刷新', ms: 0 },
-  { value: '10m', label: '10 分钟', ms: 10 * 60 * 1000 },
-  { value: '30m', label: '30 分钟', ms: 30 * 60 * 1000 },
-]
-
-// 刷新页面后保留上次选择；脏值/隐私模式读不到时回落到手动
-const readRefreshMode = () => {
-  try {
-    const saved = localStorage.getItem(REFRESH_STORAGE_KEY)
-    return REFRESH_OPTIONS.some((item) => item.value === saved) ? saved : 'manual'
-  } catch {
-    return 'manual'
-  }
-}
-
-const refreshMode = ref(readRefreshMode())
-const refreshIntervalMs = computed(
-  () => REFRESH_OPTIONS.find((item) => item.value === refreshMode.value)?.ms || 0,
-)
-
-// 手动档不建定时器；页面切到后台时跳过本轮，回到前台补一次
+// 手动档不建定时器；10/30 分钟档页面切到后台时跳过本轮，回到前台补一次
 const stopPolling = () => {
   if (pollTimer) {
     clearInterval(pollTimer)
@@ -783,24 +819,99 @@ const startPolling = () => {
   }, refreshIntervalMs.value)
 }
 
-// 切档立即生效：只重建定时器，不额外触达接口（手动刷新不受间隔限制）
+// 缓存键按账户 + 区间 + 分页隔离：换筛选条件各自读自己的快照
+const snapshotKey = () => {
+  const { startDate, endDate } = dateParams.value
+  return [
+    SNAPSHOT_PREFIX,
+    advertiserId.value || 'all',
+    startDate || '',
+    endDate || '',
+    page.value,
+    pageSize.value,
+  ].join('|')
+}
+
+const writeSnapshot = (source) => {
+  const savedAt = Date.now()
+  snapshotAt.value = savedAt
+  snapshotSource.value = source
+  try {
+    sessionStorage.setItem(
+      snapshotKey(),
+      JSON.stringify({
+        savedAt,
+        source,
+        rows: rows.value,
+        total: total.value,
+        note: note.value,
+        dataStatus: dataStatus.value,
+      }),
+    )
+  } catch {
+    /* 超出 sessionStorage 配额时退化为仅本页内存快照，不影响展示 */
+  }
+}
+
+// 手动档唯一的数据来源：读该 key 上次成功取数的快照，不触达接口
+const restoreSnapshot = () => {
+  let data = null
+  try {
+    const raw = sessionStorage.getItem(snapshotKey())
+    data = raw ? JSON.parse(raw) : null
+  } catch {
+    data = null
+  }
+  error.value = ''
+  note.value = ''
+  dataStatus.value = null
+  if (!data) {
+    rows.value = []
+    total.value = 0
+    snapshotAt.value = 0
+    snapshotSource.value = ''
+    return
+  }
+  rows.value = Array.isArray(data.rows) ? data.rows : []
+  total.value = Number(data.total || 0)
+  note.value = data.note || ''
+  dataStatus.value = data.dataStatus || null
+  snapshotAt.value = Number(data.savedAt || 0)
+  snapshotSource.value = data.source || ''
+  nowMs.value = Date.now()
+}
+
+// 手动档：不请求接口，只回读快照；10/30 分钟档：维持自动刷新
+const refreshByMode = () => {
+  if (refreshMode.value === 'manual') restoreSnapshot()
+  else load(true)
+}
+
+// 切档立即生效：手动档停掉定时器且不再补请求，自动档重新起表并先取一轮
 watch(refreshMode, (value) => {
   try {
     localStorage.setItem(REFRESH_STORAGE_KEY, value)
   } catch {
     /* 隐私模式下写不进去不影响本次会话 */
   }
+  if (value === 'manual') {
+    stopPolling()
+    return
+  }
   startPolling()
+  load(true)
 })
 
 const onVisibilityChange = () => {
   if (document.hidden) return
-  // 回到前台补一轮，避免看到过期数据（在途时复用在途请求）
+  // 手动档回到前台不补请求，只保留上次快照
+  if (refreshMode.value === 'manual') return
   load()
 }
 
 onMounted(() => {
-  load()
+  if (refreshMode.value === 'manual') restoreSnapshot()
+  else load()
   startPolling()
   document.addEventListener('visibilitychange', onVisibilityChange)
 })
@@ -880,6 +991,14 @@ onUnmounted(() => {
 .la__hint {
   font-size: 11.5px;
   color: var(--qc-ink-3);
+}
+
+/* 手动档：标出快照的取数时间，避免把旧数据当实时 */
+.la__snapshot {
+  font-size: 11.5px;
+  color: var(--qc-ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .la__refresh-group {
