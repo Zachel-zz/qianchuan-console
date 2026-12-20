@@ -266,17 +266,44 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 **下一次运行机探针该看哪几段**（按顺序）：
 
 1. `--- B 指标声明（report/uni_promotion/config/get） ... ---`
-   → 看 `topics` 是否 `code=0`、选中字段是否覆盖消耗/GMV/ROI、`missing` 是否有核心项；
+   → 看 `topics` 是否 `code=0`、跨 topic 选中字段、`AWEME 单 topic 对照声明` 是否命中；
 2. `--- B dimension_data/room  room_id=... ---`
-   → 看请求参数无 `data_period`、有顶层 `room_id`、`metrics` 与声明一致；
-   全 0 看 `§9.5.4 五步归因`，特别看 `step4Rows.status` 与 `step5CrossCheck`；
-3. `--- report/today_live/room/config/get ... ---` + `--- report/today_live/room/data/get ... ---`
-   → 看 `data_topics` 两个枚举、`filters=[]`、`order_by` 形状与 `page_size=100`；
-4. `--- 场次画像参数探针 room_id=... ---`
+   → 看请求参数无 `data_period`、有顶层 `room_id`、`code/message/request_id`、`原始行`；
+   全 0 看 `step4Rows` 与 `step5CrossCheck` 独立输出（不再被 1800 字符截断）；
+   同一段下的 `[B 单 topic 对照 OVERALL_ROI_LIVE_AWEME]` 与混合结果并排看；
+3. `[today_live config] report/today_live/room/config/get`
+   → 先看 `status/code/message/request_id/rateLimited/params/raw`，确认声明是否拿到；
+4. `[room/data] flow/ROOM_FLOW_PERFORMANCE` 与 `[room/data] product/ROOM_PRODUCT_LIST`
+   → 只有 config 有声明才会出现；看 `data_topics` 两个枚举、`filters=[]`、
+   `order_by` 形状与 `page_size=100`；
+5. `--- 场次画像参数探针 room_id=... ---`
    → `room/user` 只看 `dimension_json_array` 是否 `code=0`；`product_list` 只看 `sdk_fields_page`；
-   `room/data` 只看 `sdk_object` 是否被接受，失败时看 `empty_array` 的原文。
+   有行时看 `字段/单位/sample`；`room/data` 只看 `sdk_object` 是否被接受，失败时看 `empty_array` 的原文。
 
 判断口径：只有非 0 才叫可用；`empty` 与 `zero_cost` 都不是 0 值，页面继续显示「—」。
+
+## 3.11 2026-12-21 探针可观测性修复（本次）
+
+运行机上一轮暴露了四个问题，本次只在探针/服务只读返回上修，不改业务判定：
+
+1. **B 单 topic 对照**：新增 `OVERALL_ROI_LIVE_AWEME` 单 topic 请求，只发该 topic 声明内的
+   `stat_cost`、`total_pay_order_gmv_for_roi2`、`total_prepay_and_pay_order_roi2`，
+   顶层 `room_id`、不传 `data_period`；与当前跨 topic 混选结果并排打印
+   `mixed vs aweme` 的 `cost/gmv/roi`、`code/request_id`、原始行与单位。
+   声明缺任一字段就不发，不猜字段。
+2. **today_live config 不再静默**：`report/today_live/room/config/get` 一律打印
+   `status/code/message/request_id/rateLimited/params/raw`（raw 为空也打印「（空）」）；
+   `probe_room_board` 只在拿到可用声明后才发 `room/data`，跳过时原因带上 config
+   `status/message`，不再只说「声明缺少字段」。
+3. **40100 退避**：config 撞 40100 时记录 `platformCode/request_id`，等待
+   `RATE_LIMIT_BACKOFF_SECONDS=3s` 后重试一次；`room/data` 用 `retries=1` 走共享 limiter
+   冷却，40100 不降级 `order_by`、不当参数错误。
+4. **五步与 request_id**：B 的 `step4Rows`、`step5CrossCheck` 单独完整打印，完整
+   `diagnosis` 也不再走 1800 字符截断；B 成功响应打印 `platformCode/platformMessage/request_id`；
+   `room/user`、`product_list` 成功时用 `request_id` / `log_id` 兜底，不再只显示 `-`。
+   有行时打印 `字段/单位/sample`；仍 0 行保持 `empty`，不推断成 0 人/0 商品。
+
+本次只改探针与只读返回字段，没有改 B 的 production 选字段规则，也没有改品牌管理代码。
 
 ## 4. 边界（不得违反）
 

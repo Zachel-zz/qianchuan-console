@@ -149,6 +149,24 @@ def _request_id(message: str) -> str:
     found = REQUEST_ID_PATTERN.search(str(message or ""))
     return found.group(1) if found else ""
 
+
+def _body_request_id(body: dict | None) -> str:
+    """成功响应也取 request_id；平台有时只回 log_id。"""
+    if not isinstance(body, dict):
+        return ""
+    for key in ("request_id", "log_id"):
+        value = str(body.get(key) or "").strip()
+        if value:
+            return value
+    data = body.get("data")
+    if isinstance(data, dict):
+        for key in ("request_id", "log_id"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
 _METRIC_CACHE: dict[str, dict] = {}
 _METRIC_LOCK = threading.Lock()
 
@@ -954,12 +972,18 @@ def fetch_room_report_config(advertiser_id: str, token: str) -> dict:
     }
     body, error = _request(REPORT_CONFIG_PATH, params, token, retries=1)
     if body is None:
+        text = error or "room/config 调用失败"
+        code = error_code(text)
         return {
-            "status": _error_payload(error or "room/config 调用失败")["status"],
-            "message": error or "room/config 调用失败",
+            "status": _error_payload(text)["status"],
+            "message": text,
             "topics": {},
             "params": params,
             "raw": "",
+            "platformCode": code,
+            "requestId": _request_id(text),
+            # 40100 是限流：必须记录并走退避，不能当参数错误
+            "rateLimited": code == 40100 or "40100" in text,
         }
     data = body.get("data") or {}
     blocks = (
@@ -984,7 +1008,11 @@ def fetch_room_report_config(advertiser_id: str, token: str) -> dict:
         "message": "" if topics else "room/config 返回缺少 custom_config_datas 声明",
         "topics": topics,
         "params": params,
-        "raw": json.dumps(body, ensure_ascii=False, default=str)[:RAW_LIMIT],
+        # 探针必须能看到声明原文（哪怕很长），不能静默截断后当成完整响应
+        "raw": json.dumps(body, ensure_ascii=False, default=str),
+        "platformCode": int(body.get("code") or 0),
+        "requestId": _body_request_id(body),
+        "rateLimited": False,
     }
 
 

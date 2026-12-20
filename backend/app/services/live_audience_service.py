@@ -315,6 +315,23 @@ def _request_id(text: str) -> str:
     return found.group(1) if found else ""
 
 
+def _body_request_id(body: dict | None) -> str:
+    """成功响应也取 request_id；平台有时只回 log_id，不能只认错误原文。"""
+    if not isinstance(body, dict):
+        return ""
+    for key in ("request_id", "log_id"):
+        value = str(body.get(key) or "").strip()
+        if value:
+            return value
+    data = body.get("data")
+    if isinstance(data, dict):
+        for key in ("request_id", "log_id"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
 def probe_audience_shapes(
     advertiser_id: str,
     room_id: str,
@@ -365,6 +382,7 @@ def probe_audience_shapes(
             )
             continue
         data = body.get("data") or {}
+        rows = _audience_rows(data, dimension)
         attempts.append(
             {
                 "shape": name,
@@ -374,9 +392,10 @@ def probe_audience_shapes(
                 "accepted": True,
                 "code": int(body.get("code") or 0),
                 "message": str(body.get("message") or ""),
-                "requestId": _request_id(str(body.get("request_id") or "")),
-                "rows": len(_audience_rows(data, dimension)),
+                "requestId": _body_request_id(body),
+                "rows": len(rows),
                 "dataKeys": sorted(str(key) for key in data.keys())[:10],
+                "sample": json.dumps(rows[0], ensure_ascii=False)[:500] if rows else "",
                 "fallback": fallback,
                 "fallbackReason": (
                     "非 SDK 形状；仅用于记录平台拒绝原文，业务链路不使用"
@@ -433,7 +452,7 @@ def probe_product_list(advertiser_id: str, room_id: str, token: str) -> list[dic
             "accepted": int(body.get("code") or 0) == 0,
             "code": int(body.get("code") or 0),
             "message": str(body.get("message") or ""),
-            "requestId": _request_id(str(body.get("request_id") or "")),
+            "requestId": _body_request_id(body),
             "count": len(items),
             "dataKeys": sorted(str(key) for key in data.keys())[:10],
             "pageInfo": data.get("page_info") or {},
@@ -449,6 +468,8 @@ def probe_room_board(
     token: str,
     start_time: str,
     end_time: str,
+    *,
+    config: dict | None = None,
 ) -> list[dict]:
     """只读探针：直播大屏 `report/today_live/room/data/get` 按 SDK 精确参数。
 
@@ -458,9 +479,11 @@ def probe_room_board(
       start_time / end_time / order_by(object[]，空传 []) / page/page_size(100)；
       没有 data_period，也没有顶层 room_id；`ROOM_PRODUCT_LIST` 禁止传 room_id；
     - order_by 只试 SDK 形状（对象数组）+ 一种「空数组」降级，降级失败原因原样记录；
-    - 指标只取声明内按消耗/GMV/ROI 语义命中的字段，不在声明里就不发。
+    - 指标只取声明内按消耗/GMV/ROI 语义命中的字段，不在声明里就不发；
+    - 40100 只记录/退避，不降级成空数组，也不当参数错误。
     """
-    config = today_live_service.fetch_room_report_config(advertiser_id, token)
+    if config is None:
+        config = today_live_service.fetch_room_report_config(advertiser_id, token)
     results: list[dict] = []
     for case_name, topic in (
         ("flow", "ROOM_FLOW_PERFORMANCE"),
@@ -490,6 +513,13 @@ def probe_room_board(
             "declarationMissing": [
                 role for role in ("cost", "gmv", "roi") if role not in roles
             ],
+            # config 必须可追溯：status/message/params/raw 即使为空也带出
+            "configStatus": config.get("status") or "",
+            "configMessage": config.get("message") or "",
+            "configParams": config.get("params") or {},
+            "configRaw": config.get("raw") or "",
+            "configRequestId": config.get("requestId") or "",
+            "configRateLimited": bool(config.get("rateLimited")),
         }
         if not metrics or not dimensions:
             results.append(
@@ -500,11 +530,13 @@ def probe_room_board(
                     "accepted": False,
                     "code": None,
                     "message": (
-                        "config 声明缺少维度或消耗/GMV/ROI 字段；按「声明里没有就不发」未发请求"
-                    ),
-                    "requestId": "",
+                        "config 声明为空/未命中（status={} message={}）；"
+                        "按「声明里没有就不发」未发 room/data"
+                    ).format(config.get("status") or "-", config.get("message") or "-"),
+                    "requestId": config.get("requestId") or "",
                     "count": 0,
                     "sample": "",
+                    "rateLimited": bool(config.get("rateLimited")),
                 }
             )
             continue
@@ -514,6 +546,7 @@ def probe_room_board(
             ("empty_array", json.dumps([])),
         ]
         for shape_name, order_by in shapes:
+            # report/today_live/room/data/get 是另一族接口：没有 data_period
             params = {
                 "advertiser_id": advertiser_id,
                 "data_topic": topic,
@@ -526,26 +559,31 @@ def probe_room_board(
                 "page": 1,
                 "page_size": 100,
             }
+            # retries=1：40100 由共享 limiter 冷却后重试一次；
+            # 40000/400153 仍由 _get 自己的语义处理，不会在这里无限重试。
             body, error = material_board_service._get(
-                REPORT_DATA_PATH, params, token, retries=0, ttl=0
+                REPORT_DATA_PATH, params, token, retries=1, ttl=0
             )
             if body is None:
+                code = error_code(error)
+                message = str(error or "")
                 results.append(
                     {
                         **base,
                         "orderByShape": shape_name,
                         "params": params,
                         "accepted": False,
-                        "code": error_code(error),
-                        "message": str(error or "")[:400],
-                        "requestId": _request_id(error),
+                        "code": code,
+                        "message": message[:400],
+                        "requestId": _request_id(message),
                         "count": 0,
                         "sample": "",
+                        "rateLimited": code == 40100 or "40100" in message,
                     }
                 )
-                # 只有 order_by 参数错误才降级到空数组；其它错误直接记录，不换形状重打
+                # 只有 order_by 参数错误才降级到空数组；40100 等其它错误直接记录，不换形状重打
                 if shape_name == "sdk_object" and any(
-                    token in str(error or "") for token in ("order_by", "排序", "400153")
+                    token in message for token in ("order_by", "排序", "400153")
                 ):
                     continue
                 break
@@ -560,10 +598,11 @@ def probe_room_board(
                     "accepted": int(body.get("code") or 0) == 0,
                     "code": int(body.get("code") or 0),
                     "message": str(body.get("message") or ""),
-                    "requestId": _request_id(str(body.get("request_id") or "")),
+                    "requestId": _body_request_id(body),
                     "count": len(rows),
                     "dataKeys": sorted(str(key) for key in data.keys())[:10],
                     "sample": json.dumps(rows[0], ensure_ascii=False)[:500] if rows else "",
+                    "rateLimited": int(body.get("code") or 0) == 40100,
                 }
             )
             break

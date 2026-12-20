@@ -211,6 +211,110 @@ def test_b_metrics_uses_declared_fields_and_no_data_period(monkeypatch):
     ]
 
 
+def test_b_aweme_control_sends_only_aweme_fields(monkeypatch):
+    """单 topic 对照：只发 AWEME 声明内的 stat_cost/gmv/roi，仍不传 data_period。"""
+    import app.services.live_analysis_service as svc
+
+    svc._METRIC_PLAN_CACHE.clear()
+    seen: list[dict] = []
+
+    def fake_get(path, params, token, retries=1, ttl=None):
+        if path == svc.ROOM_CONFIG_PATH:
+            return {
+                "code": 0,
+                "data": {
+                    "custom_config_datas": [
+                        {
+                            "data_topic": "OVERALL_ROI_LIVE_AWEME",
+                            "metrics": [
+                                {"field": "stat_cost", "unit": "3"},
+                                {"field": "stat_cost_for_roi2", "unit": "3"},
+                                {"field": "total_pay_order_gmv_for_roi2", "unit": "3"},
+                                {"field": "total_prepay_and_pay_order_roi2", "unit": "0"},
+                            ],
+                        }
+                    ]
+                },
+            }, ""
+        seen.append(dict(params))
+        fields = json.loads(params["metrics"])
+        return {
+            "code": 0,
+            "message": "OK",
+            "request_id": f"rid-{fields[0]}",
+            "data": {"list": [{"room_id": params["room_id"], **{f: 7.0 for f in fields}}]},
+        }, ""
+
+    monkeypatch.setattr(probe.material_board_service, "_get", fake_get)
+    out = probe._print_b_metrics(
+        None,
+        "1001",
+        [
+            {
+                "room_id": "r-1",
+                "day": date(2026, 12, 19),
+                "status": "FINISH",
+                "start_time": "2026-12-19 20:00:00",
+                "end_time": "2026-12-19 23:00:00",
+            }
+        ],
+        "t",
+    )
+    # 第一枪跨 topic 混选，第二枪 AWEME 单 topic 对照
+    assert len(seen) == 2
+    assert json.loads(seen[0]["metrics"])[0] == "stat_cost_for_roi2"
+    assert json.loads(seen[1]["metrics"]) == [
+        "stat_cost",
+        "total_pay_order_gmv_for_roi2",
+        "total_prepay_and_pay_order_roi2",
+    ]
+    assert all("data_period" not in item for item in seen)
+    assert all(item["room_id"] == "r-1" for item in seen)
+    assert out["control"][0]["aweme"]["requestId"] == "rid-stat_cost"
+    assert out["control"][0]["aweme"]["cost"] == 7.0
+
+
+def test_fetch_today_room_config_backs_off_on_40100(monkeypatch):
+    """40100 只退避重试，不当作参数错误。"""
+    calls: list[str] = []
+    sleeps: list[float] = []
+
+    def fake_config(advertiser_id, token):
+        calls.append(advertiser_id)
+        if len(calls) == 1:
+            return {
+                "status": "error",
+                "message": "40100 系统请求频率超限 request_id=rid-40100",
+                "platformCode": 40100,
+                "requestId": "rid-40100",
+                "rateLimited": True,
+                "topics": {},
+                "params": {},
+                "raw": "",
+            }
+        return {
+            "status": "ok",
+            "message": "",
+            "platformCode": 0,
+            "requestId": "rid-ok",
+            "rateLimited": False,
+            "topics": {},
+            "params": {"advertiser_id": advertiser_id},
+            "raw": "{}",
+        }
+
+    monkeypatch.setattr(
+        probe.live_audience_service.today_live_service,
+        "fetch_room_report_config",
+        fake_config,
+    )
+    monkeypatch.setattr(probe.time, "sleep", lambda seconds: sleeps.append(seconds))
+    config = probe._fetch_today_room_config("1001", "t")
+    assert len(calls) == 2
+    assert sleeps == [probe.RATE_LIMIT_BACKOFF_SECONDS]
+    assert config["requestId"] == "rid-ok"
+
+
 def test_uni_config_marks_room_topics_and_keeps_rejected_topics(monkeypatch):
     def fake_get(path, params, token, retries=1, ttl=None):
         topic = json.loads(params["data_topics"])[0]

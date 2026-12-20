@@ -484,6 +484,9 @@ def test_probe_room_board_uses_sdk_params(monkeypatch):
         "ROOM_PRODUCT_LIST",
     }
     assert all(item["accepted"] and item["orderByShape"] == "sdk_object" for item in results)
+    assert all(item["configStatus"] == SourceStatus.OK for item in results)
+    assert all(item["configParams"].get("data_topics") for item in results)
+    assert all(item["configRaw"] for item in results)
     data_calls = [item for item in calls if item["path"] == live_audience_service.REPORT_DATA_PATH]
     assert all("room_id" not in item for item in data_calls)
     assert all(item["page_size"] == 100 for item in data_calls)
@@ -491,6 +494,46 @@ def test_probe_room_board_uses_sdk_params(monkeypatch):
     assert "room_id" not in json.loads(product["dimensions"])
     flow = next(item for item in data_calls if item["data_topic"] == "ROOM_FLOW_PERFORMANCE")
     assert json.loads(flow["dimensions"]) == ["room_id"]
+
+
+def test_probe_audience_shapes_reads_log_id_and_sample(monkeypatch):
+    """成功响应用 log_id 兜底 request_id，并在有行时带 sample。"""
+
+    def fake_get(path, params, token, retries=1, ttl=None):
+        return {
+            "code": 0,
+            "message": "OK",
+            "log_id": "log-1",
+            "data": {"city": [{"city_name": "上海", "value": 10}]},
+        }, ""
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    rows = live_audience_service.probe_audience_shapes("A", "r-1", "token")
+    assert rows[0]["requestId"] == "log-1"
+    assert rows[0]["rows"] == 1
+    assert "上海" in rows[0]["sample"]
+
+
+def test_probe_room_board_returns_config_evidence(monkeypatch):
+    """config 即使为空也要把 status/message/params/raw 带出，不静默跳过。"""
+    calls: list[str] = []
+
+    def fake_get(path, params, token, retries=1, ttl=None):
+        calls.append(path)
+        if path == live_audience_service.today_live_service.REPORT_CONFIG_PATH:
+            return None, "40100 系统请求频率超限 request_id=rid-40100"
+        raise AssertionError("config 为空时不应请求 room/data")
+
+    monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
+    results = live_audience_service.probe_room_board(
+        "A", "r-1", "token", "2026-12-20 10:00:00", "2026-12-20 11:00:00"
+    )
+    assert len(results) == 2
+    assert all(item["configStatus"] == SourceStatus.ERROR for item in results)
+    assert all(item["configRateLimited"] for item in results)
+    assert all("40100" in item["configMessage"] for item in results)
+    assert all(item["params"] == {} for item in results)
+    assert calls.count(live_audience_service.today_live_service.REPORT_CONFIG_PATH) == 1
 
 
 def test_capture_living_extras_only_touches_living(db, monkeypatch):

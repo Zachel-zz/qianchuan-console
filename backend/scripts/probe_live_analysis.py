@@ -13,19 +13,22 @@
 5. B uni_promotion/dimension_data/room/get：对今天 / T-1 / T-7 的 room_id 逐个调用，
    今天在播场次 start_time 用 detail 实际开播；**按 SDK 顶层 room_id、不传 data_period**；
    metrics 先读 config/get 的 metrics[].field/unit，按消耗/GMV/ROI 语义选字段并换算单位；
-   逐场分类 no_rows / zero_cost / nonzero，全 0 时打印契约 §9.5.4 五步归因，
-   并在能读到本地 SQLite 时并排打印同场次快照差分估算；
+   逐场分类 no_rows / zero_cost / nonzero，全 0 时打印契约 §9.5.4 五步归因
+   （step4Rows/step5CrossCheck 单独完整输出），并追加一枪 AWEME 单 topic 对照
+   （stat_cost / total_pay_order_gmv_for_roi2 / total_prepay_and_pay_order_roi2）；
+   在能读到本地 SQLite 时并排打印同场次快照差分估算；
 6. report/uni_promotion/config/get：逐 topic 传 data_topics（OVERALL_ROI_* 五个），
    紧凑打印 dimensions（是否含 room_id）/ metrics（名称/单位）/ query_limit；
    被拒的 topic 打印 code/message 后继续，不当成「不支持 room 维度」；
 7. report/uni_promotion/data/get 替代路径：若某 topic 声明了 room_id，用
    dimensions=[room_id] + 显式 data_period 按场次窗口拉一次，看能否拿到非 0 消耗；
 8. report/live/get：今日直播日聚合，只请求最小字段 stat_cost；data={} 就写「今日无返回」；
-9. report/today_live/room/config|data/get：config 只传 advertiser_id + data_topics（两个枚举）
-   并紧凑打印声明；data 按 SDK 精确参数（data_topic / dimensions 字符串数组 / metrics 字符串数组 /
-   filters 对象数组空传 [] / start_time / end_time / order_by 对象数组 / page_size=100），
-   不传 data_period、不传顶层 room_id；metrics 只取声明内按消耗/GMV/ROI 语义命中的字段；
-   order_by 只试 SDK 对象数组 + 空数组降级（并打印降级失败原因）；
+9. report/today_live/room/config|data/get：config 只传 advertiser_id + data_topics（两个枚举），
+   一律打印 status/code/message/request_id/rateLimited/params/raw（raw 空也打印）；
+   只有拿到可用声明后才发 data，data 按 SDK 精确参数（data_topic / dimensions 字符串数组 /
+   metrics 字符串数组 / filters 对象数组空传 [] / start_time / end_time / order_by 对象数组 /
+   page_size=100），不传 data_period、不传顶层 room_id；metrics 只取声明内按消耗/GMV/ROI 语义命中的字段；
+   order_by 只试 SDK 对象数组 + 空数组降级（并打印降级失败原因）；40100 记录并退避，不当参数错误；
 10. 本地 live_cost_snapshots / dim_live_room_session / 最后一条 DELIVERY_OK 并排比较；
 11. 汇总表 + 结尾「结论」：历史回溯 / B（声明字段 + 单位换算 + §9.5.4 五步）/ 大屏指标 /
     uni_promotion room 维度 / report/live 都带行数、code、字段值依据，
@@ -44,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -64,6 +68,8 @@ from app.services import live_audience_service, material_board_service  # noqa: 
 
 RAW_LIMIT = 2000  # 原始 JSON 只打印前 2000 字符，方便直接复制
 DELIVERY_OK = "DELIVERY_OK"
+# 40100 限流后的显式退避：_get 内部已有共享冷却，探针再等一次并重试 config
+RATE_LIMIT_BACKOFF_SECONDS = 3.0
 
 # 官方文档：/open_api/v1.0/qianchuan/today_live/room/get/
 TODAY_LIVE_LIST_PATH = "/open_api/v1.0/qianchuan/today_live/room/get/"
@@ -540,6 +546,30 @@ def _get_with_order_by(
     return None, last_error, last_shape, last_params
 
 
+def _fetch_today_room_config(advertiser_id: str, token: str) -> dict:
+    """打印 report/today_live/room/config/get 原文；40100 显式退避后重试一次。
+
+    40100 是系统限流，不是参数错误：记录 platformCode/request_id 后等待
+    RATE_LIMIT_BACKOFF_SECONDS 再打一次，绝不当成 40000 去改 data_topics。
+    """
+    config = live_audience_service.today_live_service.fetch_room_report_config(
+        advertiser_id, token
+    )
+    if config.get("rateLimited"):
+        print(
+            "  [config] 40100 限流 code={} request_id={}；退避 {}s 后重试一次".format(
+                config.get("platformCode"),
+                config.get("requestId") or "-",
+                RATE_LIMIT_BACKOFF_SECONDS,
+            )
+        )
+        time.sleep(RATE_LIMIT_BACKOFF_SECONDS)
+        config = live_audience_service.today_live_service.fetch_room_report_config(
+            advertiser_id, token
+        )
+    return config
+
+
 def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> dict:
     """report/live/get：今日直播日聚合，只请求最小字段 stat_cost。
 
@@ -865,6 +895,7 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
         "roomId": "",
         "planError": "",
         "details": [],
+        "control": [],
     }
     plan = svc.room_metric_plan(advertiser_id, token)
     print(f"\n--- B 指标声明（report/uni_promotion/config/get） advertiser_id={advertiser_id} ---")
@@ -889,6 +920,18 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
                 "，".join(f"{role}={list(candidates)}" for role, candidates in plan["missing"].items())
             )
         )
+    control_plan = svc.aweme_control_plan(plan)
+    print(
+        "  AWEME 单 topic 对照声明：{}".format(
+            "，".join(
+                "{}={}({})".format(role, meta["field"], meta["unit"] or "未标单位")
+                for role, meta in (control_plan.get("selected") or {}).items()
+            )
+            or "（未命中）"
+        )
+    )
+    if control_plan.get("status") != svc.SourceStatus.OK:
+        print(f"  单 topic 对照未发：{control_plan.get('message') or 'AWEME 声明缺失'}")
     missing_core = [role for role in svc.ROOM_CORE_ROLES if role not in (plan.get("selected") or {})]
     if plan.get("status") != svc.SourceStatus.OK or missing_core:
         out["planError"] = (
@@ -941,12 +984,24 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
                 "业务链路会跳过不查（避免把后续场次算进本场）"
             )
         print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        print(
+            "  code={} message={} request_id={}".format(
+                payload.get("platformCode"),
+                (payload.get("platformMessage") or "")[:200],
+                payload.get("requestId") or "-",
+            )
+        )
         totals = payload.get("totals") or {}
         print(
             "  totals={} roles={} units={}".format(
                 json.dumps(totals, ensure_ascii=False),
                 json.dumps(payload.get("roles") or {}, ensure_ascii=False),
                 json.dumps(payload.get("units") or {}, ensure_ascii=False),
+            )
+        )
+        print(
+            "  原始行={}".format(
+                json.dumps(payload.get("rows") or [], ensure_ascii=False, default=str)
             )
         )
         if payload.get("status") != svc.SourceStatus.OK:
@@ -978,12 +1033,91 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
                 )
             )
             if payload.get("zero_cost"):
+                diagnosis = payload.get("diagnosis") or {}
                 print("  §9.5.4 五步归因：")
-                print(_dump(payload.get("diagnosis") or {}, 1800))
+                print(
+                    "  step4Rows={}".format(
+                        json.dumps(diagnosis.get("step4Rows"), ensure_ascii=False)
+                    )
+                )
+                print(
+                    "  step5CrossCheck={}".format(
+                        json.dumps(diagnosis.get("step5CrossCheck"), ensure_ascii=False)
+                    )
+                )
+                # 完整 JSON 不再截断；B 只有一行，体积可控
+                print(
+                    "  diagnosis={}".format(
+                        json.dumps(diagnosis, ensure_ascii=False, default=str)
+                    )
+                )
         detail["classification"] = classification
         print(f"  实际返回行数={detail['rows']}")
         if payload.get("rows"):
             print("  实际返回字段：{}".format(", ".join(sorted(str(k) for k in payload["rows"][0].keys()))))
+        if control_plan.get("status") == svc.SourceStatus.OK:
+            control = svc.fetch_room_metrics(
+                advertiser_id,
+                room_id,
+                start_local,
+                max(end_local, start_local),
+                token,
+                metric_plan=control_plan,
+            )
+            c_params = control.get("requestParams") or {}
+            c_totals = control.get("totals") or {}
+            print("  [B 单 topic 对照 OVERALL_ROI_LIVE_AWEME]")
+            print(f"    请求参数：{json.dumps(c_params, ensure_ascii=False)}")
+            print(
+                "    code={} message={} request_id={}".format(
+                    control.get("platformCode"),
+                    (control.get("platformMessage") or "")[:200],
+                    control.get("requestId") or "-",
+                )
+            )
+            print(
+                "    totals={} units={}".format(
+                    json.dumps(c_totals, ensure_ascii=False),
+                    json.dumps(control.get("units") or {}, ensure_ascii=False),
+                )
+            )
+            print(
+                "    原始行={}".format(
+                    json.dumps(control.get("rows") or [], ensure_ascii=False, default=str)
+                )
+            )
+            print(
+                "    对照：混合 cost={} / AWEME cost={}；混合 gmv={} / AWEME gmv={}；"
+                "混合 roi={} / AWEME roi={}".format(
+                    _raw(totals.get("cost")),
+                    _raw(c_totals.get("cost")),
+                    _raw(totals.get("gmv")),
+                    _raw(c_totals.get("gmv")),
+                    _raw(totals.get("roi")),
+                    _raw(c_totals.get("roi")),
+                )
+            )
+            out["control"].append(
+                {
+                    "roomId": room_id,
+                    "mixed": {
+                        "code": payload.get("platformCode"),
+                        "requestId": payload.get("requestId") or "",
+                        "cost": totals.get("cost"),
+                        "gmv": totals.get("gmv"),
+                        "roi": totals.get("roi"),
+                        "rows": len(payload.get("rows") or []),
+                    },
+                    "aweme": {
+                        "code": control.get("platformCode"),
+                        "requestId": control.get("requestId") or "",
+                        "cost": c_totals.get("cost"),
+                        "gmv": c_totals.get("gmv"),
+                        "roi": c_totals.get("roi"),
+                        "rows": len(control.get("rows") or []),
+                    },
+                }
+            )
         # 本地小时快照估算（只读 SQLite）：同场并排对比
         local = _local_session_cost(db, advertiser_id, start_local, max(end_local, start_local))
         if local is None:
@@ -1015,6 +1149,30 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
             else "",
         )
     )
+    if out.get("control"):
+        nonzero = [
+            item
+            for item in out["control"]
+            if (item["aweme"].get("cost") or 0) > 0
+            or (item["aweme"].get("gmv") or 0) > 0
+            or (item["aweme"].get("roi") or 0) > 0
+        ]
+        print(
+            "B 单 topic 对照统计：共 {} 场 / AWEME 非 0 {} 场{}".format(
+                len(out["control"]),
+                len(nonzero),
+                (
+                    "；首个非 0：room_id={} cost={} gmv={} roi={}".format(
+                        nonzero[0]["roomId"],
+                        nonzero[0]["aweme"].get("cost"),
+                        nonzero[0]["aweme"].get("gmv"),
+                        nonzero[0]["aweme"].get("roi"),
+                    )
+                    if nonzero
+                    else ""
+                ),
+            )
+        )
     return out
 
 
@@ -1322,6 +1480,13 @@ def _print_extras_probe(
                 message=(item.get("message") or "")[:200],
             )
         )
+        if item.get("rows"):
+            print(
+                "    字段={} 单位=响应未声明（原值） sample={}".format(
+                    ",".join(item.get("dataKeys") or []) or "-",
+                    item.get("sample") or "-",
+                )
+            )
     accepted_shape = next((item["shape"] for item in audience if item["accepted"]), "")
     print(f"  被接受的 dimension 形状：{accepted_shape or '无（全部被拒，见上）'}")
 
@@ -1340,22 +1505,51 @@ def _print_extras_probe(
                 message=(item.get("message") or "")[:200],
             )
         )
-        if item.get("sample"):
-            print(f"    sample={item['sample']}")
+        if item.get("count"):
+            print(
+                "    字段={} 单位=响应未声明（原值） sample={}".format(
+                    ",".join(item.get("dataKeys") or []) or "-",
+                    item.get("sample") or "-",
+                )
+            )
     print(
         "  判断：dimension 只认 SDK 数组形状，标量降级仅记录拒绝原因；"
         "product_list 以 fields + page/page_size 的 SDK 形状为准。"
     )
 
+    config = _fetch_today_room_config(advertiser_id, token)
+    print("\n  [today_live config] report/today_live/room/config/get")
+    print(
+        "    status={} code={} message={} request_id={} rateLimited={}".format(
+            config.get("status") or "-",
+            config.get("platformCode"),
+            (config.get("message") or "")[:400],
+            config.get("requestId") or "-",
+            bool(config.get("rateLimited")),
+        )
+    )
+    print(f"    params={json.dumps(config.get('params') or {}, ensure_ascii=False)}")
+    print(f"    raw={config.get('raw') or '（空）'}")
+    for topic, declaration in (config.get("topics") or {}).items():
+        print(
+            "    {}: dimensions={} metrics={}".format(
+                topic,
+                [item.get("field") for item in declaration.get("dimensions") or []],
+                [item.get("field") for item in declaration.get("metrics") or []],
+            )
+        )
+    if config.get("status") != live_audience_service.today_live_service.SourceStatus.OK:
+        print("    未发 room/data：config 未拿到可用声明（原因见上）")
+
     board_start = detail.get("start") or f"{date.today()} 00:00:00"
     board_end = detail.get("end") or f"{date.today()} 23:59:59"
     board = live_audience_service.probe_room_board(
-        advertiser_id, room_id, token, board_start, board_end
+        advertiser_id, room_id, token, board_start, board_end, config=config
     )
     for item in board:
         print(
             "  [room/data] {case}/{topic} order_by={shape}: {accepted} code={code} "
-            "count={count} request_id={rid} data_keys={keys} message={message}".format(
+            "count={count} request_id={rid} rateLimited={rate} data_keys={keys} message={message}".format(
                 case=item["case"],
                 topic=item["dataTopic"],
                 shape=item["orderByShape"],
@@ -1363,10 +1557,16 @@ def _print_extras_probe(
                 code=item["code"],
                 count=item["count"],
                 rid=item.get("requestId") or "-",
+                rate=bool(item.get("rateLimited")),
                 keys=",".join(item.get("dataKeys") or []) or "-",
                 message=(item.get("message") or "")[:200],
             )
         )
+        if item.get("rateLimited"):
+            print(
+                "    40100 限流：已由共享 limiter 冷却并重试一次；不当作参数错误，"
+                "也不降级 order_by"
+            )
         if item.get("sample"):
             print(f"    sample={item['sample']}")
         print(f"    实际参数={json.dumps(item.get('params') or {}, ensure_ascii=False)}")

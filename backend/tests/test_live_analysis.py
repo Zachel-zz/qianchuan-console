@@ -1333,6 +1333,40 @@ def test_fetch_room_metrics_uses_declared_metrics_without_data_period(monkeypatc
     assert payload["diagnosis"]["step2Request"]["dataPeriod"].startswith("未传")
 
 
+def test_fetch_room_metrics_success_exposes_code_and_request_id(monkeypatch):
+    """成功响应也要带 platformCode/platformMessage/request_id 和原始行。"""
+    svc._METRIC_PLAN_CACHE.clear()
+
+    def fake_get(path, params, token, retries=2, ttl=None, max_wait=None):
+        if path == svc.ROOM_CONFIG_PATH:
+            return _declaration(), ""
+        return {
+            "code": 0,
+            "message": "OK",
+            "request_id": "rid-ok",
+            "data": {
+                "list": [
+                    {
+                        "room_id": "r-1",
+                        "stat_cost_for_roi2": 12.5,
+                        "total_pay_order_gmv_for_roi2": 25.0,
+                        "total_prepay_and_pay_order_roi2": 2.0,
+                    }
+                ]
+            },
+        }, ""
+
+    monkeypatch.setattr(svc.material_board_service, "_get", fake_get)
+    payload = svc.fetch_room_metrics(
+        "1001", "r-1", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0), "t"
+    )
+    assert payload["status"] == SourceStatus.OK
+    assert payload["platformCode"] == 0
+    assert payload["platformMessage"] == "OK"
+    assert payload["requestId"] == "rid-ok"
+    assert payload["rows"][0]["stat_cost_for_roi2"] == 12.5
+
+
 def test_fetch_room_metrics_skips_when_core_field_not_declared(monkeypatch):
     """声明里缺核心字段就不发 B 请求，也不用 0 补。"""
     svc._METRIC_PLAN_CACHE.clear()

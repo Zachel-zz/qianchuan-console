@@ -85,6 +85,15 @@ ROOM_METRIC_ROLES = {
 }
 # B 的三项核心：任一不在 config 声明内就不发请求、不写 0
 ROOM_CORE_ROLES = ("cost", "gmv", "roi")
+# 单 topic 对照：只发 OVERALL_ROI_LIVE_AWEME 自己声明的三个字段。
+# 这不是猜字段：运行机 config/get 已声明 stat_cost / total_pay_order_gmv_for_roi2 /
+# total_prepay_and_pay_order_roi2；探针会再次校验声明，缺一个就不发。
+AWEME_CONTROL_TOPIC = "OVERALL_ROI_LIVE_AWEME"
+AWEME_CONTROL_FIELDS = {
+    "cost": "stat_cost",
+    "gmv": "total_pay_order_gmv_for_roi2",
+    "roi": "total_prepay_and_pay_order_roi2",
+}
 _METRIC_PLAN_TTL_SECONDS = 3600
 _METRIC_PLAN_CACHE: dict[str, tuple[float, dict]] = {}
 
@@ -231,6 +240,7 @@ def room_metric_plan(advertiser_id: str, token: str, *, force: bool = False) -> 
     if not force and cached and now - cached[0] < _METRIC_PLAN_TTL_SECONDS:
         return cached[1]
     declared: dict[str, dict] = {}
+    declarations: dict[str, dict] = {}
     topics: dict[str, dict] = {}
     errors: list[str] = []
     for topic in ROOM_METRIC_TOPICS:
@@ -243,6 +253,7 @@ def room_metric_plan(advertiser_id: str, token: str, *, force: bool = False) -> 
             errors.append(f"{topic}: {error or 'config/get 调用失败'}")
             continue
         metrics = _config_block_metrics(body.get("data") or {}, topic)
+        declarations[topic] = dict(metrics)
         topics[topic] = {
             "status": "ok" if metrics else "empty",
             "message": "",
@@ -270,6 +281,7 @@ def room_metric_plan(advertiser_id: str, token: str, *, force: bool = False) -> 
         "selected": selected,
         "missing": missing,
         "declared": declared,
+        "declarations": declarations,
         "topics": topics,
     }
     # 成功缓存 1 小时；失败只缓存 60 秒，避免逐场同步把 config/get 打成重试风暴
@@ -278,6 +290,45 @@ def room_metric_plan(advertiser_id: str, token: str, *, force: bool = False) -> 
         plan,
     )
     return plan
+
+
+def aweme_control_plan(plan: dict) -> dict:
+    """单 topic 对照计划：只认 OVERALL_ROI_LIVE_AWEME 自己的声明。
+
+    跨 topic 混选可能把 VIDEO 的 stat_cost_for_roi2 带进场次级请求；
+    该对照固定用 AWEME 的 stat_cost / total_pay_order_gmv_for_roi2 /
+    total_prepay_and_pay_order_roi2，且必须先在 AWEME 声明里全部命中，缺一个就不发。
+    """
+    declared = (plan.get("declarations") or {}).get(AWEME_CONTROL_TOPIC) or {}
+    selected: dict[str, dict] = {}
+    missing: dict[str, list[str]] = {}
+    for role, field in AWEME_CONTROL_FIELDS.items():
+        if field not in declared:
+            missing[role] = [field]
+            continue
+        unit = declared[field]
+        selected[role] = {
+            "field": field,
+            "unit": unit,
+            "scale": today_live_service.unit_scale(role, unit),
+            "topic": AWEME_CONTROL_TOPIC,
+        }
+    ready = not missing
+    return {
+        "status": SourceStatus.OK if ready else SourceStatus.EMPTY,
+        "message": (
+            ""
+            if ready
+            else "AWEME 单 topic 声明缺少：{}；按「声明里没有就不发」未发对照请求".format(
+                "、".join(f"{role}={fields}" for role, fields in missing.items())
+            )
+        ),
+        "topic": AWEME_CONTROL_TOPIC,
+        "selected": selected,
+        "missing": missing,
+        "declared": declared,
+        "topics": plan.get("topics") or {},
+    }
 
 
 def _zero_diagnosis(
@@ -482,6 +533,10 @@ def fetch_room_metrics(
         "roles": {role: meta["field"] for role, meta in selected.items()},
         "units": {role: meta["unit"] for role, meta in selected.items()},
         "requestParams": params,
+        # 成功响应也要能对账：code/message/request_id 原样带出
+        "platformCode": int(body.get("code") or 0),
+        "platformMessage": str(body.get("message") or ""),
+        "requestId": _body_request_id(body),
         # 官方：dimension 为空时 stat_datetime 返回 room_id，不能当时间解析
         "stat_datetime": stat_datetime,
         "roi_from_platform": bool(hits.get("roi")),
@@ -649,6 +704,23 @@ def _request_id(message: str) -> str:
     """从平台错误原文里取 request_id（material_board_service 已带上）。"""
     found = REQUEST_ID_PATTERN.search(str(message or ""))
     return found.group(1) if found else ""
+
+
+def _body_request_id(body: dict | None) -> str:
+    """成功响应也取 request_id：平台有时放顶层，有时只给 log_id。"""
+    if not isinstance(body, dict):
+        return ""
+    for key in ("request_id", "log_id"):
+        value = str(body.get(key) or "").strip()
+        if value:
+            return value
+    data = body.get("data")
+    if isinstance(data, dict):
+        for key in ("request_id", "log_id"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                return value
+    return ""
 
 
 def metrics_state(fact: FactLiveRoomSessionMetrics | None) -> str:
