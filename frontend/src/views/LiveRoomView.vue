@@ -93,7 +93,12 @@
             :value="room.advertiserId"
           >
             <span class="picker__option">
-              <RoomAvatar size="sm" :src="room.roomAvatar" :name="room.advertiserName" />
+              <!-- 头像优先取后端返回的抖音号头像，取不到时由 RoomAvatar 用首字占位，绝不出现裂图 -->
+              <RoomAvatar
+                size="sm"
+                :src="room.awemeAvatar || room.roomAvatar"
+                :name="room.roomTitle || room.anchorName || room.advertiserName"
+              />
               <span class="picker__option-label">{{ roomLabel(room) }}</span>
             </span>
           </el-option>

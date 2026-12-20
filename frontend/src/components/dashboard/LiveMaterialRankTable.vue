@@ -28,8 +28,8 @@
               <RoomAvatar
                 v-if="material.kind === 'live_screen'"
                 size="sm"
-                :src="room.roomAvatar"
-                :name="room.advertiserName"
+                :src="room.awemeAvatar || room.roomAvatar"
+                :name="room.roomTitle || room.anchorName || room.advertiserName"
               />
               <MaterialCover
                 v-else-if="isNumericId(material.materialId)"
@@ -93,7 +93,11 @@
         <tr v-if="screenPlaceholder" class="lb-top__screen-empty">
           <td class="lb-top__name">
             <div class="lb-top__mate">
-              <RoomAvatar size="sm" :src="room.roomAvatar" :name="room.advertiserName" />
+              <RoomAvatar
+                size="sm"
+                :src="room.awemeAvatar || room.roomAvatar"
+                :name="room.roomTitle || room.anchorName || room.advertiserName"
+              />
               <div class="lb-top__mate-text">
                 <div class="lb-top__name-text">直播间画面</div>
                 <div class="lb-top__mid">

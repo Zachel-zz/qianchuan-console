@@ -21,6 +21,21 @@
         </span>
       </div>
       <div class="live-board__actions">
+        <span
+          v-if="roundSkip"
+          class="live-board__skip"
+          data-testid="live-board-round-skip"
+        >
+          本轮跳过，稍后重试<template v-if="roundSkip.seconds">（约 {{ roundSkip.seconds }}s）</template>
+          <el-tooltip
+            v-if="roundSkip.reason"
+            :content="roundSkip.reason"
+            placement="top"
+            :show-after="120"
+          >
+            <el-icon class="live-board__skip-help"><InfoFilled /></el-icon>
+          </el-tooltip>
+        </span>
         <span class="live-board__countdown">{{ countdownText }}</span>
         <el-popover placement="bottom-end" :width="440" trigger="click" popper-class="lb-caliber-pop">
           <template #reference>
@@ -108,7 +123,10 @@
         >
           <header class="lb-card__head">
             <div class="lb-card__ident">
-              <RoomAvatar :src="room.roomAvatar" :name="room.advertiserName" />
+              <RoomAvatar
+                :src="room.awemeAvatar || room.roomAvatar"
+                :name="room.roomTitle || room.anchorName || room.advertiserName"
+              />
               <div class="lb-card__ident-text">
                 <div class="lb-card__name">{{ room.advertiserName || '未知账户' }}</div>
                 <div class="lb-card__sub">
@@ -157,18 +175,20 @@
                 v-if="room.liveStartAtBeijing"
                 size="small"
                 effect="plain"
-                :type="room.liveStartIsEstimate || room.liveStartBasis === 'gap_fallback_day_start' ? 'warning' : (room.liveStartBasis === 'screen_confirmed' ? 'success' : (room.liveStartBasis === 'platform_modify_time' ? 'warning' : 'primary'))"
+                :type="room.liveStartIsEstimate || room.liveStartBasis === 'gap_fallback_day_start' ? 'warning' : (room.liveStartBasis === 'screen_confirmed' || room.liveStartBasis === 'platform_detail' ? 'success' : (room.liveStartBasis === 'platform_modify_time' ? 'warning' : 'primary'))"
               >
                 {{
                   room.liveStartIsEstimate
                     ? '推定 · 非事实'
-                    : room.liveStartBasis === 'screen_confirmed'
-                      ? '大屏核对 · 精确到秒'
-                      : room.liveStartBasis === 'platform_modify_time'
-                        ? '观测缺口 · 平台时间近似'
-                        : room.liveStartBasis === 'gap_fallback_day_start'
-                          ? '观测缺口 · 今日 00:00 兜底'
-                          : '状态变更观测 · ±1 分钟'
+                    : room.liveStartBasis === 'platform_detail'
+                      ? '平台实际开播'
+                      : room.liveStartBasis === 'screen_confirmed'
+                        ? '大屏核对 · 精确到秒'
+                        : room.liveStartBasis === 'platform_modify_time'
+                          ? '观测缺口 · 平台时间近似'
+                          : room.liveStartBasis === 'gap_fallback_day_start'
+                            ? '观测缺口 · 今日 00:00 兜底'
+                            : '状态变更观测 · ±1 分钟'
                 }}
               </el-tag>
             </div>
@@ -349,8 +369,9 @@ const MISSING_LABELS = {
   topMaterials: '素材排行',
 }
 
-// 接口数据产生节奏：状态 60s 一次、素材累计快照 300s 一次，页面按最细的一档 60s 拉取即可
-const POLL_INTERVAL_MS = 60 * 1000
+// 接口数据产生节奏：状态 60s 一次、素材累计快照 300s 一次；
+// 页面按 30s 轮询，服务端有 45s 整份响应缓存，命中缓存时不会额外打千川接口。
+const POLL_INTERVAL_MS = 30 * 1000
 
 const board = ref({ rooms: [], liveCount: 0, notes: {}, generatedAt: null, skipped: [] })
 const materialSort = ref('cost')
@@ -367,9 +388,13 @@ const alertTitle = computed(() => {
     : '大屏刷新失败，展示的是上一次成功的数据'
 })
 const countdown = ref(0)
+// 后端返回的「本轮跳过 / 冷却」信息：有值时页面提示并顺延下一次自动刷新
+const roundSkip = ref(null)
 let pollTimer = null
 let countdownTimer = null
 let lastFetchAt = 0
+// 冷却结束前不再自动发请求，避免在限流期继续打接口
+let nextAllowedAt = 0
 let requestSeq = 0
 let inFlight = null
 
@@ -456,6 +481,14 @@ const calibrationText = (room) => {
 
 // 开播时间来源与精度：大屏核对值（精确到秒）与我们的状态探测观测值分开写清楚
 const startSourceText = (room) => {
+  // 平台详情（today_live/room/detail）返回的实际开播时间：直接当事实口径，不再写观测说明
+  if (room.liveStartBasis === 'platform_detail') {
+    const platformStart = room.platformDetailStartAt || room.liveStartAtBeijing || '—'
+    const diff = Number.isFinite(room.platformDetailDiffSeconds)
+      ? `；比本地状态观测${room.platformDetailDiffSeconds < 0 ? '早' : '晚'} ${Math.abs(Math.round(room.platformDetailDiffSeconds))} 秒`
+      : ''
+    return `来源：平台实际开播 ${platformStart}（today_live/room/detail，精确到秒）${diff}`
+  }
   if (room.liveStartBasis === 'screen_confirmed') {
     const delta = Number.isFinite(room.liveStartDeltaSeconds)
       ? `，比观测${room.liveStartDeltaSeconds < 0 ? '早' : '晚'} ${Math.abs(room.liveStartDeltaSeconds)} 秒`
@@ -587,6 +620,40 @@ const notifyRefresh = (data) => {
   else ElMessage.success(parts.join(' · '))
 }
 
+// 后端本轮跳过 / 冷却信息（字段上线前恒为 null，不影响原有刷新）：
+// 只在后端明确给出「跳过」标记、原因或冷却秒数时才生效，绝不按猜测的字段名误判。
+const readRoundSkip = (data) => {
+  if (!data || typeof data !== 'object') return null
+  const flag =
+    data.roundSkipped ??
+    data.pollSkipped ??
+    data.refreshSkipped ??
+    data.skippedThisRound ??
+    data.skippedRound ??
+    // skipped 正常是「账户级跳过」数组，只有布尔值才代表本轮整体跳过
+    (typeof data.skipped === 'boolean' ? data.skipped : undefined)
+  const cooldown = data.cooldown ?? data.roundCooldown
+  const rawSeconds =
+    data.retryAfterSeconds ??
+    data.cooldownSeconds ??
+    (typeof cooldown === 'number' ? cooldown : cooldown?.remainingSeconds)
+  const seconds = Number(rawSeconds)
+  const reason = String(
+    data.skipReason ||
+      data.roundSkipReason ||
+      data.pollSkipReason ||
+      (cooldown && typeof cooldown === 'object' ? cooldown.reason : '') ||
+      '',
+  ).trim()
+  // flag 明确为 false 时不把原因 / 秒数当成跳过
+  if (flag === false) return null
+  if (flag !== true && !reason && !(Number.isFinite(seconds) && seconds > 0)) return null
+  return {
+    seconds: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 0,
+    reason,
+  }
+}
+
 const load = async (manual = false) => {
   if (inFlight) {
     // 自动轮询在途时直接复用在途请求；手动刷新不能被它吞掉，
@@ -613,6 +680,15 @@ const load = async (manual = false) => {
         { silent: true },
       )
       if (seq !== requestSeq) return
+      // 后端明确「本轮跳过 / 冷却中」：按它给的等待时间顺延，不继续打接口
+      const skip = readRoundSkip(data)
+      roundSkip.value = skip
+      if (skip) {
+        const waitSeconds = skip.seconds > 0 ? skip.seconds : Math.round(POLL_INTERVAL_MS / 1000)
+        nextAllowedAt = Date.now() + waitSeconds * 1000
+      } else {
+        nextAllowedAt = 0
+      }
       // 后端明确「没有成功快照」时不能把上一轮的 0 当成数据展示，直接置空由页面提示
       if (data?.hasSnapshot === false) {
         board.value = {
@@ -673,12 +749,17 @@ const load = async (manual = false) => {
   }
 }
 
+// 下次自动刷新的时刻：常规按轮询周期，后端要求冷却时以冷却结束时间为准
+const nextPollAt = () =>
+  Math.max(lastFetchAt ? lastFetchAt + POLL_INTERVAL_MS : 0, nextAllowedAt || 0)
+
 const refreshCountdown = () => {
-  if (!lastFetchAt) {
+  const target = nextPollAt()
+  if (!target) {
     countdown.value = Math.round(POLL_INTERVAL_MS / 1000)
     return
   }
-  countdown.value = Math.max(0, Math.round((lastFetchAt + POLL_INTERVAL_MS - Date.now()) / 1000))
+  countdown.value = Math.max(0, Math.round((target - Date.now()) / 1000))
 }
 
 // 页面不可见（切标签页 / 最小化）时暂停轮询：后台不再持续占用千川接口配额；
@@ -686,6 +767,7 @@ const refreshCountdown = () => {
 const onVisibilityChange = () => {
   if (document.hidden) return
   refreshCountdown()
+  if (Date.now() < nextAllowedAt) return
   if (!lastFetchAt || Date.now() - lastFetchAt >= POLL_INTERVAL_MS) load()
 }
 
@@ -693,7 +775,9 @@ onMounted(() => {
   load()
   refreshCountdown()
   pollTimer = setInterval(() => {
+    // 页面在后台不轮询；上一轮未返回时 load() 会复用在途请求，不会叠加
     if (document.hidden) return
+    if (Date.now() < nextAllowedAt) return
     load()
   }, POLL_INTERVAL_MS)
   countdownTimer = setInterval(refreshCountdown, 1000)
@@ -782,6 +866,26 @@ onUnmounted(() => {
   font-size: 11.5px;
   color: var(--qc-ink-3);
   font-variant-numeric: tabular-nums;
+}
+
+.live-board__skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border: 1px solid rgba(162, 98, 0, 0.35);
+  border-radius: var(--qc-radius-sm);
+  background: var(--qc-warning-soft);
+  color: var(--qc-warning);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 19px;
+  white-space: nowrap;
+}
+
+.live-board__skip-help {
+  font-size: 12px;
+  cursor: help;
 }
 
 .live-board__alert {
