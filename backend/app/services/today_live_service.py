@@ -35,17 +35,21 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta
+from urllib.parse import urlencode
 
 from sqlalchemy import case, select
 
 from app.core.clock import utcnow
+from app.core.config import settings
 from app.datasource.auth import resolve_access_token
 from app.datasource.base import SourceStatus, error_code, is_permission_denied
 from app.datasource.qianchuan import QianchuanSource
 from app.db.session import run_write
+from app.models.advertising import Advertiser
 from app.models.live import LivePlanStatusEvent
 from app.models.live_analysis import DimLiveRoomSession
 from app.services import material_board_service
@@ -89,6 +93,15 @@ DEFAULT_TOPICS = ("ROOM_FLOW_PERFORMANCE", "ROOM_TRADE_PERFORMANCE")
 METRIC_CACHE_TTL_SECONDS = 35 * 60
 RAW_LIMIT = 4000
 
+# 平台错误原文形如 "code=40000 xxx request_id=abcd"，解析出来单独返回给前端
+PLATFORM_CODE_PATTERN = re.compile(r"code=(\d{3,6})")
+REQUEST_ID_PATTERN = re.compile(r"request_id=([A-Za-z0-9_\-]+)")
+
+
+def _request_id(message: str) -> str:
+    found = REQUEST_ID_PATTERN.search(str(message or ""))
+    return found.group(1) if found else ""
+
 _METRIC_CACHE: dict[str, dict] = {}
 _METRIC_LOCK = threading.Lock()
 
@@ -128,18 +141,38 @@ def _num(value) -> float | None:
         return None
 
 
+def first_avatar_url(value) -> str:
+    """today_live 的 aweme_avatar 是 URL 数组（也可能是字符串/字典），取第一个可用地址。
+
+    抖音头像直链带签名与过期时间，只作为缓存原值；页面统一读后端代理地址。
+    """
+    if isinstance(value, dict):
+        value = value.get("url_list") or value.get("urls") or value.get("url") or ""
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            text = first_avatar_url(item)
+            if text:
+                return text
+        return ""
+    text = str(value or "").strip()
+    return text if text.startswith("http") else ""
+
+
 def _request(path: str, params: dict, token: str, retries: int = 2) -> tuple[dict | None, str]:
     return material_board_service._get(path, params, token, retries=retries, ttl=0)
 
 
 def _error_payload(message: str) -> dict:
-    """统一把平台错误码/原文带出，调用方据此区分 permission_denied / error。"""
+    """统一把平台错误码/原文/request_id 带出，调用方据此区分 permission_denied / error。"""
     denied = is_permission_denied(message)
+    text = str(message or "")
+    match = PLATFORM_CODE_PATTERN.search(text)
     return {
         "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
-        "platformCode": error_code(message) if denied else None,
-        "platformMessage": message,
-        "errors": [message],
+        "platformCode": int(match.group(1)) if match else None,
+        "platformMessage": text,
+        "requestId": _request_id(text),
+        "errors": [text],
     }
 
 
@@ -277,6 +310,11 @@ def _apply_sessions(db, advertiser_id: str, items: list[dict], day: date) -> tup
             row.aweme_id = item["aweme_id"] or row.aweme_id
             row.room_title = item["room_title"] or row.room_title
             row.room_cover = item["room_cover"] or row.room_cover
+            if item.get("aweme_avatar"):
+                row.aweme_avatar = item["aweme_avatar"]
+                row.aweme_avatar_at = utcnow()
+            if item.get("aweme_name"):
+                row.aweme_name = item["aweme_name"]
             row.room_start_at = item["room_start_at"]
             row.room_end_at = item["room_end_at"]
             row.room_status = item["room_status"]
@@ -286,6 +324,19 @@ def _apply_sessions(db, advertiser_id: str, items: list[dict], day: date) -> tup
             row.end_time_raw = item["end_time_raw"]
             row.source = "today_live"
             row.fetched_at = utcnow()
+        # 账户级头像：账户下拉框要用「该账户对应抖音号」的头像。
+        # 一个账户可授权多个抖音号，这里只留第一份可用头像并记下 aweme_id，
+        # 供 /live-analysis/aweme-avatar 只按 advertiserId 也能代理。
+        candidate = next((item for item in items if item.get("aweme_avatar")), None)
+        if candidate is not None:
+            account = db.scalars(
+                select(Advertiser).where(Advertiser.advertiser_id == advertiser_id)
+            ).first()
+            if account is not None:
+                account.aweme_avatar = candidate["aweme_avatar"]
+                account.aweme_name = candidate.get("aweme_name") or account.aweme_name or ""
+                account.aweme_id = candidate.get("aweme_id") or account.aweme_id or ""
+                account.aweme_avatar_at = utcnow()
 
     if not run_write(db, _apply, label="今日直播场次落库"):
         return 0, 0
@@ -348,6 +399,7 @@ def _sync_day(
     # 多个抖音号可能返回同一 room_id：按 room_id 去重，并记住对应的 aweme_id
     rooms: dict[str, dict] = {}
     errors: list[str] = []
+    platform_error: dict = {}
     for aweme_id in aweme_ids:
         fetched = fetch_today_rooms(advertiser_id, aweme_id, day, token)
         if fetched.get("status") == SourceStatus.PERMISSION_DENIED:
@@ -356,7 +408,15 @@ def _sync_day(
                 "status": SourceStatus.PERMISSION_DENIED,
                 "platformCode": fetched.get("platformCode"),
                 "platformMessage": fetched.get("platformMessage") or "",
+                "requestId": fetched.get("requestId") or "",
                 "errors": list(fetched.get("errors") or []),
+            }
+        if fetched.get("status") == SourceStatus.ERROR and not platform_error:
+            # 保留平台 code / message / request_id：前端红条要能看到具体原因
+            platform_error = {
+                "platformCode": fetched.get("platformCode"),
+                "platformMessage": fetched.get("platformMessage") or "",
+                "requestId": fetched.get("requestId") or "",
             }
         errors.extend(fetched.get("errors") or [])
         for row in fetched.get("rows") or []:
@@ -368,7 +428,7 @@ def _sync_day(
             rooms[room_id] = row
     if not rooms:
         # 当天没有 LIVING / FINISH 场次是正常空结果，不写进 errors（避免被记成同步失败）
-        return {**base, "errors": errors}
+        return {**base, "errors": errors, **platform_error}
 
     last_event = _last_delivery_ok_event(db, advertiser_id)
     items: list[dict] = []
@@ -418,6 +478,15 @@ def _sync_day(
                 "aweme_id": str(row.get("_aweme_id") or ""),
                 "room_title": str(data.get("room_title") or row.get("room_title") or ""),
                 "room_cover": str(data.get("room_cover") or row.get("room_cover") or ""),
+                # 抖音头像：list / detail 都可能返回，取第一个 URL；只缓存原值，
+                # 页面读 /live-analysis/aweme-avatar 代理地址（签名直链会过期）
+                "aweme_avatar": first_avatar_url(
+                    data.get("aweme_avatar") or row.get("aweme_avatar")
+                ),
+                "aweme_name": str(
+                    data.get("aweme_name") or data.get("aweme_nickname")
+                    or row.get("aweme_name") or row.get("aweme_nickname") or ""
+                )[:128],
                 "room_start_at": to_utc(start_local),
                 "room_end_at": to_utc(end_local) if end_local else None,
                 "room_status": status,
@@ -435,6 +504,7 @@ def _sync_day(
         "platformStarts": platform_starts,
         "errors": errors,
         "status": SourceStatus.OK if items else SourceStatus.EMPTY,
+        **platform_error,
     }
 
 
@@ -558,6 +628,7 @@ def sync_history_sessions(
         cursor += timedelta(days=1)
     total_rooms = created_total = updated_total = 0
     errors: list[str] = []
+    platform_error: dict = {}
     platform_starts: list[dict] = []
     for day in days:
         result = _sync_day(db, advertiser_id, day, token, aweme_ids)
@@ -566,6 +637,12 @@ def sync_history_sessions(
         updated_total += int(result.get("updated") or 0)
         errors.extend(result.get("errors") or [])
         platform_starts.extend(result.get("platformStarts") or [])
+        if result.get("platformMessage") and not platform_error:
+            platform_error = {
+                "platformCode": result.get("platformCode"),
+                "platformMessage": result.get("platformMessage") or "",
+                "requestId": result.get("requestId") or "",
+            }
     return {
         **base,
         "rooms": total_rooms,
@@ -578,6 +655,7 @@ def sync_history_sessions(
         "errors": errors,
         "status": SourceStatus.OK if total_rooms else SourceStatus.EMPTY,
         "message": f"today_live 支持历史回溯，已补 {len(days)} 天",
+        **platform_error,
     }
 
 
@@ -597,6 +675,150 @@ def platform_session_row(db, advertiser_id: str, day: date | None = None) -> Dim
             DimLiveRoomSession.room_start_at.desc(),
         )
     ).first()
+
+
+# ---------------------------------------------------------------------------
+# 抖音头像：库里只存签名直链原值，页面读后端代理（直链会过期）
+# ---------------------------------------------------------------------------
+
+# 抖音头像直链带签名与过期时间（约 1 小时级），不能给前端长期缓存；
+# 这里用 10 分钟短缓存 + 回源 today_live 刷新，代理地址本身稳定不变。
+AVATAR_TTL_SECONDS = 10 * 60
+_AVATAR_CACHE: dict[tuple[str, str], dict] = {}
+_AVATAR_LOCK = threading.Lock()
+
+
+def avatar_proxy_path(advertiser_id: str, aweme_id: str = "") -> str:
+    """前端 <img src> 用的稳定地址（相对 api_prefix；签名刷新由代理负责）。"""
+    query = urlencode({"advertiserId": advertiser_id, "awemeId": aweme_id or ""})
+    return f"{settings.api_prefix}/live-analysis/aweme-avatar?{query}"
+
+
+def _avatar_from_db(db, advertiser_id: str, aweme_id: str) -> dict:
+    """库里最近一次同步到的头像原值（场次表优先，账户表兜底）。"""
+    query = select(DimLiveRoomSession).where(
+        DimLiveRoomSession.advertiser_id == advertiser_id,
+        DimLiveRoomSession.aweme_avatar != "",
+    )
+    if aweme_id:
+        query = query.where(DimLiveRoomSession.aweme_id == aweme_id)
+    row = db.scalars(
+        query.order_by(
+            DimLiveRoomSession.aweme_avatar_at.desc(), DimLiveRoomSession.id.desc()
+        )
+    ).first()
+    if row is not None:
+        return {
+            "url": row.aweme_avatar,
+            "awemeId": row.aweme_id or "",
+            "awemeName": row.aweme_name or "",
+            "roomTitle": row.room_title or "",
+            "at": row.aweme_avatar_at,
+        }
+    account = db.scalars(
+        select(Advertiser).where(Advertiser.advertiser_id == advertiser_id)
+    ).first()
+    if account is not None and account.aweme_avatar:
+        return {
+            "url": account.aweme_avatar,
+            "awemeId": account.aweme_id or "",
+            "awemeName": account.aweme_name or "",
+            "roomTitle": "",
+            "at": account.aweme_avatar_at,
+        }
+    return {}
+
+
+def _fetch_avatar_now(db, advertiser_id: str, aweme_id: str) -> dict:
+    """回源 today_live/room/get 取最新头像；失败返回空，不抛异常影响图片请求。"""
+    token = resolve_access_token(db)
+    if not token or not aweme_id:
+        return {}
+    fetched = fetch_today_rooms(advertiser_id, aweme_id, bj_today(), token)
+    rows = [item for item in (fetched.get("rows") or []) if isinstance(item, dict)]
+    if not rows:
+        return {}
+    # 在播场次优先，其次按开播时间最新的
+    rows.sort(
+        key=lambda item: (
+            0 if str(item.get("room_status") or "").upper() == "LIVING" else 1,
+            str(item.get("start_time") or ""),
+        )
+    )
+    for item in rows:
+        url = first_avatar_url(item.get("aweme_avatar"))
+        if not url:
+            continue
+        return {
+            "url": url,
+            "awemeId": aweme_id,
+            "awemeName": str(item.get("aweme_name") or item.get("aweme_nickname") or "")[:128],
+            "roomTitle": str(item.get("room_title") or ""),
+            "at": utcnow(),
+        }
+    return {}
+
+
+def resolve_aweme_avatar(db, advertiser_id: str, aweme_id: str = "") -> dict:
+    """稳定头像解析：内存短缓存 → 库内原值 → 回源刷新。
+
+    返回 url 为空表示暂无可用头像（前端展示占位图，不裂图）。
+    只对库里存在的账户回源，避免任意 advertiserId 触发上游请求。
+    """
+    advertiser_id = str(advertiser_id or "").strip()
+    aweme_id = str(aweme_id or "").strip()
+    if not advertiser_id:
+        return {"url": "", "reason": "缺少 advertiserId"}
+    account = db.scalars(
+        select(Advertiser).where(Advertiser.advertiser_id == advertiser_id)
+    ).first()
+    if aweme_id and account is not None and aweme_id != (account.aweme_id or ""):
+        # 只接受该账户真实同步过的抖音号，避免匿名请求拿任意 awemeId 触发上游
+        matched = db.scalars(
+            select(DimLiveRoomSession.id)
+            .where(
+                DimLiveRoomSession.advertiser_id == advertiser_id,
+                DimLiveRoomSession.aweme_id == aweme_id,
+            )
+            .limit(1)
+        ).first()
+        if not matched:
+            aweme_id = ""
+    key = (advertiser_id, aweme_id)
+    now = time.time()
+    with _AVATAR_LOCK:
+        cached = _AVATAR_CACHE.get(key)
+    if cached and now - float(cached["at"]) < AVATAR_TTL_SECONDS:
+        return {**cached["value"], "source": "cache"}
+
+    known = account is not None
+    value = _avatar_from_db(db, advertiser_id, aweme_id) if known else {}
+    fresh = bool(
+        value.get("at")
+        and (utcnow() - value["at"]).total_seconds() < AVATAR_TTL_SECONDS
+    )
+    if not fresh and known:
+        refreshed = _fetch_avatar_now(db, advertiser_id, aweme_id or (value.get("awemeId") or ""))
+        if refreshed:
+            value = {**value, **refreshed}
+            fresh = True
+    if not value.get("url"):
+        return {"url": "", "awemeId": aweme_id, "reason": "暂无抖音头像（未同步到 aweme_avatar）"}
+    result = {
+        "url": value["url"],
+        "awemeId": value.get("awemeId") or aweme_id,
+        "awemeName": value.get("awemeName") or "",
+        "roomTitle": value.get("roomTitle") or "",
+        "source": "today_live" if fresh else "db",
+        "stale": not fresh,
+        "fetchedAt": value["at"].isoformat(timespec="seconds") if value.get("at") else "",
+        "expiresInSeconds": int(
+            max(AVATAR_TTL_SECONDS - (time.time() - float(cached["at"])), 0)
+        ) if cached else AVATAR_TTL_SECONDS,
+    }
+    with _AVATAR_LOCK:
+        _AVATAR_CACHE[key] = {"at": time.time(), "value": result}
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -847,5 +1069,8 @@ __all__ = [
     "platform_session_row",
     "metric_status",
     "record_metric_result",
+    "avatar_proxy_path",
+    "resolve_aweme_avatar",
+    "first_avatar_url",
     "LOCAL_ONLY_MESSAGE",
 ]

@@ -60,6 +60,11 @@ class DimLiveRoomSession(Base):
     anchor_nick: Mapped[str] = mapped_column(String(128), default="")
     room_title: Mapped[str] = mapped_column(String(255), default="")
     room_cover: Mapped[str] = mapped_column(String(500), default="")
+    # today_live 返回的抖音头像 / 抖音号昵称：aweme_avatar 是签名直链（会过期），
+    # 只作缓存原值；页面统一读后端代理地址，不直接长期缓存该 URL。
+    aweme_avatar: Mapped[str] = mapped_column(String(512), default="")
+    aweme_name: Mapped[str] = mapped_column(String(128), default="")
+    aweme_avatar_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     room_start_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     room_end_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     room_status: Mapped[str] = mapped_column(String(16), default="")

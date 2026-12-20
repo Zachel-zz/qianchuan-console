@@ -100,6 +100,17 @@ _EXTRA_COLUMNS = {
         "delivery_modify_time": "VARCHAR(32) DEFAULT ''",
         "delivery_synced_at": "TIMESTAMP",
         "delivery_error": "VARCHAR(255) DEFAULT ''",
+        # 授权抖音号头像（today_live/room/get 的 aweme_avatar[0]，签名直链会过期）
+        "aweme_id": "VARCHAR(32) DEFAULT ''",
+        "aweme_name": "VARCHAR(128) DEFAULT ''",
+        "aweme_avatar": "VARCHAR(512) DEFAULT ''",
+        "aweme_avatar_at": "TIMESTAMP",
+    },
+    # 直播场次维表：抖音头像/昵称（老库按需补列）
+    "dim_live_room_session": {
+        "aweme_avatar": "VARCHAR(512) DEFAULT ''",
+        "aweme_name": "VARCHAR(128) DEFAULT ''",
+        "aweme_avatar_at": "TIMESTAMP",
     },
     "ad_plans": {"roi_goal": "FLOAT"},
     "creatives": {"tags": "VARCHAR(128) DEFAULT ''"},

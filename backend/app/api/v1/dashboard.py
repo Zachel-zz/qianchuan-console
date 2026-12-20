@@ -22,6 +22,7 @@ from app.services import (
     material_pool_service,
     material_video_service,
     polling_service,
+    today_live_service,
 )
 from app.services.scope_service import get_visible_advertiser_ids
 from app.services.read_contract import metrics_as_of, read_meta
@@ -80,6 +81,12 @@ def list_advertisers(
             "deliveryPlanRoiGoal": row.delivery_plan_roi_goal,
             "deliveryAnchorName": row.delivery_anchor_name or "",
             "deliveryAnchorAvatar": row.delivery_anchor_avatar or "",
+            # 授权抖音号头像：account 下拉框直接用这个稳定代理地址（签名由后端刷新）
+            "awemeId": row.aweme_id or "",
+            "awemeName": row.aweme_name or "",
+            "awemeAvatar": today_live_service.avatar_proxy_path(row.advertiser_id, row.aweme_id or "")
+            if (row.aweme_avatar or row.aweme_id)
+            else "",
         }
         for row in rows
         if row.advertiser_id in visible

@@ -155,7 +155,8 @@ def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, 
                 )
                 payload["message"] = (
                     f"B 指标 {int(payload.get('ok') or 0)}/{int(payload.get('rooms') or 0)} 场有值，"
-                    f"非 0 消耗 {int(payload.get('nonzeroCost') or 0)} 场"
+                    f"非 0 消耗 {int(payload.get('nonzeroCost') or 0)} 场，"
+                    f"有行但全 0（zero_cost）{int(payload.get('zeroCost') or 0)} 场"
                 )
                 rows = int(payload.get("ok") or 0)
             else:  # today：today_live 场次 + 今日/昨日 B 指标 + 今日场次指标尝试
@@ -199,6 +200,12 @@ def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, 
             rows = 0
         errors = list(payload.get("errors") or [])
         status = payload.get("status")
+        # 部分失败（有场次但某些接口报错）也要把平台原文留在 SyncRun 里，不能只记 ok
+        if status == SourceStatus.OK and errors:
+            base_message = str(payload.get("message") or "")
+            payload["message"] = "；".join(
+                item for item in [base_message, *errors[:2]] if item
+            )
         if status in ("local_only", SourceStatus.PERMISSION_DENIED):
             # v3 跨平台权限已停用：记 local_only，不写 40002 红字；本地已抓场次照常展示
             result["localOnly"] += 1
@@ -207,7 +214,12 @@ def _run_phase(db, advertiser_ids: list[str], start_date: date, end_date: date, 
             _record_run(db, advertiser_id, end_date, "local_only", rows, message)
         elif errors:
             result["errors"].extend(f"{advertiser_id}: {item}" for item in errors)
-            _record_run(db, advertiser_id, end_date, "error", rows, "；".join(errors))
+            # 平台 code / request_id 放最前面，避免 255 截断把关键信息切掉
+            code, request_id = live_analysis_service._parse_run_message(errors[0])
+            prefix = (f"code={code} " if code else "") + (
+                f"request_id={request_id} " if request_id else ""
+            )
+            _record_run(db, advertiser_id, end_date, "error", rows, prefix + "；".join(errors))
         else:
             result["ok"] += 1
             _record_run(db, advertiser_id, end_date, "ok", rows, str(payload.get("message") or ""))

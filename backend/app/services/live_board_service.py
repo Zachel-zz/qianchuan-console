@@ -70,6 +70,14 @@ SESSION_TOTALS_EMPTY_TTL_SECONDS = 90
 SESSION_TOTALS_ERROR_TTL_SECONDS = 30
 # 整份大屏响应短缓存：多标签页 / 多人同时看盘时同一参数只算一次
 BOARD_CACHE_TTL_SECONDS = 45
+# 在播账户取数并发：前端 30 秒轮询一次大屏，一轮里同时打 5 个账户会把素材/任务/汇总
+# 接口堆在同一秒（平台会回 40000「下游依赖服务相关错误」）。限制 2 并发 + 每路错峰，
+# 让一轮请求在时间上摊开，而不是所有在播账户一起刷新。
+BOARD_ACCOUNT_WORKERS = 2
+BOARD_ACCOUNT_STAGGER_SECONDS = 0.25
+# 前端建议轮询间隔与手动刷新最短间隔：refresh=true 在 10 秒内重复点只回缓存，不再叠刷
+BOARD_REFRESH_INTERVAL_SECONDS = 30
+BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS = 10
 NEW_MATERIAL_NOTE = (
     "当天新增素材 = 各账户今天新入池素材数之和（按素材 ID 去重），分「已加入投放」与「未加入投放」两档。"
     "入池时间（pool_joined_at）是写入一次后固定的值：老素材取素材报表创建时间"
@@ -2461,11 +2469,18 @@ def _screen_status(rank: dict) -> dict:
 
     available=False 表示平台本次没有返回画面数据（如 code=40000 下游依赖错误），
     前端必须按「—/无数据」展示；rowCount=0 且 available=True 表示本场没有画面消耗行。
+    冷却中时 degraded=True + cooldownUntil，前端可提示「降级中，稍后自动恢复」。
     """
+    available = rank.get("screenAvailable", True) is not False
+    cooldown_until = str(rank.get("screenCooldownUntil") or "")
     return {
-        "available": rank.get("screenAvailable", True) is not False,
+        "available": available,
         "error": rank.get("screenError") or "",
         "rowCount": rank.get("screenRowCount") or 0,
+        # 降级标记：画面来源被冷却跳过，不是「本场没有画面」
+        "degraded": bool(cooldown_until) and not available,
+        "cooldownUntil": cooldown_until,
+        "nextRetryAt": cooldown_until,
     }
 
 
@@ -2765,6 +2780,14 @@ def _build_room(
         "advertiserName": account.name,
         "anchorName": account.delivery_anchor_name or "",
         "roomAvatar": account.delivery_anchor_avatar or "",
+        # 抖音号头像：稳定代理地址（直链带签名会过期，不能用原 URL 长期缓存）
+        "awemeId": account.aweme_id or "",
+        "awemeName": account.aweme_name or "",
+        "awemeAvatar": today_live_service.avatar_proxy_path(
+            account.advertiser_id, account.aweme_id or ""
+        )
+        if (account.aweme_avatar or account.aweme_id)
+        else "",
         "planId": account.delivery_plan_id or "",
         "planName": account.delivery_plan_name or "",
         "deliveryStatus": account.delivery_status or "",
@@ -3155,6 +3178,48 @@ def _on_build_done(board_key: str, advertiser_ids: list[str] | None, future) -> 
         logger.warning("大屏构建完成后落快照失败：%s", exc)
 
 
+def _cooldown_rows(advertiser_ids: list[str]) -> list[dict]:
+    """本轮处于画面冷却的账户（供前端提示「降级中，N 秒后自动重试」）。"""
+    rows: list[dict] = []
+    for advertiser_id in advertiser_ids or []:
+        state = material_board_service.screen_cooldown_state(advertiser_id)
+        if state.get("active"):
+            rows.append(
+                {
+                    "advertiserId": advertiser_id,
+                    "source": "live_screen",
+                    "degraded": True,
+                    **state,
+                }
+            )
+    return rows
+
+
+def _refresh_meta(value: dict, advertiser_ids: list[str] | None = None) -> dict:
+    """补本轮刷新时间 / 下次可刷新时间，前端据此避免叠刷。
+
+    冷却状态每轮现算（缓存命中时也更新），前端拿到的永远是当前冷却剩余时间。
+    """
+    now = utcnow()
+    cooldowns = (
+        _cooldown_rows(advertiser_ids)
+        if advertiser_ids
+        else value.get("cooldowns") or []
+    )
+    return {
+        **value,
+        "cooldowns": cooldowns,
+        "refreshedAt": str(value.get("generatedAt") or now.isoformat(timespec="seconds")),
+        "serverTime": now.isoformat(timespec="seconds"),
+        "nextRefreshAt": (now + timedelta(seconds=BOARD_REFRESH_INTERVAL_SECONDS)).isoformat(
+            timespec="seconds"
+        ),
+        "refreshIntervalSeconds": BOARD_REFRESH_INTERVAL_SECONDS,
+        "manualRefreshMinIntervalSeconds": BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS,
+        "refreshThrottled": bool(value.get("refreshThrottled")),
+    }
+
+
 def build_board(
     db,
     advertiser_ids: list[str] | None = None,
@@ -3180,6 +3245,31 @@ def build_board(
             str(material_limit or ""),
         ]
     )
+    if refresh:
+        # 手动刷新节流：10 秒内重复 refresh=true 只回缓存，避免连点叠加一轮全量回源
+        throttle_board = _BOARD_CACHE.get(board_key)
+        throttle_age = time.time() - throttle_board["at"] if throttle_board else None
+        if (
+            throttle_board is not None
+            and throttle_age is not None
+            and throttle_age < BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS
+        ):
+            value = dict(throttle_board["value"])
+            value.update(
+                {
+                    "cacheHit": True,
+                    "cacheAgeSeconds": int(throttle_age),
+                    "refreshThrottled": True,
+                    "refreshThrottledReason": (
+                        f"手动刷新最短间隔 {BOARD_MANUAL_REFRESH_MIN_INTERVAL_SECONDS} 秒，"
+                        f"本轮缓存 {int(throttle_age)} 秒前刚生成"
+                    ),
+                    "hasSnapshot": True,
+                    "stale": False,
+                    "snapshotAt": value.get("generatedAt"),
+                }
+            )
+            return _refresh_meta(value, advertiser_ids)
     if not refresh:
         cached_board = _BOARD_CACHE.get(board_key)
         if cached_board and time.time() - cached_board["at"] < BOARD_CACHE_TTL_SECONDS:
@@ -3189,7 +3279,7 @@ def build_board(
             value.setdefault("hasSnapshot", True)
             value.setdefault("stale", False)
             value.setdefault("snapshotAt", value.get("generatedAt"))
-            return value
+            return _refresh_meta(value, advertiser_ids)
 
     started = time.time()
     timeout = float(getattr(settings, "live_board_build_timeout_seconds", 25.0) or 25.0)
@@ -3204,39 +3294,48 @@ def build_board(
             timeout,
             board_key,
         )
-        return _stale_board(
+        return _refresh_meta(
+            _stale_board(
+                advertiser_ids,
+                "timeout",
+                f"构建超过 {timeout:.0f} 秒",
+                elapsed,
+                material_sort,
+                max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
+            ),
             advertiser_ids,
-            "timeout",
-            f"构建超过 {timeout:.0f} 秒",
-            elapsed,
-            material_sort,
-            max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
         )
     except Exception as exc:
         elapsed = time.time() - started
         logger.exception("大屏构建失败 scope=%s：%s", board_key, exc)
-        return _stale_board(
+        return _refresh_meta(
+            _stale_board(
+                advertiser_ids,
+                "error",
+                str(exc)[:200],
+                elapsed,
+                material_sort,
+                max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
+            ),
             advertiser_ids,
-            "error",
-            str(exc)[:200],
-            elapsed,
-            material_sort,
-            max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
         )
 
     snapshot_at = str(value.get("generatedAt") or "")
     live_board_snapshot_service.save(advertiser_ids, value)
     _BOARD_CACHE[board_key] = {"at": time.time(), "value": value}
-    return {
-        **value,
-        "cacheHit": False,
-        "cacheAgeSeconds": 0,
-        "hasSnapshot": True,
-        "stale": False,
-        "snapshotAt": snapshot_at,
-        "staleReason": "",
-        "staleDetail": "",
-    }
+    return _refresh_meta(
+        {
+            **value,
+            "cacheHit": False,
+            "cacheAgeSeconds": 0,
+            "hasSnapshot": True,
+            "stale": False,
+            "snapshotAt": snapshot_at,
+            "staleReason": "",
+            "staleDetail": "",
+        },
+        advertiser_ids,
+    )
 
 
 def _build_board_uncached(
@@ -3279,10 +3378,13 @@ def _build_board_uncached(
         # 每个账户独立会话：SQLAlchemy Session 非线程安全，不能跨线程复用
         thread_db = SessionLocal()
         try:
-            # 冷启动错峰：4 个直播间同时拉任务/素材会在 1 秒内堆出 8~10 条请求，
-            # 直接顶到接口 10 QPS 目标；按房间顺序各延后 180ms 摊开发车。
+            # 逐账户错峰发车：一轮里不把所有在播账户同时打出去（并发见 BOARD_ACCOUNT_WORKERS）
             return _build_room(
-                thread_db, account, sort, limit, stagger_seconds=index * 0.18
+                thread_db,
+                account,
+                sort,
+                limit,
+                stagger_seconds=index * BOARD_ACCOUNT_STAGGER_SECONDS,
             ), None
         except Exception as exc:  # 单账户失败不影响其它直播间
             logger.exception("构建账户 %s 大屏失败", account.advertiser_id)
@@ -3297,7 +3399,9 @@ def _build_board_uncached(
             thread_db.close()
 
     if targets:
-        with ThreadPoolExecutor(max_workers=min(len(targets), MAX_BOARD_ACCOUNTS)) as pool:
+        with ThreadPoolExecutor(
+            max_workers=min(len(targets), BOARD_ACCOUNT_WORKERS)
+        ) as pool:
             # map 保序：rooms 顺序与账户查询顺序一致；索引用于错峰发车
             for room, skipped_item in pool.map(
                 _build_one, targets, range(len(targets))
@@ -3328,6 +3432,8 @@ def _build_board_uncached(
         "crossDayCount": sum(1 for room in rooms if room.get("sessionCrossDay")),
         "rooms": rooms,
         "skipped": skipped,
+        # 本轮画面接口冷却的账户：前端按账户提示「画面降级中，N 秒后自动恢复」
+        "cooldowns": _cooldown_rows([account.advertiser_id for account in accounts]),
         "notes": {
             "sessionScope": "本场 = 开播所在整点 → 现在（与千川直播大屏「整场直播」一致，跨天整段累计、含昨日）；消耗、1h 净成交、整体成交、退款率均为账户级直播全域（OVERALL_ROI_LIVE_AWEME）汇总，不是素材行求和。",
             "crossDay": "本场跨天 = 账户昨晚开播后一直未下播。本场按开播时间 → 现在整段累计（含昨日），不再按北京自然日 00:00 切割；卡片「开播」展示真实开播时间，并标注「本场跨天 · 已含昨日」。",

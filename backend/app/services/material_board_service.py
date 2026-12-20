@@ -200,6 +200,71 @@ _META_CACHE: dict[str, dict] = {}
 _DAY_CACHE: dict[str, list[dict]] = {}
 DAY_ROW_CACHE_KEEP_SECONDS = 600
 
+# 直播间画面失败冷却：用户实测会出现 code=40000「下游依赖服务相关错误」。
+# 该来源是可选来源（画面只占素材一档），失败后 N 分钟内直接跳过、标记降级，
+# 等冷却结束再试，避免 30 秒一轮的盯盘反复撞同一个错误接口把上游打拥挤。
+SCREEN_COOLDOWN_SECONDS = 300
+SCREEN_RETRYABLE_CODES = ("40000", "429", "500", "502", "503", "504")
+_SCREEN_COOLDOWN: dict[str, dict] = {}
+_SCREEN_COOLDOWN_LOCK = threading.Lock()
+
+
+def screen_cooldown_state(advertiser_id: str) -> dict:
+    """该账户直播间画面的冷却状态（冷却中则本轮不再请求画面来源）。"""
+    with _SCREEN_COOLDOWN_LOCK:
+        entry = _SCREEN_COOLDOWN.get(advertiser_id)
+        if not entry:
+            return {
+                "active": False,
+                "until": "",
+                "remainingSeconds": 0,
+                "lastError": "",
+            }
+        remaining = int(float(entry.get("until") or 0) - time.time())
+        if remaining <= 0:
+            _SCREEN_COOLDOWN.pop(advertiser_id, None)
+            return {
+                "active": False,
+                "until": "",
+                "remainingSeconds": 0,
+                "lastError": "",
+            }
+        until = datetime.fromtimestamp(float(entry["until"])).strftime("%Y-%m-%d %H:%M:%S")
+        return {
+            "active": True,
+            "until": until,
+            "remainingSeconds": remaining,
+            "lastError": str(entry.get("error") or ""),
+        }
+
+
+def clear_screen_cooldown(advertiser_id: str = "") -> None:
+    """清空画面冷却（测试或手动恢复用；不传账户则清全部）。"""
+    with _SCREEN_COOLDOWN_LOCK:
+        if advertiser_id:
+            _SCREEN_COOLDOWN.pop(advertiser_id, None)
+        else:
+            _SCREEN_COOLDOWN.clear()
+
+
+def note_screen_failure(advertiser_id: str, error: str) -> None:
+    """按错误类型决定是否进入冷却：40000/429/5xx 才冷却，其他错误照常每轮重试。"""
+    text = str(error or "")
+    if not any(code in text for code in SCREEN_RETRYABLE_CODES):
+        return
+    with _SCREEN_COOLDOWN_LOCK:
+        _SCREEN_COOLDOWN[advertiser_id] = {
+            "until": time.time() + SCREEN_COOLDOWN_SECONDS,
+            "error": text[:200],
+            "at": time.time(),
+        }
+    logger.warning(
+        "直播间画面进入冷却 advertiser_id=%s %ss 内跳过：%s",
+        advertiser_id,
+        SCREEN_COOLDOWN_SECONDS,
+        text[:200],
+    )
+
 # 千川出站请求统一走 datasource.limiter：并发 ≤3、QPS 间隔、40100 全局冷却，
 # 与商品目录补采/报表接口共享，避免各模块各自重试放大限流。
 
@@ -267,8 +332,11 @@ def _get_uncached(
             if code == 0:
                 limiter.note_ok()
                 return body, ""
+            # 平台 request_id 是对账/查工单的唯一线索，错误原文必须带上，不能吞掉
+            request_id = str(body.get("request_id") or body.get("log_id") or "").strip()
+            rid_text = f" request_id={request_id}" if request_id else ""
             if code == 40100:
-                last_error = "40100 系统请求频率超限"
+                last_error = "40100 系统请求频率超限" + rid_text
                 limiter.note_rate_limited()
                 # 冷却由共享窗口统一控制，continue 后会在下一个 slot 等待
                 if attempt < retries:
@@ -291,7 +359,7 @@ def _get_uncached(
                     limiter.sleep_backoff(attempt + 1, base=1.0, cap=8.0)
                     continue
             detail = message + (f"（{help_message}）" if help_message and help_message != message else "")
-            return None, f"code={code} {detail}".strip()
+            return None, f"code={code} {detail}".strip() + rid_text
         except limiter.WaitBudgetExceeded as exc:
             # 这次请求的等待预算不够等冷却，立刻返回，让调用方走本地缓存/稍后重试
             return None, str(exc)
@@ -885,6 +953,15 @@ def _fetch_day_rows(
     """
     wanted = list(sources) if sources else list(DAY_ROW_SOURCES)
     wanted_keys = {source["key"] for source in wanted}
+    # 画面冷却中：本轮不再请求 live_screen（返回降级标记），等冷却结束自动恢复
+    cooling_before = (
+        screen_cooldown_state(advertiser_id)
+        if "live_screen" in wanted_keys
+        else {"active": False}
+    )
+    if cooling_before.get("active"):
+        wanted = [source for source in wanted if source["key"] != "live_screen"]
+        wanted_keys.discard("live_screen")
     start_local = (since or _day_start(now)).replace(minute=0, second=0, microsecond=0)
     end_local = until or now
 
@@ -929,6 +1006,24 @@ def _fetch_day_rows(
         if error:
             errors.append(f"{source['label']}：{error}")
             source_errors[source["key"]] = error
+    # 40000/429/5xx 进入冷却；冷却期内不再请求画面，直接标降级并告诉前端何时重试
+    if source_errors.get("live_screen"):
+        note_screen_failure(advertiser_id, source_errors["live_screen"])
+    cooling_after = screen_cooldown_state(advertiser_id)
+    screen_cooldown_until = ""
+    screen_cooldown_ts = 0.0
+    if cooling_after.get("active"):
+        screen_cooldown_until = cooling_after["until"]
+        screen_cooldown_ts = time.time() + float(cooling_after["remainingSeconds"])
+        if "live_screen" not in rows_by_source:
+            message = (
+                "直播间画面接口冷却中（"
+                f"{cooling_after['lastError'] or '平台返回错误'}），"
+                f"{cooling_after['remainingSeconds']} 秒后自动重试"
+            )
+            source_errors.setdefault("live_screen", message)
+            if message not in errors:
+                errors.append(f"直播间画面：{message}")
     entry = {
         "rowsBySource": rows_by_source,
         "errors": errors,
@@ -939,6 +1034,9 @@ def _fetch_day_rows(
         "startLocal": start_local,
         "endLocal": end_local,
         "sources": sorted(wanted_keys),
+        # 画面冷却到期时间：缓存命中时若已过冷却，不能沿用「无画面」的旧结果
+        "screenCooldownUntil": screen_cooldown_until,
+        "screenCooldownTs": screen_cooldown_ts,
         "cached": False,
     }
     _store_day_cache(advertiser_id, entry, now)
@@ -969,6 +1067,10 @@ def _best_day_cache(
             and cached.get("maxPages", 0) >= max_pages
             and (now - cached["fetchedAtLocal"]).total_seconds() < max_age_seconds
         ):
+            # 冷却期内存下的「无画面」缓存，冷却结束后必须重新回源，不能继续复用
+            cooldown_ts = float(cached.get("screenCooldownTs") or 0)
+            if cooldown_ts and cooldown_ts <= time.time():
+                continue
             if end_local is not None:
                 cached_end = cached.get("endLocal")
                 if cached_end is not None and cached_end < end_local:
@@ -1293,6 +1395,8 @@ def get_material_rank(
             "screenAvailable": not screen_error,
             "screenError": screen_error,
             "screenRowCount": len(rows_by_source.get("live_screen") or []),
+            # 画面接口冷却到期时间：前端据此提示「降级中，N 秒后自动重试」
+            "screenCooldownUntil": day.get("screenCooldownUntil") or "",
         }
     )
     if not rows_by_source:
