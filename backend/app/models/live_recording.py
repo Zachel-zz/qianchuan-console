@@ -193,3 +193,87 @@ class DimPersonaProfile(Base):
     inputs_json: Mapped[str] = mapped_column(Text, default="{}")
     model_version: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+CATALOG_SOURCE = "plugin_brandbai_catalog"
+
+
+class LiveProductCatalogSnapshot(Base):
+    """直播间商品目录快照（BrandBAI「商品目录」独立流，不是录屏资产）。
+
+    真实样例（2026-12-20）：`商品编号目录.json`（schema
+    `brandbai.live-product-catalog.v1`）+ `导出信息.json`（material_type=catalog）
+    + `下载清单.json` + `图片/缩略图NNN.webp`。包内只有抖音 `web_rid`、
+    没有千川 room_id，因此默认按「账户 + 采集时间」存，不强挂场次。
+    """
+
+    __tablename__ = "live_product_catalog_snapshot"
+    __table_args__ = (
+        UniqueConstraint(
+            "advertiser_id", "web_rid", "package_name", name="uq_live_catalog_snapshot"
+        ),
+        Index("ix_live_catalog_adv_collected", "advertiser_id", "collected_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    advertiser_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    room_id: Mapped[str] = mapped_column(String(32), default="")
+    web_rid: Mapped[str] = mapped_column(String(32), default="", index=True)
+    shop_name: Mapped[str] = mapped_column(String(128), default="")
+    package_name: Mapped[str] = mapped_column(String(255), default="")
+    version: Mapped[str] = mapped_column(String(255), default="")
+    source: Mapped[str] = mapped_column(String(32), default=CATALOG_SOURCE)
+    file_path: Mapped[str] = mapped_column(String(1000), default="")
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    exported_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    entry_count: Mapped[int] = mapped_column(Integer, default=0)
+    asset_count: Mapped[int] = mapped_column(Integer, default=0)
+    # complete=false 表示平台列表被截断（真实样例 stop_reason=item_limit，100 条上限）
+    complete: Mapped[bool] = mapped_column(Boolean, default=False)
+    stop_reason: Mapped[str] = mapped_column(String(64), default="")
+    identity_policy: Mapped[str] = mapped_column(String(64), default="")
+    coverage_json: Mapped[str] = mapped_column(Text, default="{}")
+    note: Mapped[str] = mapped_column(String(400), default="")
+    checksum: Mapped[str] = mapped_column(String(64), default="")
+    imported_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class LiveProductCatalogItem(Base):
+    """商品目录条目：原值保存，不猜单位。
+
+    真实样例字段（`商品编号目录.json.rows[]`）：`list_position`、`product_title`、
+    `display_price`（"大促价¥2949起¥2999" 这类文本）、`thumbnail`、`product_url`、
+    `explaining`、`observed_at_epoch_ms`、`entry_type`、`action_label`、
+    `product_id`（本快照多为 null）、`product_ref`（`douyin:observation:<uuid>`）。
+    **本快照没有规格/库存/评价字段**，相关列保留为空，不补猜。
+    """
+
+    __tablename__ = "live_product_catalog_item"
+    __table_args__ = (
+        UniqueConstraint("snapshot_id", "row_key", name="uq_live_catalog_item"),
+        Index("ix_live_catalog_item_snapshot", "snapshot_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    snapshot_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    row_key: Mapped[str] = mapped_column(String(128), default="")
+    list_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    product_id: Mapped[str] = mapped_column(String(64), default="")
+    product_ref: Mapped[str] = mapped_column(String(128), default="")
+    product_title: Mapped[str] = mapped_column(String(512), default="")
+    # 原值文本，如「大促价¥2949起¥2999」；不做数值解析、不猜币种/单位
+    display_price: Mapped[str] = mapped_column(String(128), default="")
+    product_url: Mapped[str] = mapped_column(String(1000), default="")
+    thumbnail_url: Mapped[str] = mapped_column(String(1000), default="")
+    thumbnail_file: Mapped[str] = mapped_column(String(400), default="")
+    explaining: Mapped[bool] = mapped_column(Boolean, default=False)
+    action_label: Mapped[str] = mapped_column(String(64), default="")
+    entry_type: Mapped[str] = mapped_column(String(32), default="")
+    identity_status: Mapped[str] = mapped_column(String(32), default="")
+    observed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    spec_json: Mapped[str] = mapped_column(Text, default="{}")
+    stock_text: Mapped[str] = mapped_column(String(64), default="")
+    review_json: Mapped[str] = mapped_column(Text, default="{}")
+    raw_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

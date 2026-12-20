@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, permission_codes
@@ -28,6 +29,8 @@ from app.services.live_recording_service import ManifestError
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/live-recordings", tags=["live-recordings"])
+# 商品目录快照单独前缀：它不是录屏，前端按「商品目录」面板取
+catalog_router = APIRouter(prefix="/live-product-catalogs", tags=["live-recordings"])
 hosts_router = APIRouter(prefix="/live-hosts", tags=["live-hosts"])
 schedules_router = APIRouter(prefix="/live-host-schedules", tags=["live-hosts"])
 personas_router = APIRouter(prefix="/personas", tags=["personas"])
@@ -207,6 +210,14 @@ def import_live_recording_path(
     path = Path(payload.path).expanduser()
     if payload.dryRun:
         if path.is_dir():
+            if svc.is_product_catalog(path):
+                info = svc.parse_product_catalog(path)
+                return {
+                    "dryRun": True,
+                    "path": str(path),
+                    "catalog": {key: value for key, value in info.items() if key not in ("checksum", "items")}
+                    | {"items": info["items"][:3], "itemPreviewCount": len(info["items"])},
+                }
             manifests = sorted(path.glob(f"*/{svc.MANIFEST_NAME}"))
             if svc.is_live_bundle_dir(path) and not (path / svc.MANIFEST_NAME).is_file():
                 info = svc.parse_live_bundle(path)
@@ -217,6 +228,14 @@ def import_live_recording_path(
                 }
             return {"dryRun": True, "path": str(path), "manifests": [str(item) for item in manifests]}
         if path.is_file():
+            if svc.is_product_catalog(path):
+                info = svc.parse_product_catalog(path)
+                return {
+                    "dryRun": True,
+                    "path": str(path),
+                    "catalog": {key: value for key, value in info.items() if key not in ("checksum", "items")}
+                    | {"items": info["items"][:3], "itemPreviewCount": len(info["items"])},
+                }
             if svc.is_live_bundle_zip(path):
                 info = svc.parse_live_bundle(path)
                 return {
@@ -232,6 +251,14 @@ def import_live_recording_path(
         raise HTTPException(status_code=400, detail={"message": "路径不存在"})
     try:
         if path.is_dir():
+            if svc.is_product_catalog(path):
+                return svc.import_product_catalog(
+                    db,
+                    path,
+                    advertiser_id=payload.advertiserId or "",
+                    room_id=payload.roomId or "",
+                    origin="api",
+                )
             # 单份资料包目录直接按资料包导入；否则按根目录扫描（manifest 优先）
             if svc.is_live_bundle_dir(path) and not (path / svc.MANIFEST_NAME).is_file():
                 return svc.import_live_bundle(
@@ -243,6 +270,14 @@ def import_live_recording_path(
                 )
             return svc.scan_import_dir(db, path)
         if path.is_file() and path.suffix.lower() == ".zip":
+            if svc.is_product_catalog(path):
+                return svc.import_product_catalog(
+                    db,
+                    path,
+                    advertiser_id=payload.advertiserId or "",
+                    room_id=payload.roomId or "",
+                    origin="api",
+                )
             if svc.is_live_bundle_zip(path):
                 return svc.import_live_bundle(
                     db,
@@ -351,3 +386,67 @@ def write_persona(
         return svc.write_persona(db, payload)
     except ManifestError as exc:
         raise _manifest_error(exc) from exc
+
+
+@catalog_router.get("")
+def list_product_catalogs(
+    advertiserId: str | None = Query(default=None),
+    webRid: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=20, ge=1, le=200),
+    user: User = Depends(read_user),
+    db: Session = Depends(get_db),
+):
+    """商品目录快照列表（BrandBAI「商品目录」流）：只读库，不打平台。"""
+    ids = scoped_ids(db, user, advertiserId)
+    stmt = select(svc.LiveProductCatalogSnapshot).order_by(
+        svc.LiveProductCatalogSnapshot.collected_at.desc(),
+        svc.LiveProductCatalogSnapshot.id.desc(),
+    )
+    if ids:
+        # 未绑定账户的快照（advertiser_id 为空）保留可见，等人工补账户
+        stmt = stmt.where(
+            (svc.LiveProductCatalogSnapshot.advertiser_id.in_(ids))
+            | (svc.LiveProductCatalogSnapshot.advertiser_id == "")
+        )
+    if webRid:
+        stmt = stmt.where(svc.LiveProductCatalogSnapshot.web_rid == webRid)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * pageSize).limit(pageSize)).all()
+    return {
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+        "items": [svc.catalog_dto(row) for row in rows],
+    }
+
+
+@catalog_router.get("/{snapshot_id}")
+def get_product_catalog(
+    snapshot_id: int,
+    page: int = Query(default=1, ge=1),
+    pageSize: int = Query(default=100, ge=1, le=500),
+    user: User = Depends(read_user),
+    db: Session = Depends(get_db),
+):
+    """商品目录详情：条目分页，原值返回（displayPrice 不做单位换算）。"""
+    snapshot = db.get(svc.LiveProductCatalogSnapshot, snapshot_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail={"message": "商品目录快照不存在"})
+    visible = set(scoped_ids(db, user, None))
+    if snapshot.advertiser_id and visible and snapshot.advertiser_id not in visible:
+        raise HTTPException(status_code=403, detail={"message": "无权查看该账户的商品目录"})
+    stmt = (
+        select(svc.LiveProductCatalogItem)
+        .where(svc.LiveProductCatalogItem.snapshot_id == snapshot_id)
+        .order_by(svc.LiveProductCatalogItem.list_position.asc(), svc.LiveProductCatalogItem.id.asc())
+    )
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.scalars(stmt.offset((page - 1) * pageSize).limit(pageSize)).all()
+    return {
+        **svc.catalog_dto(snapshot),
+        "itemTotal": total,
+        "page": page,
+        "pageSize": pageSize,
+        "items": [svc.catalog_item_dto(row) for row in rows],
+    }

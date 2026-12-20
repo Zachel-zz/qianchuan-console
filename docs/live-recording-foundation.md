@@ -13,8 +13,10 @@
 | `live_host` | 主播台账（`host_id` 为主键字符串） | `host_id` |
 | `live_host_schedule` | 主播排班 | `advertiser_id + stat_date + start_at + host_id` |
 | `dim_persona_profile` | 人群画像版本（同 scope 多版本，读最新） | 无唯一键，按 `created_at` 取最新 |
+| `live_product_catalog_snapshot` | 直播间商品目录**快照**（一次手动采集一条，不是录屏资产） | `advertiser_id + web_rid + package_name` |
+| `live_product_catalog_item` | 快照内商品条目（保留原值文本，不解析单位） | `snapshot_id + row_key` |
 
-- `source`：`plugin_brandbai` / `plugin_brandbai_live`（直播采集助手资料包）/ `manual` / `obs`
+- `source`：`plugin_brandbai` / `plugin_brandbai_live`（直播采集助手资料包）/ `plugin_brandbai_catalog`（商品目录流）/ `manual` / `obs`
 - `status`：`imported` / `analyzing` / `analyzed` / `failed`
 - `match_status`：`matched` / `unmatched`（拿不到 `room_id` 时进 unmatched，等人工绑定）
 - 老库升级：启动时 `create_all` 自动补新表；`dim_live_room_session` 等已有表的新列走 `init_db._EXTRA_COLUMNS` 的 `ALTER TABLE ADD COLUMN`。
@@ -32,10 +34,15 @@
 ├── 2026-12-20_1920_obs/
 │   ├── manifest.json
 │   └── obs_20261220_1920.flv
+├── 抖音_直播间_商品目录_2026-12-20_18-15-10/    # 商品目录快照（靠 商品编号目录.json 识别）
+│   ├── 商品编号目录.json
+│   ├── 导出信息.json
+│   └── 图片/
 └── BrandBAI_抖音商品资料_冬季羽绒服_3600000000001_20261220.zip   # 插件散落 ZIP（可识别）
 ```
 
 - 扫描只看**一级子目录**里的 `manifest.json`，以及根目录下的 `*.zip`；
+  另外识别直播资料包（无 manifest）与商品目录快照（先判 catalog 再判 bundle）；
 - 不递归、不移动、不删除文件；
 - 上传接口的文件落在 `<RECORDING_IMPORT_DIR>/_uploads/`，同名自动加时间戳后缀。
 
@@ -185,27 +192,127 @@ fixture 已固化到 `backend/tests/fixtures/live_bundle_real/`（CSV 裁到前�
 | `web_rid` | `data/tasks.jsonl` 的 `room_id` = `106743691017`，即抖音直播间号（**不是**千川 room_id）；`canonical_room_url` 同值 | 只作主体线索 `R<rid>`，不参与匹配 |
 | 店铺/主播 | `export_*.json.shop_name` 与 `tasks.jsonl.streamer_name` 均为「开间KEIGAN旗舰店」；`data/recording_bundle.json.display_filename` 给标准包名 | 依次取 shop_name → display_filename → streamer_name |
 | 交付状态 | `交付状态.json`：`material_status=failed_service_worker`（服务端中转失败，但本地数据文件齐全） | 仅记录到响应 `deliveryStatus`，**不影响导入** |
-| 无视频 | 无 `03_直播录屏/` | 仍成功导入：`videoMissing=true`、`videoCount=0`，评论/指标/商品照常入库 |
+| 无视频 | 该次回传的数据包无 `03_直播录屏/` | 仍成功导入：`videoMissing=true`、`videoCount=0`，评论/指标/商品照常入库 |
+| 视频原片（后补） | `03_直播录屏/抖音_开间KEIGAN旗舰店_R106743691017_直播录制_20261220-180502_Bd1edf379ffd6_片段_001.mp4`；ffprobe：`h264` + `aac`，**720x1280**（竖屏）、`avg_frame_rate=5163000/172099`（≈30fps，1721 帧）、`duration=57.366333`、`size=29,282,777` 字节（≈27.9MB）、`bit_rate=4,083,618` | 文件名命中 `_片段_%03d.mp4`，`videoSegmentIndexes=[1]`；只登记 1 条 `video` 资产，`file_name/size` 回填到 `live_recording` |
 
 **视频与体积规则**：`.mp4` 与 `.ts` 同时存在时只登记 `.mp4`（同一份内容，不重复计体积）；
-`tasks.jsonl.split_enabled=true` 且存在多个视频文件时，按文件名顺序全部登记为多个 `video` 资产
-（`meta.videoIndex` / `videoPrimary`）。
+`tasks.jsonl.split_enabled=true` 且存在多个视频文件时，按文件名顺序（`_片段_001/002/…`）全部登记为多个
+`video` 资产（`meta.videoIndex` / `videoPrimary`）。真实样例 `split_enabled=false` 但文件名仍带 `_片段_001`，
+说明**分片命名与拆分开关无关**：单文件时永远只登记 1 条，只有真正多文件且允许拆分才登记多条。
 
-**后补视频**：身份指纹取 `task_id + session_id + display_filename`，与视频是否到位无关。
-先导数据、后补 `03_直播录屏/` 再导入 → 返回 `exists` 且 `supplemented>=1`，仅补资产、不重建行。
+**后补视频（已实测）**：身份指纹取 `task_id + session_id + display_filename`，与视频是否到位无关。
+先导数据包（`videoMissing=true`、`videoCount=0`）→ 再放 `03_直播录屏/…_片段_001.mp4` → 重复导入返回
+`exists` 且 `supplemented=1`、`videoMissing=false`、`videoCount=1`、`videoPrimary` 指向该 mp4；
+`live_recording` 行数不变（场次 `recordingsCount` 不增加），只新增 1 条资产并回填主文件名/体积。
+
+**时长口径差异（不覆盖）**：容器时长 57.366s 与包内 `recording_progress.media_seconds=56.3` 差约 1 秒，
+前者是文件真实时长，后者是任务墙钟累计，两者都不改写对方；`duration` 仍取包内值。
 
 ### 仍未实测 / 还缺的样例
 
 按源码能确定结构，但没有真实产物可验证，以下需要用户跑一次插件并导出后回传：
 
-1. `03_直播录屏/` 的真实分片与合并 MP4 命名与体积/时长（本轮样例视频被移除，**未实测**）；
-2. `05_直播互动/直播互动记录.csv` 的表头与编码（源码用 `utf-8-sig`）；
-3. `07_直播指标/页面指标记录.csv` 与 `data/room_metrics.jsonl` 的字段名；
-4. `06_弹窗商品/弹窗商品记录.json` 的 `groups` / 时间线结构；
-5. `完整性.json` 的完整字段（当前只用 `task_started_at`）；
-6. 插件另外两条独立下载流（商品资料 / 目录 / 评价 ZIP）尚未适配，仍按旧 `BrandBAI_*` 文件名规则处理。
+1. `05_直播互动/直播互动记录.csv` 的表头与编码（源码用 `utf-8-sig`）；
+2. `07_直播指标/页面指标记录.csv` 与 `data/room_metrics.jsonl` 的字段名；
+3. `06_弹窗商品/弹窗商品记录.json` 的 `groups` / 时间线结构；
+4. `完整性.json` 的完整字段（当前只用 `task_started_at`）；
+5. 真正拆分录制（`split_enabled=true` 且多个 `_片段_00N`）时的多资产登记效果（当前只有 `_片段_001` 单文件样例）；
+6. 插件另外两条独立下载流（商品资料 / 评价 ZIP）尚未适配，仍按旧 `BrandBAI_*` 文件名规则处理。
 
-拿到任一样例后只需补解析函数并加用例，不需要改表结构。
+已实测补齐（本轮）：`03_直播录屏` 的真实 mp4 命名/编码/分辨率/时长/体积与「先数据后视频」补资产；
+商品目录 ZIP 的真实结构、字段与 `plugin_brandbai_catalog` 适配（见 4.2）。
+
+### 4.2 直播间商品目录快照（`source=plugin_brandbai_catalog`）
+
+用户 2026-12-20 手动采集的真实产物（ZIP 与解压目录结构一致）：
+
+```
+抖音_直播间_商品目录_2026-12-20_18-15-10.zip
+├── 00_资料说明.md                 阅读入口
+├── 下载清单.json                  state / 计数（真实样例 state=partial）
+├── 商品编号目录.json              schema=brandbai.live-product-catalog.v1，rows[] + assets[]
+├── 商品编号目录.md                同内容的可读版
+├── 导出信息.json                  material_type=catalog / entity_label=R<web_rid> / exported_at(+00:00)
+└── 图片/缩略图001.webp …          与 assets[].file 一一对应
+```
+
+**与 `06_弹窗商品` 的区别**（不要混用）：
+
+| 维度 | `06_弹窗商品/弹窗商品记录.json` | 商品目录快照 |
+|---|---|---|
+| schema | `brandbai.live-popup-observations.v1` | `brandbai.live-product-catalog.v1` |
+| 语义 | 直播过程中**弹卡观察**（按观察组、时间线、空档） | 一次性把**直播间商品列表**整体抓一遍 |
+| 触发 | 录制任务内自动 | 手动单独采集（独立下载流） |
+| 条数 | 本场实际弹过的商品 | 列表前 100 条（`complete=false`、`stop_reason=item_limit`） |
+| 商品身份 | 有公开商品链接与编号 | `product_id` 为 `null`，编号只是「本场可见序号」，`identity_policy=visible_number_is_not_product_id` |
+| 时间 | 观察秒数（相对录制开始） | `collected_at`（+08:00）+ 每条 `observed_at_epoch_ms` |
+
+**识别**：目录看 `商品编号目录.json`；ZIP 先看成员名，退化为读 `导出信息.json.material_type == "catalog"`。
+商品目录包里**没有** `manifest.json`、`03_直播录屏`、`05_直播互动`，所以不会被 `is_live_bundle_dir` 误判；
+`scan_import_dir` 顺序是**先 catalog 后 bundle**，返回体新增 `catalogs` 计数。ZIP 成员名带 UTF-8 标志（0x800），
+Python `zipfile` 直读正常；Linux `unzip` 解出来会乱码，**不要用 `unzip` 的结果做核对**。
+
+**落库（最小改动，两张新表）**
+
+`live_product_catalog_snapshot`（一次采集一条，唯一键 `advertiser_id + web_rid + package_name`）：
+
+| 列 | 来源 / 说明 |
+|---|---|
+| `advertiser_id` | 导入时指定；为空则靠后续人工补，条目照常入库 |
+| `room_id` | **默认空**：包内没有千川 room_id，不强行挂场次；传了才写 |
+| `web_rid` | `room_url` 路径数字，退化到 `导出信息.entity_label` 的 `R<rid>`（真实样例 `106743691017`） |
+| `shop_name` | `导出信息.shop_name` → `商品编号目录.shop_name`（真实样例为 `null`） |
+| `package_name` / `version` | `商品编号目录.version`（真实样例等于包名）→ `导出信息.package_name` → 文件名 |
+| `source` | 固定 `plugin_brandbai_catalog` |
+| `file_path` | 目录或 ZIP 的本地路径（只内部用，DTO 不回） |
+| `collected_at` | `商品编号目录.collected_at`（`+08:00`）→ **转 UTC 入库** |
+| `exported_at` | `导出信息.exported_at`（`+00:00`）→ UTC 入库 |
+| `entry_count` / `asset_count` | 实际入库条目数 / `assets[]` 条数 |
+| `complete` / `stop_reason` | 原值；`false + item_limit` 表示列表被 100 条上限截断，**不是采集失败** |
+| `identity_policy` | 原值（`visible_number_is_not_product_id`） |
+| `coverage_json` | `number_coverage`（`observed/missing/complete`）原值 |
+| `note` | `origin=<scan|api>`；`download_state=<下载清单.state>` |
+| `checksum` | `sha256(brandbai_live_catalog_identity|<export_id>|<package_name>)`，不用文件内容哈希 |
+
+`live_product_catalog_item`（唯一键 `snapshot_id + row_key`）：
+
+| 列 | 来源（`rows[]`） |
+|---|---|
+| `row_key` | `product_ref`（`douyin:observation:<uuid>`），无则 `pos:<list_position>` |
+| `list_position` | `list_position`（真实样例首条为 `null`） |
+| `product_id` / `product_ref` | `product_id`（真实样例 `null`）/ `product_identity.product_ref` |
+| `product_title` | `product_title` |
+| `display_price` | `display_price` **原值文本**（如 `大促价¥2949起¥2999`），不解析数字、不猜单位 |
+| `product_url` / `thumbnail_url` | `product_url` / `thumbnail` |
+| `thumbnail_file` | 按 `thumbnail`（原图直链）匹配 `assets[].url` → 取 `assets[].file`（如 `图片/缩略图001.webp`） |
+| `explaining` / `action_label` / `entry_type` | 原值（真实样例 `true` / `领券抢购` / `product`） |
+| `identity_status` | `product_identity.identity_status`（真实样例 `unconfirmed`） |
+| `observed_at` | `observed_at_epoch_ms` → UTC（真实样例 `2026-12-20 10:14:52.843`） |
+| `spec_json` / `stock_text` / `review_json` | **恒为空**：真实快照没有规格/库存/评价字段，留列等后续采集流 |
+| `raw_json` | 整条原始 `rows[i]`，用于日后补字段而不重导 |
+
+**幂等**：同一 `(advertiser_id, web_rid, package_name)` 再次导入返回 `exists`，不重复建快照/条目；
+目录与同名 ZIP 视为同一快照（包名相同、`export_id` 相同 → 同一 `checksum`）。
+
+**与现有商品接口的映射（能对齐的写清，不能对齐的不猜）**
+
+| 商品目录条目 | `fact_live_session_product` | 说明 |
+|---|---|---|
+| `product_id` | `product_id` | 真实快照多为 `null`，对不上时以 `product_ref` 为身份 |
+| `product_title` | `title` | 直接对应 |
+| `thumbnail_url` | `img_url` | 目录存原图直链，事实表存平台返回值 |
+| `display_price` | `price` | **语义不同**：目录是展示价文本（含活动话术），事实表是平台原始 `float` 且 `unit=unknown`，不做互相回填 |
+| `explaining` | `explain_status` | 目录是布尔，平台是 `BEINGEXPLAIN/HASEXPLAIN/UNEXPLAIN`，**不等价，不自动映射** |
+| — | 消耗 / GMV / ROI / 库存 | 目录快照**没有**这些字段 |
+
+接口：`GET /api/v1/live-product-catalogs?advertiserId=&webRid=&page=&pageSize=` 列快照，
+`GET /api/v1/live-product-catalogs/{id}` 返回 `items` 分页；条目 DTO 的 `priceUnit` 固定 `unknown`，
+`spec/stockText/review` 为 `null`。导入走 `POST /api/v1/live-recordings/import-path`（自动识别 catalog，
+`dryRun` 只返回预检，不落库）。
+
+**仍缺字段（真实快照里不存在，需插件补采）**：规格（SKU/尺码/颜色）、库存、
+评价（评分/评价数/好评率）、类目、店铺 ID。这几项当前不采集也不推断，
+`spec_json/stock_text/review_json` 留空等插件升级。
 
 ## 5. AI 拆解结果 schema（`POST /live-recordings/{id}/segments`）
 
@@ -277,7 +384,9 @@ fixture 已固化到 `backend/tests/fixtures/live_bundle_real/`（CSV 裁到前�
 | POST | `/api/v1/live-recordings/{id}/match` | `live:task:edit` 或 `live:view` | 人工绑 `advertiserId + roomId` |
 | POST | `/api/v1/live-recordings/{id}/segments` | 同上 | AI 拆解幂等替换 |
 | POST | `/api/v1/live-recordings/import` | 同上 | multipart 上传（file + manifest 表单） |
-| POST | `/api/v1/live-recordings/import-path` | 同上 | JSON + 本地路径（目录/插件 ZIP），`dryRun` 只探测 |
+| POST | `/api/v1/live-recordings/import-path` | 同上 | JSON + 本地路径（目录/插件 ZIP/商品目录），`dryRun` 只探测；识别到商品目录时改走快照导入 |
+| GET | `/api/v1/live-product-catalogs?advertiserId=&webRid=&page=` | `dashboard:view` 或 `live:view` | 商品目录快照列表 |
+| GET | `/api/v1/live-product-catalogs/{id}?page=&pageSize=` | 同上 | 快照详情 + 条目分页（`priceUnit=unknown`，`spec/stockText/review` 为 `null`） |
 | GET/POST | `/api/v1/live-hosts` | 读/写 | 主播台账（`hostId` 存在即更新） |
 | GET/POST | `/api/v1/live-host-schedules` | 读/写 | 排班，`start/end` 传北京时间 |
 | GET/POST | `/api/v1/personas` | 读/写 | `scope + scopeId` 取最新 / 写新版本 |

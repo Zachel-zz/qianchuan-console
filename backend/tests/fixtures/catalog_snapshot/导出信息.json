@@ -1,0 +1,15 @@
+{
+ "schema": "brandbai.export.v1",
+ "export_id": "4d6c69d4-7ef1-4841-8cc5-86701dcdbce7",
+ "material_type": "catalog",
+ "package_name": "抖音_直播间_商品目录_2026-12-20_18-15-10",
+ "observed_at": "2026-12-20T18:15:10.347000+08:00",
+ "exported_at": "2026-12-20T10:15:11.054108+00:00",
+ "timezone_policy": "source_observation_offset_preserved",
+ "product_identity": null,
+ "product_title": null,
+ "shop_name": null,
+ "source_room_url": "https://live.douyin.com/106743691017",
+ "entity_label": "R106743691017",
+ "naming_policy": "display_only_never_join_by_filename"
+}

@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import zipfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -27,6 +27,8 @@ from app.core.clock import utcnow
 from app.db.session import run_write
 from app.models.live_analysis import DimLiveRoomSession
 from app.models.live_recording import (
+    LiveProductCatalogItem,
+    LiveProductCatalogSnapshot,
     ASSET_TYPES,
     PERSONA_SCOPES,
     PERSONA_SOURCES,
@@ -489,7 +491,7 @@ def scan_import_dir(db, root: str | Path) -> dict:
         return {"root": str(base), "imported": 0, "exists": 0, "unmatched": 0, "errors": [
             {"path": str(base), "message": "目录不存在或不可读"}
         ]}
-    imported = exists = unmatched = 0
+    imported = exists = unmatched = catalogs = 0
     errors: list[dict] = []
     items: list[dict] = []
     for child in sorted(base.iterdir()):
@@ -497,6 +499,21 @@ def scan_import_dir(db, root: str | Path) -> dict:
             continue
         manifest_path = child / MANIFEST_NAME
         if not manifest_path.is_file():
+            # 商品目录快照（source=plugin_brandbai_catalog）优先识别：包内无 manifest
+            if is_product_catalog(child):
+                try:
+                    result = import_product_catalog(db, child, origin="scan")
+                except ManifestError as exc:
+                    errors.append(
+                        {"path": str(child), "field": exc.field, "message": exc.message}
+                    )
+                    continue
+                if result["status"] == "imported":
+                    catalogs += 1
+                else:
+                    exists += 1
+                items.append({**result, "path": str(child)})
+                continue
             # 没有 manifest 时尝试 BrandBAI 直播资料包（source=plugin_brandbai_live）
             if is_live_bundle_dir(child):
                 try:
@@ -535,6 +552,14 @@ def scan_import_dir(db, root: str | Path) -> dict:
         items.append({**result, "path": str(child)})
     for path in sorted(base.glob("*.zip")):
         try:
+            if is_product_catalog(path):
+                result = import_product_catalog(db, path, origin="scan")
+                if result["status"] == "imported":
+                    catalogs += 1
+                else:
+                    exists += 1
+                items.append({**result, "path": str(path)})
+                continue
             if is_live_bundle_zip(path):
                 result = import_live_bundle(db, path, origin="scan")
             else:
@@ -554,6 +579,7 @@ def scan_import_dir(db, root: str | Path) -> dict:
         "imported": imported,
         "exists": exists,
         "unmatched": unmatched,
+        "catalogs": catalogs,
         "errors": errors,
         "items": items,
     }
@@ -583,6 +609,10 @@ def scan_import_dir(db, root: str | Path) -> dict:
 # ---------------------------------------------------------------------------
 
 LIVE_BUNDLE_SOURCE = "plugin_brandbai_live"
+LIVE_CATALOG_ID_TAG = "brandbai_live_catalog_identity"
+# 真实视频文件名（2026-12-20 用户导出）：
+# 抖音_开间KEIGAN旗舰店_R106743691017_直播录制_20261220-180502_Bd1edf379ffd6_片段_001.mp4
+LIVE_SEGMENT_PATTERN = re.compile(r"_片段_(?P<index>\d{3})\.(?:mp4|ts)$", re.IGNORECASE)
 LIVE_VIDEO_DIR = "03_直播录屏"
 LIVE_INTERACTION_DIR = "05_直播互动"
 LIVE_POPUP_DIR = "06_弹窗商品"
@@ -960,6 +990,13 @@ def parse_live_bundle(path: Path) -> dict:
             "videoMembers": video_members,
             "videoPrimary": video_members[0] if video_members else "",
             "videoRaw": video_raw,
+            "videoSegmentIndexes": [
+                int(match.group("index"))
+                for match in (
+                    LIVE_SEGMENT_PATTERN.search(Path(name).name) for name in video_members
+                )
+                if match
+            ],
             "hasVideo": bool(video_members),
             "commentsMember": comments,
             "metricsMember": metrics,
@@ -1102,6 +1139,9 @@ def import_live_bundle(
             "durationSeconds": parsed["duration"],
             "videoMissing": not parsed["hasVideo"],
             "videoCount": len(parsed["videoMembers"]),
+            "videoPrimary": parsed["videoPrimary"],
+            "videoMembers": parsed["videoMembers"],
+            "videoSegmentIndexes": parsed["videoSegmentIndexes"],
             "splitEnabled": parsed["splitEnabled"],
             "deliveryStatus": parsed["deliveryStatus"],
             "stats": parsed["stats"],
@@ -1560,6 +1600,28 @@ def _json_obj(text, default=None):
         return {} if default is None else default
 
 
+def _parse_utc_iso(text) -> datetime | None:
+    """解析带时区的 ISO 字符串（如 exported_at 的 +00:00）为库内 UTC naive。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _loads(text, fallback):
+    try:
+        value = json.loads(text or "")
+    except (ValueError, TypeError):
+        return fallback
+    return value if value is not None else fallback
+
+
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") if value else None
 
@@ -1599,3 +1661,297 @@ __all__ = [
     "is_live_bundle_dir",
     "is_live_bundle_zip",
 ]
+
+
+# ---------------------------------------------------------------------------
+# 商品目录快照（BrandBAI「商品目录」独立流，source=plugin_brandbai_catalog）
+# ---------------------------------------------------------------------------
+
+CATALOG_SOURCE = "plugin_brandbai_catalog"
+CATALOG_DATA_FILE = "商品编号目录.json"
+CATALOG_EXPORT_FILE = "导出信息.json"
+CATALOG_DOWNLOAD_FILE = "下载清单.json"
+CATALOG_INDEX = 0
+
+
+def is_product_catalog(path: str | Path) -> bool:
+    """资料包是不是「直播间商品目录」：识别 商品编号目录.json / 导出信息.material_type。"""
+    path = Path(path)
+    try:
+        if path.is_dir():
+            if (path / CATALOG_DATA_FILE).is_file():
+                return True
+            export = path / CATALOG_EXPORT_FILE
+            if export.is_file():
+                meta = json.loads(export.read_text(encoding="utf-8", errors="replace") or "{}")
+                return str(meta.get("material_type") or "") == "catalog"
+            return False
+        if not path.is_file() or path.suffix.lower() != ".zip":
+            return False
+        with zipfile.ZipFile(path) as archive:
+            names = [info.filename for info in archive.infolist() if not info.is_dir()]
+            if any(name.endswith("/" + CATALOG_DATA_FILE) or name == CATALOG_DATA_FILE for name in names):
+                return True
+            export_name = next(
+                (name for name in names if name.endswith("/" + CATALOG_EXPORT_FILE) or name == CATALOG_EXPORT_FILE),
+                "",
+            )
+            if not export_name:
+                return False
+            meta = json.loads(archive.read(export_name).decode("utf-8", "replace") or "{}")
+            return str(meta.get("material_type") or "") == "catalog"
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return False
+
+
+def parse_product_catalog(path: str | Path) -> dict:
+    """解析商品目录快照：目录或 ZIP 都支持（ZIP 成员名带 UTF-8 标志，Python 直读正常）。"""
+    path = Path(path)
+    archive = None
+    if path.is_dir():
+        reader = _BundleReader(root=path)
+    else:
+        archive = zipfile.ZipFile(path)
+        reader = _BundleReader(archive=archive, archive_path=path)
+    try:
+        catalog = reader.read_json(CATALOG_DATA_FILE, {}) or {}
+        export = reader.read_json(CATALOG_EXPORT_FILE, {}) or {}
+        downloads = reader.read_json(CATALOG_DOWNLOAD_FILE, {}) or {}
+        if not isinstance(catalog, dict) or not catalog:
+            raise ManifestError("catalog", "商品编号目录.json 缺失或不是合法 JSON")
+        rows = [item for item in (catalog.get("rows") or []) if isinstance(item, dict)]
+        if not rows:
+            raise ManifestError("rows", "商品目录没有任何条目")
+        # assets 同时按 url（rows[].thumbnail 是原图直链）与本地 file 建索引，
+        # 避免只按 file 建键导致缩略图映射不到（真实包里 url/file 一一对应）
+        asset_items = [item for item in (catalog.get("assets") or []) if isinstance(item, dict)]
+        assets: dict[str, dict] = {}
+        for item in asset_items:
+            for key in ("url", "file"):
+                value = str(item.get(key) or "")
+                if value and value not in assets:
+                    assets[value] = item
+        assets_by_file = {str(item.get("file") or ""): item for item in asset_items if item.get("file")}
+
+        web_rid = ""
+        room_url = str(catalog.get("room_url") or export.get("source_room_url") or "")
+        rid_match = re.search(r"/(\d{1,30})(?:[/?]|$)", room_url)
+        if rid_match:
+            web_rid = rid_match.group(1)
+        if not web_rid:
+            label = str(export.get("entity_label") or "")
+            label_match = re.fullmatch(r"R(\d{1,30})", label.strip())
+            if label_match:
+                web_rid = label_match.group(1)
+
+        items: list[dict] = []
+        for index, row in enumerate(rows):
+            identity = row.get("product_identity") if isinstance(row.get("product_identity"), dict) else {}
+            title = str(row.get("product_title") or "").strip()
+            if not title:
+                continue
+            product_ref = str(row.get("product_ref") or identity.get("product_ref") or "")
+            position = row.get("list_position")
+            try:
+                position = int(position) if position is not None else None
+            except (TypeError, ValueError):
+                position = None
+            epoch_ms = row.get("observed_at_epoch_ms") or identity.get("observed_at_epoch_ms")
+            observed_at = None
+            if isinstance(epoch_ms, (int, float)):
+                observed_at = datetime(1970, 1, 1) + timedelta(milliseconds=float(epoch_ms))
+            thumbnail = str(row.get("thumbnail") or identity.get("product_url") or "")
+            asset = assets.get(thumbnail) or assets_by_file.get(thumbnail) or {}
+            items.append(
+                {
+                    "row_key": (product_ref or f"pos:{position if position is not None else index}")[:128],
+                    "list_position": position,
+                    "product_id": str(row.get("product_id") or identity.get("product_id") or "")[:64],
+                    "product_ref": product_ref[:128],
+                    "product_title": title[:512],
+                    "display_price": str(row.get("display_price") or "")[:128],
+                    "product_url": str(row.get("product_url") or "")[:1000],
+                    "thumbnail_url": thumbnail[:1000],
+                    "thumbnail_file": str(asset.get("file") or "")[:400],
+                    "explaining": bool(row.get("explaining")),
+                    "action_label": str(row.get("action_label") or "")[:64],
+                    "entry_type": str(row.get("entry_type") or "")[:32],
+                    "identity_status": str(identity.get("identity_status") or "")[:32],
+                    "observed_at": observed_at,
+                    "raw": row,
+                }
+            )
+        package_name = str(catalog.get("version") or export.get("package_name") or path.stem)
+        checksum_source = f"{LIVE_CATALOG_ID_TAG}|{export.get('export_id') or ''}|{package_name}"
+        checksum = hashlib.sha256(checksum_source.encode("utf-8")).hexdigest()
+        collected_at = _bj_iso(catalog.get("collected_at") or export.get("observed_at"))
+        exported_at = _parse_utc_iso(export.get("exported_at"))
+        return {
+            "catalog": True,
+            "path": str(path),
+            "kind": "zip" if path.is_file() else "dir",
+            "packageName": package_name,
+            "webRid": web_rid,
+            "roomUrl": room_url,
+            "shopName": str(export.get("shop_name") or catalog.get("shop_name") or ""),
+            "collectedAt": collected_at,
+            "exportedAt": exported_at,
+            "entryCount": len(items),
+            "rawRowCount": len(rows),
+            "assetCount": len(asset_items),
+            "complete": bool(catalog.get("complete")),
+            "stopReason": str(catalog.get("stop_reason") or ""),
+            "identityPolicy": str(catalog.get("identity_policy") or ""),
+            "coverage": catalog.get("number_coverage") or {},
+            "downloadState": str(downloads.get("state") or ""),
+            "items": items,
+            "checksum": checksum,
+        }
+    finally:
+        if archive is not None:
+            archive.close()
+
+
+def import_product_catalog(
+    db, path: str | Path, *, advertiser_id: str = "", room_id: str = "", origin: str = "scan"
+) -> dict:
+    """导入商品目录快照：幂等（同账户+同 web_rid+同包名只落一次），不强挂场次。"""
+    parsed = parse_product_catalog(path)
+    existing = db.scalars(
+        select(LiveProductCatalogSnapshot).where(
+            LiveProductCatalogSnapshot.advertiser_id == advertiser_id,
+            LiveProductCatalogSnapshot.web_rid == parsed["webRid"],
+            LiveProductCatalogSnapshot.package_name == parsed["packageName"],
+        )
+    ).first()
+    if existing is not None:
+        return {
+            "status": "exists",
+            "kind": "catalog",
+            "snapshotId": existing.id,
+            "entryCount": existing.entry_count,
+            "webRid": existing.web_rid,
+            "checksum": existing.checksum,
+        }
+
+    holder: dict = {}
+
+    def apply() -> None:
+        snapshot = LiveProductCatalogSnapshot(
+            advertiser_id=advertiser_id,
+            room_id=room_id or "",
+            web_rid=parsed["webRid"],
+            shop_name=parsed["shopName"],
+            package_name=parsed["packageName"],
+            version=parsed["packageName"],
+            source=CATALOG_SOURCE,
+            file_path=parsed["path"],
+            # parse 返回 naive 北京时间；库内统一 UTC
+            collected_at=parsed["collectedAt"] - timedelta(hours=8)
+            if parsed["collectedAt"]
+            else None,
+            exported_at=parsed["exportedAt"],
+            entry_count=len(parsed["items"]),
+            asset_count=parsed["assetCount"],
+            complete=parsed["complete"],
+            stop_reason=parsed["stopReason"],
+            identity_policy=parsed["identityPolicy"],
+            coverage_json=json.dumps(parsed["coverage"], ensure_ascii=False)[:2000],
+            note=f"origin={origin}；download_state={parsed['downloadState']}",
+            checksum=parsed["checksum"],
+            imported_at=utcnow(),
+        )
+        db.add(snapshot)
+        db.flush()
+        for item in parsed["items"]:
+            db.add(
+                LiveProductCatalogItem(
+                    snapshot_id=snapshot.id,
+                    row_key=item["row_key"],
+                    list_position=item["list_position"],
+                    product_id=item["product_id"],
+                    product_ref=item["product_ref"],
+                    product_title=item["product_title"],
+                    display_price=item["display_price"],
+                    product_url=item["product_url"],
+                    thumbnail_url=item["thumbnail_url"],
+                    thumbnail_file=item["thumbnail_file"],
+                    explaining=item["explaining"],
+                    action_label=item["action_label"],
+                    entry_type=item["entry_type"],
+                    identity_status=item["identity_status"],
+                    observed_at=item["observed_at"],
+                    raw_json=json.dumps(item["raw"], ensure_ascii=False)[:4000],
+                )
+            )
+        holder["id"] = snapshot.id
+
+    if not run_write(db, apply, label="商品目录快照导入"):
+        raise ManifestError("catalog", "商品目录写入失败")
+    return {
+        "status": "imported",
+        "kind": "catalog",
+        "snapshotId": holder["id"],
+        "entryCount": len(parsed["items"]),
+        "webRid": parsed["webRid"],
+        "shopName": parsed["shopName"],
+        "collectedAt": _iso(parsed["collectedAt"]),
+        "complete": parsed["complete"],
+        "stopReason": parsed["stopReason"],
+        "assetCount": parsed["assetCount"],
+        "checksum": parsed["checksum"],
+        "catalogNote": (
+            "商品目录快照只含抖音 web_rid 与本次观察时间，未挂千川场次"
+            if not room_id
+            else "已按指定 room_id 关联"
+        ),
+    }
+
+
+def catalog_dto(row: LiveProductCatalogSnapshot) -> dict:
+    return {
+        "id": row.id,
+        "advertiserId": row.advertiser_id,
+        "advertiserName": "",
+        "roomId": row.room_id or None,
+        "webRid": row.web_rid,
+        "shopName": row.shop_name,
+        "packageName": row.package_name,
+        "source": row.source,
+        "collectedAt": _iso(row.collected_at),
+        "exportedAt": _iso(row.exported_at),
+        "entryCount": row.entry_count,
+        "assetCount": row.asset_count,
+        "complete": row.complete,
+        "stopReason": row.stop_reason,
+        "identityPolicy": row.identity_policy,
+        "coverage": _loads(row.coverage_json, {}),
+        "note": row.note,
+        "checksum": row.checksum,
+        "importedAt": _iso(row.imported_at),
+    }
+
+
+def catalog_item_dto(row: LiveProductCatalogItem) -> dict:
+    return {
+        "id": row.id,
+        "rowKey": row.row_key,
+        "listPosition": row.list_position,
+        "productId": row.product_id or None,
+        "productRef": row.product_ref,
+        "title": row.product_title,
+        "displayPrice": row.display_price,
+        "priceUnit": "unknown",
+        "productUrl": row.product_url or None,
+        "thumbnailUrl": row.thumbnail_url or None,
+        "thumbnailFile": row.thumbnail_file or None,
+        "explaining": row.explaining,
+        "actionLabel": row.action_label,
+        "entryType": row.entry_type,
+        "identityStatus": row.identity_status,
+        "observedAt": _iso(row.observed_at),
+        # 本快照无规格/库存/评价字段，保留 null，不用 0 或空对象冒充
+        "spec": _loads(row.spec_json, None) or None,
+        "stockText": row.stock_text or None,
+        "review": _loads(row.review_json, None) or None,
+    }

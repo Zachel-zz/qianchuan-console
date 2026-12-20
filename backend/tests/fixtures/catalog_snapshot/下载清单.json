@@ -1,0 +1,1032 @@
+{
+ "state": "partial",
+ "image_total": 3,
+ "image_saved": 3,
+ "image_failed": 0,
+ "image_skipped": 0,
+ "observation_count": 4,
+ "observation_limited": false,
+ "downloaded_bytes": 42,
+ "phase": "packaging",
+ "material_kind": "catalog",
+ "catalog_complete": false,
+ "catalog_stop_reason": "item_limit",
+ "export_info": {
+  "schema": "brandbai.export.v1",
+  "export_id": "4d6c69d4-7ef1-4841-8cc5-86701dcdbce7",
+  "material_type": "catalog",
+  "package_name": "抖音_直播间_商品目录_2026-12-20_18-15-10",
+  "observed_at": "2026-12-20T18:15:10.347000+08:00",
+  "exported_at": "2026-12-20T10:15:11.054108+00:00",
+  "timezone_policy": "source_observation_offset_preserved",
+  "product_identity": null,
+  "product_title": null,
+  "shop_name": null,
+  "source_room_url": "https://live.douyin.com/106743691017",
+  "entity_label": "R106743691017",
+  "naming_policy": "display_only_never_join_by_filename"
+ },
+ "started_at": "2026-12-20T10:15:11.060388+00:00",
+ "completed_at": "2026-12-20T10:15:27.963949+00:00",
+ "scope": "observed_public_product_material_only",
+ "image_validation": "signature_and_length_not_full_decode",
+ "assets": [
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_b49ebdaf83586651585337a66e2b7efd_sx_676550_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图001.webp",
+   "bytes": 7866,
+   "sha256": "e130940c379c433119ca8303952bef8f8b732ec52762a3cf1954dd7855c14547"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_fc20edc5e3b91a2b2cfb431a29348974_sx_350595_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图002.webp",
+   "bytes": 3368,
+   "sha256": "75b0d7bcd1dc5690c4e2316d3c23943c074dad6f3fe3f1231d3291df46931864"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_6bea208f9ca6b1598485cc7c78d7c842_sx_116264_www800-800~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图003.webp",
+   "bytes": 3680,
+   "sha256": "1e4153199d7137777747fdad7f2ea7b1f5f08a188c96bb3711e15759255f5fa6"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_4d3f770bfd2789028ac49b8ff0d16dc0_sx_1463770_www1080-1080~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图004.webp",
+   "bytes": 4688,
+   "sha256": "e710ecfdbf68495c5f9664aeee35e3205f1581bc21634e86c5702b99280f7f65"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_2476e4e0e6b89ae034f4ed508cb612ac_sx_4059577_www1742-1742~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图005.webp",
+   "bytes": 4530,
+   "sha256": "7d47197a672004a99c4a02edefb315cddaee447aade776a4f141e811589f930c"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_b2113ea4e0d1e2ef1769fc340a3dcf10_sx_231192_www1080-1080~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图006.webp",
+   "bytes": 4308,
+   "sha256": "c2430a8e8b4563e6008d14b7f696935271da28a8e2f04ef46e33b3e03adce161"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_a2dd60f2b43c70888bd1f9e855ee9786_sx_2709871_www1647-1647~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图007.webp",
+   "bytes": 3122,
+   "sha256": "67a2c939d1498ce2dd1513b90b356f0847649165cc7a966df8077652300141e5"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_8860ee396a2fe83070b12758fae8be11_sx_875644_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图008.webp",
+   "bytes": 3934,
+   "sha256": "66df42633901dddfcf7c8c5c7fd401324cf9204a5ebc636f18964e33b7dc21b6"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_31ac9c22a1664003eab774ee7cc57dc3_sx_1052825_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图009.webp",
+   "bytes": 3980,
+   "sha256": "96b652e8be58f4c5da2f08c1b6074485456eb9a8f0e770a52a14f55a133e5312"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_d0573dabea1e5e3a8aed8b090ab69cb6_sx_455926_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图010.webp",
+   "bytes": 4596,
+   "sha256": "5ac64af83b6658e234fe98fff54dbecb242f85130123aa147dd91a66e8ce0f59"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_fefc22e4a799257159f81bb59a753456_sx_1138862_www1500-1500~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图011.webp",
+   "bytes": 2906,
+   "sha256": "e53b54615409f7f1d6aa73516219b523fa7c75d7e7d57ee3e43056475e218b45"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_fc2376ee907f356c861426b4e0380425_sx_418502_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图012.webp",
+   "bytes": 3970,
+   "sha256": "ebb7d836778a44882c3f95b37109fbc866d1f5257ca3b37c902546a74501dbd0"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_0746c7cb8ac3e2e42102fc2307dfa217_sx_1184015_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图013.webp",
+   "bytes": 4916,
+   "sha256": "7b5138ff09c3413d81b86cc1a3b1285b5fab48f217086202ea61622123795092"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_f3a863b1a87547b9da2c7b4c6dbbbe55_sx_2960643_www1497-1497~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图014.webp",
+   "bytes": 4430,
+   "sha256": "fea687fa546db985863a5019ac16c562e90ce6924cfe7da734ab530785bb62fa"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_d30265ded7c1d3e596bdba2d13874ed1_sx_1541243_www1500-1500~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图015.webp",
+   "bytes": 3700,
+   "sha256": "e1586fb942eb044f7de92c3ac803de46337266b15e1d7e2c89f4e8e91a4b20ff"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_75cdc4fa41deb5f14e8c642dc0c74a7a_sx_442043_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图016.webp",
+   "bytes": 4256,
+   "sha256": "1032ce90061426f23b7081c438cd267e446f0f7fcd7e31577a6261eeeea239a2"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_53727f357d14366a7a1f159ab8c64ce0_sx_1255044_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图017.webp",
+   "bytes": 5034,
+   "sha256": "1e54ac5586218b821c13c54f1ae8a910b62f9eb4b10200799d4e0edb50069ce7"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_29ae7787f856d8fada4b09d687ede4a5_sx_402187_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图018.webp",
+   "bytes": 5006,
+   "sha256": "27ddf7cd783c594b78e449adafb96617a32d46a297949d70452943a14629f47e"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_7c23af7acf53d6e3691ce0560cbb10b4_sx_184187_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图019.webp",
+   "bytes": 2680,
+   "sha256": "0651fece5f66abf8019c11d7509987ead04a389b9ddbb6256bdfbd0842237373"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_03ba20e87e4bf8c14d908a3eaac31fa8_sx_1211982_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图020.webp",
+   "bytes": 3156,
+   "sha256": "05f6328467f0323e66c2b21f2f03c492595b2dcf24232aa4a4c0e3d1a146354c"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_a3e9b0604b571178ae505f4e5f1a6121_sx_464083_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图021.webp",
+   "bytes": 5990,
+   "sha256": "f3a3e4d55da87658e33da8448f78483e3a5ed1758c4b14f9d3a282e21ec60672"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_d1e53d9e58d98ebfed7b34c3c68295ed_sx_1243365_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图022.webp",
+   "bytes": 3668,
+   "sha256": "573f245fbcfcf30e06ab4cbe2d8b9ebdd7f10ccdb248286b75f5b0384e8574ed"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_3220d8cc1e6e1cc58e3e2deae1e5212d_sx_291976_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图023.webp",
+   "bytes": 3992,
+   "sha256": "4c88cb84dbd433ee0d90afeb0725e27aacf6b1685f1cb37e4572e77fc24d9bae"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_4b96887a56affa1c2e0c280f593fcbb9_sx_1080184_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图024.webp",
+   "bytes": 4378,
+   "sha256": "59193842ebfebc4a52651f2c5506ba037f6e79dbb68995df17e6e978ea02bb2c"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_f47504ac35501ea9e4937c51ecdc58ae_sx_349001_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图025.webp",
+   "bytes": 4272,
+   "sha256": "98b14e6d79a3e3c9dad473a46128895587bda8305e063f6ed353c0dd5d69ddb2"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_653740035de271efdf2dbca373b6be22_sx_375787_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图026.webp",
+   "bytes": 3004,
+   "sha256": "1154d990e7d4397eb477fe6cba43e17db2ec50716113d0e01a88493e8093f0b9"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_46d31685b70a6d8b351db94c181d77d5_sx_1237991_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图027.webp",
+   "bytes": 5092,
+   "sha256": "3d80b65469dbdab282c5199206f38ac2a08b989f23242048d1d655c8db9e8b42"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_cf63cb946811e1ec98c1652797a6f9c4_sx_1520850_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图028.webp",
+   "bytes": 3780,
+   "sha256": "9c92f88112eacae7d5c65c970975a71473bdb75b99fb7ab0997b96ffd1e8a1ab"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_f1666aac3369150f42b8ff1c2ec71dcc_sx_573722_www1056-1056~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图029.webp",
+   "bytes": 2352,
+   "sha256": "eaf64b5a9523d082a7639843a92c2a3e95aadefc61b1622b67f1ab912f6ebd91"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_106a570005e19f724bccab6377569966_sx_1203020_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图030.webp",
+   "bytes": 4924,
+   "sha256": "edad2eb6ce03f101afe977553e1fb16a374b939f9e055db00154996f509045b5"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_06c17a7252a700145c80fb7ea63f9e8b_sx_1199065_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图031.webp",
+   "bytes": 7948,
+   "sha256": "369d52f61befc14ebc0f2d9e99056c7a084a9903867f52382fbb8cf49e78c4b3"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_33d441690166d88830d4beee1b2a3864_sx_613262_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图032.webp",
+   "bytes": 9786,
+   "sha256": "80661f27cdb0ff2203d635bfcd0148d29717fe4d04894f4b097e94e2fcdd1fd2"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_e86ad90a933db18b1576e8c8615e38be_sx_552986_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图033.webp",
+   "bytes": 7902,
+   "sha256": "76f0b139ae6f205cc1b3ee319c1304a7c87f7b44a4eac9d1704dd638b1cbcd53"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_881ddebda161086510fd7c7215aca95a_sx_365674_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图034.webp",
+   "bytes": 3772,
+   "sha256": "d44cd783d74359736c314e89d82f26335f2fcf9f0f4b9e1e21bcd3ea8241e479"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_db42a742830d92bc2c9dd585f55867af_sx_1039295_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图035.webp",
+   "bytes": 3800,
+   "sha256": "487a0b7cfe3df47caec9ab1ac92c91cd0b42dc4078b6d35c646bace5c625559c"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_7cb11346517368e5923026b6f0128544_sx_286099_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图036.webp",
+   "bytes": 1416,
+   "sha256": "0908ae1df2ea62ad90554e4cf0fb6b2135aa627b99a1e357b4095b117d924909"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_46f4eb827506224a92b0770c175a7ba3_sx_804059_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图037.webp",
+   "bytes": 2906,
+   "sha256": "ea032218956ffe95e108e350eb67cc0a4e529ab816954d221340bf6ceb4ec56e"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_062df41037751476b2820269428bb748_sx_1366587_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图038.webp",
+   "bytes": 6828,
+   "sha256": "379b64214e19465ac858704687d8366bbfb63ad9b65e341474b922d3a7176e37"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_a4dd75f14c6507bac742cc464459e2e2_sx_1031633_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图039.webp",
+   "bytes": 4518,
+   "sha256": "4b998dff2f71e915ecf4bf11e33b1ed49932238003d4062038d68fd84521a4f5"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_dcb333aa1b1b15981f8c91da7d5d773d_sx_1999489_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图040.webp",
+   "bytes": 4906,
+   "sha256": "6688068951507a5464200d3a816d6b6e5677230a269d43d3f939b698902a0e06"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_e27fb6e14c3149f6eeec800fe784de17_sx_3991148_www1996-1996~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图041.webp",
+   "bytes": 3386,
+   "sha256": "21bcbd5bc2f45fac7042c1f5c2ee473ea843992ed9e96a7270ae3855b5bd48fa"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_c6dd1feefb8f0330ee03372a766d94a3_sx_334553_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图042.webp",
+   "bytes": 3456,
+   "sha256": "5c17a3edbc06a2667d6ffd4a5ee338802c94cc0aadac6606013ed89cbf0a44c7"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_b633326a015804e998ec0b8886ad0545_sx_1710009_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图043.webp",
+   "bytes": 4166,
+   "sha256": "f80760898ec1020cd1312b791d1f2e334087c447e7614917191e2d349ce87497"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_d800b40ecd4f84c76e312e7d5cd33e71_sx_1497114_www1497-1497~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图044.webp",
+   "bytes": 3772,
+   "sha256": "f6c8272db7a207894993a95f3ee5e9e3e7c0147fc492317df7828b1d67d013c2"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_21c556dab2ccb5e3a3bb75ecfb565d0f_sx_735891_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图045.webp",
+   "bytes": 1332,
+   "sha256": "b5684672247a3781d19d01bbc9edc5481874bcf3f15f279d1e112ea6bc74d8a2"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_7016b9257e9046ff78c944c90a5c9dec_sx_247087_www1080-1080~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图046.webp",
+   "bytes": 5468,
+   "sha256": "6fb215d00962bb482c4691cf13f56bb2a3804426abb63b3b2bce3c653db3f8f5"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_4c4465e2f088ea76bdf95312a7639731_sx_367707_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图047.webp",
+   "bytes": 4676,
+   "sha256": "440a7e9ea836026d64cd24cce9f096be88966f957983d1d17387373d8319f472"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_049ce7544754d31c2cc2a275ed9395d3_sx_516791_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图048.webp",
+   "bytes": 8572,
+   "sha256": "a5aae020b410581ea19010a68503a29bf6f61454a79c5af06ae9cc2b9a8aaf27"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_856b63140713938c2a687b72edf924b5_sx_1178367_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图049.webp",
+   "bytes": 5280,
+   "sha256": "d008db538bddadec1c78dd2ab099f572efcd8e2b9177cae2721053e9dd84187e"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_8d85224a2fbbe7110938283f29ea9c33_sx_283992_www1500-1500~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图050.webp",
+   "bytes": 3860,
+   "sha256": "5a653d0f55d00c3b7076f79f2c3c594aa1b556b07d080198be0f6df82ee81386"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_a65dbbbc6895dcb61d9f88f10f530e32_sx_1148607_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图051.webp",
+   "bytes": 4014,
+   "sha256": "aede05e6326cb789e6fa481206a6218aa4a8bf2fda31204548150ef250108b42"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_227d6b9789bc964c24ae16f907f8beb4_sx_630274_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图052.webp",
+   "bytes": 3626,
+   "sha256": "fdd02a776b609550735e3c238c44de670208ede99b77a71f3d6a1b36d24fa181"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_792e001cb06e10287263b2375cf5555a_sx_1872043_www1581-1581~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图053.webp",
+   "bytes": 3110,
+   "sha256": "52109eb9794f48fd716a9fa0ce11083db82bbbb399c5ef6111e4b2bd1a317045"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_719349dbff978b350f21dcfc6261c56b_sx_482966_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图054.webp",
+   "bytes": 4814,
+   "sha256": "c97c361316f44632f8151fd8e3a0da0ce78f9120b239a86387167c036d7db827"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_55a2570428c9d99eebb75732228ee283_sx_1503530_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图055.webp",
+   "bytes": 4354,
+   "sha256": "d88cf8cf8da89ed87cf84bddb3cc13a10ff5651cc1f05bbc0ae54962e7672912"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_59e146947dd9626e8ec2345bfad8f618_sx_1062621_www1647-1647~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图056.webp",
+   "bytes": 1660,
+   "sha256": "d1313c5ed1f1e16362f33b977e60ec0a001de15e2d13ff32d3c9bc4747eb518c"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_3cc73e1f348841815e42b2043865cf78_sx_521253_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图057.webp",
+   "bytes": 7942,
+   "sha256": "5130049f8e4c31f6939a41a7c3cbe97d93c2fd316b2483967fddf8f1c58c07a3"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_035e4410249330c381aa20b075e55cf4_sx_3992489_www1647-1647~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图058.webp",
+   "bytes": 5624,
+   "sha256": "d47f60569bcadf987450279ff2e38f5885b45049a1682b5c8580c1169c312203"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_6ed156c9df538355c340621569ebc96d_sx_4023977_www1500-1500~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图059.webp",
+   "bytes": 3842,
+   "sha256": "d653495a7574c7ef181d8a3137f5543282fef9a2b5f0984f7740d92a902a5924"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_fc5dc38dfbeb638c4cb9cd9f880f3440_sx_540871_www650-650~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图060.webp",
+   "bytes": 3768,
+   "sha256": "5c4983496d57cee07957e39b3fd1dce0bf3fc97c0d463a9e80d1b552454d84b1"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_d6e37c4d07ea268c68a26d6ba74ab307_sx_674222_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图061.webp",
+   "bytes": 9058,
+   "sha256": "ab8d58932f75c95b1c2df0df4a4bbcf29b08ae533b175acad36833394e3935a6"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_06027ae5fb064075357dd9e7fb1fd3e8_sx_1131769_www1500-1500~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图062.webp",
+   "bytes": 4830,
+   "sha256": "d9493c106e28e3250812502a7d413bbfd1783f9aa6497b4e9d312e63136b0b91"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_32b1c3268f79889c82df014a6606c3db_sx_283521_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图063.webp",
+   "bytes": 4690,
+   "sha256": "e5a84ce515189f41507f6b65ef01f9c2edfcb8d52b8643c0793c8ffb1057d832"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_9ea79da1e9974a389f6cf3f0eaf564e9_sx_1507726_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图064.webp",
+   "bytes": 6918,
+   "sha256": "49d8602cb98d19cb4a111a300c5aacc59e7c871351d43b30b0508b71f1ed3f6f"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_a39d578002059825a532a1cd896f8707_sx_1326629_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图065.webp",
+   "bytes": 4214,
+   "sha256": "03068a58b803d2653dee7b98e95f5c5360ebbea839511e1768235689f677a7c8"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_1eba3bcde407a482316819968a5c9945_sx_512111_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图066.webp",
+   "bytes": 5912,
+   "sha256": "2f905cf317b221f8322c6ac6cc37d391ff38537103f3263c57e2efe17ab55b21"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_d409c85142b2c246ee9d894c330acd8f_sx_303572_www1080-1080~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图067.webp",
+   "bytes": 4826,
+   "sha256": "fc5c86df014d59a44d75fa60efa1ceb04422ce267e654ad0ac9cd70d62be4791"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_6bf013d12046b29cdf22d3d5994c4253_sx_1784712_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图068.webp",
+   "bytes": 5546,
+   "sha256": "d6647adf6c8577da0e4453a3e637a2821f78c35943cb8425d8423ec5fea5cc1d"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_e0b852400c7c097bb42b0e41aa616a72_sx_1348317_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图069.webp",
+   "bytes": 5832,
+   "sha256": "1ab526e4c7fbb41d1ddc6d9a081804b9e401d151fb244bd06d1e13f227f76b25"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_4763e379e6d9adec798fb2e3fbb36932_sx_1858662_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图070.webp",
+   "bytes": 8282,
+   "sha256": "d9fabb31472f6cb166baac349196b16e37335595d40930921814dd85bc679409"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_3ee03ae2e667ad0277b7095221f36b75_sx_387685_www647-647~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图071.webp",
+   "bytes": 2532,
+   "sha256": "8dc2fb32dd2688af0220aa6b7aa974e038dfd4f269d817b89b891fbbf8d43016"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_17b8975de25c788c376b0accf1524e43_sx_1190590_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图072.webp",
+   "bytes": 5238,
+   "sha256": "7983187f4d9d74e4cb6feb8b1ee06a9077fe4b40e669c5287841b42b17e71360"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_dbd52b6e6416b1a7fa247cb0e3e3e73d_sx_1006146_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图073.webp",
+   "bytes": 6342,
+   "sha256": "7e3c1d730a4c62c895f8e4b7bd934985a9d78d1c0e6a6892319b4d93a9fedc16"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_9291c6840d98af59f80e31d39625d22c_sx_1617142_www1402-1402~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图074.webp",
+   "bytes": 1968,
+   "sha256": "d0ba37b6dd4a596a5d658f75a0338fffeaf0ae8bdf540597b8ab8664dec0be83"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_278d5d47cc1f943a7330b0b71895abd6_sx_1911846_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图075.webp",
+   "bytes": 3272,
+   "sha256": "83ebd223063968e05ca9fca3ff188917914a64728acaba2c1fca4666492b473f"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_6a2515077da9c11c7fadd5a611681154_sx_160614_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图076.webp",
+   "bytes": 2482,
+   "sha256": "7519f255e0b1f51e8f288196265942c006fc1f192c067f1e7a3e86ec29a2f227"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_fdc04211a258b570acb70fae42e40dab_sx_1430097_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图077.webp",
+   "bytes": 4168,
+   "sha256": "22a00d5b0d1747e875aaf296c27a425b142a0a23b2efbc6c85000cb116efc061"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_2377cdc0d6b6452eb8a2efcfe374a97a_sx_318109_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图078.webp",
+   "bytes": 4668,
+   "sha256": "b42841b756987ef8afa1311fa5e63862863687ecfdadd04a9d0134e1c01cf018"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_7a225316e6e22967577be1972811cf54_sx_1146929_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图079.webp",
+   "bytes": 6102,
+   "sha256": "f73e12d8580cc54682c7a8966e0d4e6a25ebd712f90715bcadbc52b723444ced"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_240ad93bf024f90d77dd56d4552deb24_sx_2087669_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图080.webp",
+   "bytes": 5996,
+   "sha256": "bac9f6307045dd2e52f130c645c06e8eae3834c9664a5417e0f6387792f3fa7b"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_4039b70ad77becff5cd4bc799402716e_sx_1271975_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图081.webp",
+   "bytes": 7038,
+   "sha256": "21ac0d71014fba222dc2225e27491c589c498846a9d57c041277c6c6e2624ec7"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_a1774378c61f9472fbd1359bda326af1_sx_1428129_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图082.webp",
+   "bytes": 8098,
+   "sha256": "7392d96cfe4604cec57ee4771e350f2ed64ed201df6bc71a899dc31238747fd8"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_0f0bcb74f283103f6dac6e641520238f_sx_575407_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图083.webp",
+   "bytes": 7686,
+   "sha256": "c539b5789f696bb913fb637f72d507397bead8dd46c743ab6215413a843f0bc1"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_9980596c06c287a30769420ddfe36ab9_sx_614686_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图084.webp",
+   "bytes": 5536,
+   "sha256": "a50bdcd258e5d6ef1ceb91661d011a424d8be6b586061cdb1b9273075260b603"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_f925e1e72fa089e333402bad0bff5d3b_sx_719574_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图085.webp",
+   "bytes": 2372,
+   "sha256": "cf074622b4aab0e91a64ee452d4e44c1131039a6d6ea381dfbeb8826bbb1f5d0"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_853221eb3f559c43b239e4b9382676bf_sx_3306819_www1960-1960~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图086.webp",
+   "bytes": 2120,
+   "sha256": "e7043655f178a94a4d5dbe1a7320bd2502a152f162b3bc186aafd1b6770c691b"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_2411af101cfdda1b401dad089f5de3d5_sx_835267_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图087.webp",
+   "bytes": 2908,
+   "sha256": "20f043b1e432876e6b2a657b0a6b7d7444f3281ca1470610309067ce387b1660"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_325eaafb6a62673ee6af0381b47077d9_sx_1453267_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图088.webp",
+   "bytes": 5422,
+   "sha256": "c188ca6c2ca3165f944aacc3dd25149429a3b577248f1b909ebc246fbabc5ee8"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_a8a1c1fc65dfcbdc2df438564beb419e_sx_924057_www1200-1200~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图089.webp",
+   "bytes": 4808,
+   "sha256": "2143f5861e21156f51c06127e815ea4afc095052e660bdfb25a8974b5246cefd"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_79304bc4d028084dcb0f4ef986a3f9c7_sx_1326215_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图090.webp",
+   "bytes": 5064,
+   "sha256": "fbd53b68686512963c3a6ab510187fdf7ee965cf739678a79cc24bda70202d6f"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_330319ba05b3fa65ab4032c18647294d_sx_391728_www641-641~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图091.webp",
+   "bytes": 3330,
+   "sha256": "33de378fa704b9c49fa8f37b034e72fe3f14b2713cf3e1beb117408a2131c8d7"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_ad6341ef3aacd462559a3e0a26814550_sx_548880_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图092.webp",
+   "bytes": 4532,
+   "sha256": "0b4542406b7fe71c3dc78177dbee4c97b9842d19f23fc83d82fa64d3f870e232"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_b97d370ca384ecb03638eec44c8882c9_sx_191311_www1080-1080~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图093.webp",
+   "bytes": 4490,
+   "sha256": "3f238f6966075b9acf185133bcb8082d7e2e479d243ec9991b8b20fca5325913"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/png_m_2bf4a2770d8be240d5bfb231ea26b407_sx_1522448_www1080-1080~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图094.webp",
+   "bytes": 2380,
+   "sha256": "7d7b1de9ad6fdcc3a9cedd4b1237a6d443dff0fad9a8d0bc03533c171ee3c06f"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_771c7fd9c877cc448066ab864c00f926_sx_1028828_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图095.webp",
+   "bytes": 4592,
+   "sha256": "11b9f7616d7eed230382fc1212d07335219ff9957fcb83fd0d44d12db8d83881"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_e262d9bab7faa6f865b65823868345af_sx_1472013_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图096.webp",
+   "bytes": 4750,
+   "sha256": "1cbe0985c5e905a3b7112df8707770e05485654a478d60a3ab89ba1325bea0cc"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_51599f14b5fb72acbea3745701fa9d59_sx_1598122_www1238-1238~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图097.webp",
+   "bytes": 6034,
+   "sha256": "11642caaeff8334551456205c7b09747849e76ffdc8934b618497df299755e60"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_f186803aeb20a845bf66843033bbd9b0_sx_1348116_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图098.webp",
+   "bytes": 4062,
+   "sha256": "b5844f0780281c8e5fb070b5ac2ee29c08903fd1a030244664df60b87ba7e306"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_ea392c574b2923b56330c965c37d07fe_sx_1608181_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图099.webp",
+   "bytes": 4938,
+   "sha256": "6a2f8b23aa40c2902fb17aabdb158bbf14d27a6448ac8d8166e9ad455e14b77d"
+  }
+ ],
+ "number_coverage": {
+  "observed": 99,
+  "missing": 1,
+  "inferred": 0,
+  "complete": false,
+  "reverified": 0
+ }
+}

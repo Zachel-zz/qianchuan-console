@@ -1,0 +1,183 @@
+{
+ "schema": "brandbai.live-product-catalog.v1",
+ "version": "抖音_直播间_商品目录_2026-12-20_18-15-10",
+ "room_url": "https://live.douyin.com/106743691017",
+ "collected_at": "2026-12-20T18:15:10.347000+08:00",
+ "rows": [
+  {
+   "list_position": null,
+   "product_title": "开间黑标/秘鲁进口INCA无染原色羊驼毛中长蛋型大衣",
+   "display_price": "大促价¥2949起¥2999",
+   "thumbnail": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_b49ebdaf83586651585337a66e2b7efd_sx_676550_www1440-1440~tplv-resize:200:0.webp",
+   "product_url": null,
+   "explaining": true,
+   "observed_at_epoch_ms": 1797761692843,
+   "product_identity": {
+    "platform": "douyin",
+    "product_id": null,
+    "product_url": null,
+    "shop_id": null,
+    "shop_name": null,
+    "product_ref": "douyin:observation:045f9b7c-5680-4957-882f-56ad9e453e28",
+    "identity_status": "unconfirmed",
+    "product_id_source": "not_observed",
+    "shop_id_source": "not_observed",
+    "source_room_id": "106743691017",
+    "source_room_url": "https://live.douyin.com/106743691017",
+    "catalog_position": null,
+    "catalog_observed_at_epoch_ms": null,
+    "observed_at_epoch_ms": 1797761692841
+   },
+   "entry_type": "product",
+   "action_label": "领券抢购",
+   "product_id": null,
+   "product_ref": "douyin:observation:045f9b7c-5680-4957-882f-56ad9e453e28"
+  },
+  {
+   "list_position": 2,
+   "product_title": "KEIGAN/开间意大利L*P&BIELLA120s140s可水洗羊毛18针无缝打底",
+   "display_price": "大促价¥299起¥329",
+   "thumbnail": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_fc20edc5e3b91a2b2cfb431a29348974_sx_350595_www2000-2000~tplv-resize:200:0.webp",
+   "product_url": null,
+   "explaining": null,
+   "observed_at_epoch_ms": 1797761692851,
+   "product_identity": {
+    "platform": "douyin",
+    "product_id": null,
+    "product_url": null,
+    "shop_id": null,
+    "shop_name": null,
+    "product_ref": "douyin:observation:7dcfa37f-330e-459d-892a-c6c7479d443b",
+    "identity_status": "unconfirmed",
+    "product_id_source": "not_observed",
+    "shop_id_source": "not_observed",
+    "source_room_id": "106743691017",
+    "source_room_url": "https://live.douyin.com/106743691017",
+    "catalog_position": 2,
+    "catalog_observed_at_epoch_ms": 1797761692850,
+    "observed_at_epoch_ms": 1797761692850
+   },
+   "entry_type": "product",
+   "action_label": "领券抢购",
+   "product_id": null,
+   "product_ref": "douyin:observation:7dcfa37f-330e-459d-892a-c6c7479d443b"
+  },
+  {
+   "list_position": 3,
+   "product_title": "KEIGAN/开间高克重澳洲羊毛复古贝壳领双开拉链卷边针织开衫半裙",
+   "display_price": "大促价¥429",
+   "thumbnail": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_6bea208f9ca6b1598485cc7c78d7c842_sx_116264_www800-800~tplv-resize:200:0.webp",
+   "product_url": null,
+   "explaining": null,
+   "observed_at_epoch_ms": 1797761692857,
+   "product_identity": {
+    "platform": "douyin",
+    "product_id": null,
+    "product_url": null,
+    "shop_id": null,
+    "shop_name": null,
+    "product_ref": "douyin:observation:0a7eab06-3267-4f49-9809-dee84f29bc45",
+    "identity_status": "unconfirmed",
+    "product_id_source": "not_observed",
+    "shop_id_source": "not_observed",
+    "source_room_id": "106743691017",
+    "source_room_url": "https://live.douyin.com/106743691017",
+    "catalog_position": 3,
+    "catalog_observed_at_epoch_ms": 1797761692856,
+    "observed_at_epoch_ms": 1797761692856
+   },
+   "entry_type": "product",
+   "action_label": "去抢购",
+   "product_id": null,
+   "product_ref": "douyin:observation:0a7eab06-3267-4f49-9809-dee84f29bc45"
+  },
+  {
+   "list_position": 4,
+   "product_title": "【新品】开间/重磅细腻珠片丰盈拉毛闪闪-冷帽小围巾",
+   "display_price": "大促价¥399起",
+   "thumbnail": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/png_m_4d3f770bfd2789028ac49b8ff0d16dc0_sx_1463770_www1080-1080~tplv-resize:200:0.webp",
+   "product_url": null,
+   "explaining": null,
+   "observed_at_epoch_ms": 1797761692861,
+   "product_identity": {
+    "platform": "douyin",
+    "product_id": null,
+    "product_url": null,
+    "shop_id": null,
+    "shop_name": null,
+    "product_ref": "douyin:observation:f205ab7a-c639-4d5a-bd9e-f938f0164152",
+    "identity_status": "unconfirmed",
+    "product_id_source": "not_observed",
+    "shop_id_source": "not_observed",
+    "source_room_id": "106743691017",
+    "source_room_url": "https://live.douyin.com/106743691017",
+    "catalog_position": 4,
+    "catalog_observed_at_epoch_ms": 1797761692861,
+    "observed_at_epoch_ms": 1797761692861
+   },
+   "entry_type": "product",
+   "action_label": "去抢购",
+   "product_id": null,
+   "product_ref": "douyin:observation:f205ab7a-c639-4d5a-bd9e-f938f0164152"
+  }
+ ],
+ "complete": false,
+ "stop_reason": "item_limit",
+ "assets": [
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_b49ebdaf83586651585337a66e2b7efd_sx_676550_www1440-1440~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图001.webp",
+   "bytes": 14,
+   "sha256": "e130940c379c433119ca8303952bef8f8b732ec52762a3cf1954dd7855c14547"
+  },
+  {
+   "url": "https://p9-aio.ecombdimg.com/img/ecom-shop-material/ouoCvTUJ_m_fc20edc5e3b91a2b2cfb431a29348974_sx_350595_www2000-2000~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图002.webp",
+   "bytes": 14,
+   "sha256": "75b0d7bcd1dc5690c4e2316d3c23943c074dad6f3fe3f1231d3291df46931864"
+  },
+  {
+   "url": "https://p3-aio.ecombdimg.com/img/ecom-shop-material/jpeg_m_6bea208f9ca6b1598485cc7c78d7c842_sx_116264_www800-800~tplv-resize:200:0.webp",
+   "kinds": [
+    "list_image"
+   ],
+   "status": "downloaded",
+   "file": "图片/缩略图003.webp",
+   "bytes": 14,
+   "sha256": "1e4153199d7137777747fdad7f2ea7b1f5f08a188c96bb3711e15759255f5fa6"
+  }
+ ],
+ "export_info": {
+  "schema": "brandbai.export.v1",
+  "export_id": "4d6c69d4-7ef1-4841-8cc5-86701dcdbce7",
+  "material_type": "catalog",
+  "package_name": "抖音_直播间_商品目录_2026-12-20_18-15-10",
+  "observed_at": "2026-12-20T18:15:10.347000+08:00",
+  "exported_at": "2026-12-20T10:15:11.054108+00:00",
+  "timezone_policy": "source_observation_offset_preserved",
+  "product_identity": null,
+  "product_title": null,
+  "shop_name": null,
+  "source_room_url": "https://live.douyin.com/106743691017",
+  "entity_label": "R106743691017",
+  "naming_policy": "display_only_never_join_by_filename"
+ },
+ "analysis_status": "not_requested",
+ "identity_policy": "visible_number_is_not_product_id",
+ "event_policy": "explicit_catalog_capture_not_controller_popup",
+ "number_coverage": {
+  "observed": 4,
+  "missing": 0,
+  "inferred": 0,
+  "complete": false,
+  "reverified": 0
+ }
+}
