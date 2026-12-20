@@ -68,6 +68,8 @@ from app.services import live_audience_service, material_board_service  # noqa: 
 
 RAW_LIMIT = 2000  # 原始 JSON 只打印前 2000 字符，方便直接复制
 DELIVERY_OK = "DELIVERY_OK"
+# 输出头版本号：运行机若没更新脚本，靠这一行即可识别旧输出
+PROBE_VERSION = "2026-12-21-b-aweme-control-v1"
 # 40100 限流后的显式退避：_get 内部已有共享冷却，探针再等一次并重试 config
 RATE_LIMIT_BACKOFF_SECONDS = 3.0
 
@@ -2093,7 +2095,7 @@ def main() -> int:
         except Exception:  # noqa: BLE001 - 本地库缺失时退化为只读环境变量 token
             token = settings.qc_access_token
         print(
-            f"探测日期（北京）：{day}  账户数={len(accounts)}  "
+            f"探针版本={PROBE_VERSION}  探测日期（北京）：{day}  账户数={len(accounts)}  "
             f"token={'已获取' if token else '缺失'}"
         )
         print(

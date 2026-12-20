@@ -305,6 +305,35 @@ metric 错误拒绝，再退化为 `stat_cost` 并同步改写 order_by。复跑
 
 本次只改探针与只读返回字段，没有改 B 的 production 选字段规则，也没有改品牌管理代码。
 
+## 3.12 2026-12-20 23:14 运行机输出：旧脚本，B 仍未产出非 0
+
+这次上传的输出**不是 3.11 的新探针**：
+
+- 第 1 行是 `探测日期（北京）…`，没有 `探针版本=`；
+- 全文没有 `AWEME 单 topic 对照声明`、`[B 单 topic 对照 OVERALL_ROI_LIVE_AWEME]`；
+- 全文没有 `[today_live config]` 段，`room/data` 仍是旧的静默跳过文案。
+
+因此 3.11 新增的「AWEME 单 topic 对照」和「config 原文」**本次没有真正执行**，不能据此判断 AWEME 是否全 0。
+
+已执行的 B 混选结果仍是：
+
+- 36/36 场 `rows=1`、`分类=zero_cost`，cost/gmv/roi 全 0；分账户 8 / 9 / 7 / 9 / 3 场，非 0 场次为 0；
+- 与上一轮相同，说明当前跨 topic 混选在这批账户/窗口没有产出可用值。
+
+**收口结论（按现有证据）**：
+
+- B 在这批账户/窗口**不可用**；production 不改为 B 口径，继续固定用本地小时快照估算（`estimate=true` / `hour_bucket_sum`），不改估算逻辑。
+- **停止追 B**：不再扩 `dimension_data/room/get` 的字段/分区组合；AWEME 单 topic 对照留作旧输出更新后的最后一次核对，但不阻塞生产。
+- 由于 AWEME 对照未执行，不能写「AWEME 全 0」，也不能把 `stat_cost` 接进 production B；要等运行机更新到带 `探针版本=` 的输出再判。
+
+同一批旧输出的其他事实：
+
+- `report/today_live/room/config/get` 没有打印 `status/code/message/request_id/rateLimited/raw`；`room/data` 没有真正发出，`order_by/filters/dimensions` 接受情况仍无法验证。
+- `room/user`：5 个账户均 `code=0 rows=0`；`product_list`：5 个账户均 `code=0 count=0`，保持 `empty`，不推断 0 人/0 商品。
+- 本次没有 `40100`，退避未被触发；旧的 45 处 `40000` 仍来自替代路径与标量降级，不是新异常。
+
+为避免再次出现「旧脚本当成新结果」，探针头已加 `探针版本=2026-12-21-b-aweme-control-v1`；没有这一行的输出一律视为旧版本。
+
 ## 4. 边界（不得违反）
 
 - 探针只打印原文，不做 0 推断；任何字段是否可用，以 `code/message/字段名/行数` 为准。
