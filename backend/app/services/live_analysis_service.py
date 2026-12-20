@@ -44,7 +44,7 @@ from app.models.advertising import Advertiser
 from app.models.live import LiveMaterialPoolItem
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
 from app.models.metrics import SyncRun
-from app.services import material_board_service, today_live_service
+from app.services import live_audience_service, material_board_service, today_live_service
 
 logger = logging.getLogger(__name__)
 
@@ -1450,6 +1450,8 @@ def list_sessions(
     ).all()
     items = []
     token = resolve_access_token(db) if rows else ""
+    # 列表的商品数 / 人群可用性只读库，一次批量查询，不为列表额外打平台接口
+    extras_map = live_audience_service.session_extras_status(db, [row[0] for row in rows])
     for session, fact, advertiser_name in rows:
         # 只有 nonzero 才给数值：zero_cost / no_rows / error 一律 null，页面显示「—」
         state = metrics_state(fact)
@@ -1488,6 +1490,15 @@ def list_sessions(
             "payOrderCount": fact.pay_order_count if ok and fact is not None else None,
             "windowMismatch": bool(session.window_mismatch),
         }
+        # 商品维度：历史场次 unavailable（product_list 无 date_time），不能当 0 个商品
+        extra = extras_map.get(
+            f"{session.advertiser_id}|{session.room_id}|{session.stat_date}"
+        ) or {}
+        item["productCount"] = extra.get("productCount", 0)
+        item["productsStatus"] = extra.get("productsStatus", "not_pulled")
+        item["productsAvailable"] = bool(extra.get("productsAvailable"))
+        item["audienceAvailable"] = bool(extra.get("audienceAvailable"))
+        item["audienceStatus"] = extra.get("audienceStatus", "not_pulled")
         if not ok:
             # 平台指标不可用：单独给本地小时快照估算，并明确 estimate=true，不静默填 0
             item["estimate"] = _estimate_session_cost(db, session, token)
@@ -1669,6 +1680,15 @@ def session_detail(
     known_total = round(video_total + screen_total, 2)
     residual = round(max(session_cost - known_total, 0.0), 2)
     overflow = round(max(attributed - session_cost, 0.0), 2)
+    # 场次商品 / 直播间人群：只有当日场次能拉（两个接口都无日期参数）。
+    # 详情页按需补齐（同场次 single-flight + 5 分钟 TTL），历史场次只标 unavailable。
+    try:
+        live_audience_service.ensure_session_extras(db, session)
+    except Exception:  # noqa: BLE001 - 画像补齐失败不能影响详情主体
+        db.rollback()
+        logger.exception("场次画像按需补齐失败 room_id=%s", room_id)
+    products = live_audience_service.products_payload(db, session)
+    audience = live_audience_service.audience_payload(db, session)
     # 详情页头部需要账户名：列表有、详情缺，前端只能拿 advertiserId 顶替
     advertiser_name = (
         db.scalar(select(Advertiser.name).where(Advertiser.advertiser_id == advertiser_id)) or ""
@@ -1731,6 +1751,19 @@ def session_detail(
             "residualAssignedTo": "AIGC+AI成片",
         },
         "overflowCost": overflow,
+        # 场次 × 商品（当日场次可得；历史 unavailable，不用 0 补）
+        "products": products["items"],
+        "productsStatus": products["status"],
+        "productsAvailable": products["available"],
+        "productsUnavailable": products["unavailable"],
+        "productsMessage": products["message"],
+        "productsFetchedAt": products["fetchedAt"],
+        "productUnit": products["unit"],
+        "productCount": products["count"],
+        # 直播间人群（CITY/GENDER/AGE × ENTER/PAY，最新快照）
+        "audience": audience,
+        "audienceAvailable": audience["available"],
+        "audienceStatus": audience["status"],
         "drilldownAvailable": drilldown,
         "drilldownReason": ""
         if drilldown
