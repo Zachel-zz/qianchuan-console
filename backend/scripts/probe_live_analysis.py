@@ -1218,6 +1218,62 @@ def _resolve_probe_target(db, advertiser_id: str, b_targets: list[dict]) -> dict
     }
 
 
+def _print_b_dimension_alternatives(
+    db, advertiser_id: str, target: dict | None, token: str
+) -> dict:
+    """B 换路径：用 config 声明里的 room_name / anchor_show_id / 日 / 小时维度重试。"""
+    print("\n--- 替代路径 report/uni_promotion/data/get（声明维度，非 room_id） ---")
+    if target is None:
+        print("  没有可用的对照场次，未调用")
+        return {"roomId": "", "strategies": []}
+    room_id = str(target.get("room_id") or "")
+    day = target.get("day") or svc.bj_now().date()
+    start_local = _parse_bj(target.get("start_time")) or datetime.combine(day, datetime.min.time())
+    end_local = max(_parse_bj(target.get("end_time")) or svc.bj_now(), start_local)
+    room_title = ""
+    aweme_id = ""
+    if db is not None and room_id:
+        row = db.scalars(
+            select(DimLiveRoomSession).where(
+                DimLiveRoomSession.advertiser_id == advertiser_id,
+                DimLiveRoomSession.room_id == room_id,
+            )
+        ).first()
+        if row is not None:
+            room_title = str(row.room_title or "")
+            aweme_id = str(row.aweme_id or "")
+    print(
+        f"  room_id={room_id} 窗口={start_local}~{end_local} "
+        f"room_title={room_title or '（本地无）'} aweme_id={aweme_id or '（本地无）'}"
+    )
+    results = live_analysis_service.probe_room_metric_dimensions(
+        advertiser_id, room_id, room_title, aweme_id, start_local, end_local, token
+    )
+    for item in results:
+        if item.get("skipped"):
+            print(f"  跳过：{item['skipped']}")
+            continue
+        print(
+            "  [{strategy}] dimensions={dims} filters={filters} → {status} code={code} "
+            "rows={rows} request_id={rid}".format(
+                strategy=item["strategy"],
+                dims=",".join(item["dimensions"]),
+                filters=json.dumps(item["filters"], ensure_ascii=False),
+                status=item["status"],
+                code=item["code"],
+                rows=item["rows"],
+                rid=item.get("requestId") or "-",
+            )
+        )
+        print(f"    totals={json.dumps(item.get('totals') or {}, ensure_ascii=False)}")
+        print(f"    说明：{item.get('note')}")
+        if item.get("message"):
+            print(f"    message={item['message'][:200]}")
+        if item.get("sample"):
+            print(f"    sample={item['sample']}")
+    return {"roomId": room_id, "strategies": results}
+
+
 def _print_b_data_period_variants(db, advertiser_id: str, target: dict | None, token: str) -> dict:
     """B 的 data_period 三档实测：同一历史场次各跑一次，看分区值是否导致全 0。"""
     out = {"roomId": "", "localCost": None, "results": []}
@@ -1526,7 +1582,31 @@ def _print_extras_probe(
         )
         if item.get("sample"):
             print(f"    sample={item['sample']}")
-    print("  判断：dimension 被接受形状以本段为准；product_list 两档计数用于区分参数空与仅直播中可采。")
+    print("  判断：dimension 被接受形状以本段为准；product_list 的 fields 必填已实测。")
+
+    board_start = detail.get("start") or f"{date.today()} 00:00:00"
+    board_end = detail.get("end") or f"{date.today()} 23:59:59"
+    board = live_audience_service.probe_room_board(
+        advertiser_id, room_id, token, board_start, board_end
+    )
+    for item in board:
+        print(
+            "  [room/data] {case}/{topic} order_by={shape}: {accepted} code={code} "
+            "count={count} request_id={rid} data_keys={keys} message={message}".format(
+                case=item["case"],
+                topic=item["dataTopic"],
+                shape=item["orderByShape"],
+                accepted="接受" if item["accepted"] else "拒绝",
+                code=item["code"],
+                count=item["count"],
+                rid=item.get("requestId") or "-",
+                keys=",".join(item.get("dataKeys") or []) or "-",
+                message=(item.get("message") or "")[:200],
+            )
+        )
+        if item.get("sample"):
+            print(f"    sample={item['sample']}")
+    print("  大屏判断：order_by 三种形状里被接受的那个即固定形状；ROOM_PRODUCT_LIST 不传 room_id。")
     return {
         "roomId": room_id,
         "status": detail.get("status") or "",
@@ -1535,6 +1615,7 @@ def _print_extras_probe(
         "audience": audience,
         "audienceAcceptedShape": accepted_shape,
         "products": products,
+        "roomBoard": board,
     }
 
 
@@ -1713,6 +1794,11 @@ def _probe_account(
     result["bPeriodMatrix"] = period_matrix
     result["uniRoomProbe"] = (
         _print_uni_room_dimension_probe(advertiser_id, token, uni_config, target)
+        if with_b
+        else {}
+    )
+    result["bDimensionAlternatives"] = (
+        _print_b_dimension_alternatives(db, advertiser_id, target, token)
         if with_b
         else {}
     )

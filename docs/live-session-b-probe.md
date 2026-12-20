@@ -7,6 +7,14 @@
 >
 > 全部只读：探针不改库、不建表、不触发同步、不改配置。
 
+## 0. 结论先行（2026-12-20 运行机实测）
+
+1. `uni_promotion` 五个 topic 的 `dimensions` **都没有 `room_id`** → B 按 `room_id` 取场次指标不可得，
+   `zero_cost` 不是「当天没投放」，是维度不被支持；场次消耗/GMV 继续用本地小时快照估算并标 `estimate`。
+2. 人群 `dimension=["CITY"]` 被接受（标量被 40000 拒）；已下播场次返回 0 行。
+3. 商品 `fields` 必填；已下播场次 0 行 → **仅直播中可采**，因此 `LIVING` 场次每 5 分钟抓快照。
+4. 直播大屏 `order_by` 裸字符串被 40000 拒；`ROOM_PRODUCT_LIST` 禁止传 `room_id`。
+
 ## 1. 运行步骤（Windows 运行机）
 
 1. 确认后端已更新到最新 `master`，`backend/.env` 有可用的 `QC_ACCESS_TOKEN`（或已完成授权写入 `credentials`）。
@@ -51,35 +59,78 @@
 | `audienceStatus` | `ok` / `empty` / `error` / `unavailable` / `not_pulled` | 同上，`room/user` 只有当日场次可拉 |
 
 排查顺序：
-1. `productsStatus=not_pulled` → 等下一轮 30 分钟刷新，或看调度日志 `场次商品/人群同步失败`；
+1. `productsStatus=not_pulled` → 等下一轮 5 分钟直播中快照（仅 `LIVING` 场次），或看调度日志 `直播中商品/人群快照`；
 2. `error` → 用原文 code/message 判断是权限（40002）还是参数（40000），不要重试到封禁；
-3. `empty` → 平台确实返回 0 条，页面应显示「平台返回 0 个商品」，不能显示成「不可用」；
+3. `empty` → 平台确实返回 0 行，页面显示「平台返回 0 行…仅直播中可采」，不能显示成「0 个商品」；
 4. `unavailable` 且 `stat_date` 是今天 → 检查 `_session_is_today` 的北京日切和 token。
 
-## 3.5 人群 dimension 形状与商品字段探针（本轮新增）
+> 2026-12-20 起：`LIVING` 场次每 5 分钟抓一次 `product_list` + `room/user` 落现有
+> `fact_live_session_product` / `fact_live_room_audience`；下播后不再请求，保留最后一次快照
+> （`productsStatus=ok`，`note=已下播，保留最后一次直播中快照`）。历史场次仍无法回补。
+
+## 3.5 场次画像参数形状（2026-12-20 运行机实测）
 
 ```bat
 探测直播场次.bat --advertiser-id 1772821825448963 --extras-room-id 7721255606186855208
 ```
 
-不加 `--extras-room-id` 时默认取今日第一场。输出两段：
+实测原文（room_id=7721255606186855208，18:42 已下播）：
 
-- `[room/user] dimension_scalar: dimension=CITY → 拒绝 code=40000 ... request_id=...`
-  `[room/user] dimension_json_array: dimension=["CITY"] → 接受 code=0 rows=...`
-  最后一行 `被接受的 dimension 形状：...` 就是结论。
-- `[product_list] with_fields: 接受 code=0 count=N data_keys=...`
-  `[product_list] without_fields: 接受 code=0 count=M data_keys=...`
+| 形状 | 结果 |
+|---|---|
+| `dimension=CITY` | 拒绝 `code=40000 dimensions: error unmarshaling parameter "dimension"` |
+| `dimension=["CITY"]` | **接受** `code=0 rows=0` |
+| `dimensions=["CITY"]` | 拒绝 `code=40000 dimension: parameter "dimension" is required, but missing` |
+| `dimensions=CITY` | 同上 |
+| `dimension=[{"dimension":"CITY"}]` | 拒绝，message 明确允许值是 `AGE, CITY, GENDER` |
 
-| 输出 | 结论 | 处理 |
-|---|---|---|
-| 只有 `dimension=CITY` 被拒、`dimension=["CITY"]` 接受 | 平台要求数组形状 | 已固定为自动回退：标量被拒后改用 `dimension=["CITY"]`，同一次同步后续维度复用该形状 |
-| `dimensions=["CITY"]` 才接受 | 平台字段名是复数 | 代码已覆盖该形状（第三顺位），无需改字段名 |
-| 全部形状都被拒且 code 相同 | 不是形状问题（权限/参数名/room_id） | 回传每行 code/message/request_id，再按原文定位；不猜字段 |
-| `with_fields` 0 行、`without_fields` >0 行 | `fields` 筛选导致空 | 今日场次已自动去掉 `fields` 复查并入库，`note` 标「去掉 fields 复查后才有返回」 |
-| 两档都 0 行，且同账户在播场次有行 | 商品明细**仅直播中可采** | 已结束场次显示「平台返回 0 行；本场已结束，商品明细仅直播中可采」，不再显示成 0 个商品 |
-| 两档都 0 行，在播场次也 0 行 | 平台/账户维度确实没有商品 | 保持 `empty`，显示「平台返回 0 个商品（直播中）」，不写 0 |
+结论与代码对齐：
 
-`room_id` 必须取 `today_live/room/get` 返回的 `room_id`（当前报错场次 7721255606186855208 即该来源），不要用 `web_rid` 或抖音号。
+- 人群固定**第一条**就用 `dimension=["CITY"]`（`AUDIENCE_DIMENSION_SHAPES` 首位），标量只作兜底；
+  不再每次都先打一次必然失败的标量请求。
+- `rows=0` 标 `empty`，文案「平台返回 0 行；该场已结束，人群明细可能仅直播中可采…不计为 0 人」。
+- 商品：`fields` 必填（不带 fields 报 `code=40000 fields: parameter "fields" is required, but missing`），
+  **已删除「去掉 fields 重试」**，同步只带 fields 打一次；已结束场次 0 行按「仅直播中可采」提示。
+
+## 3.6 B 换路径：uni_promotion 没有 room_id 维度（2026-12-20 实测）
+
+`report/uni_promotion/config/get` 五个 topic 的 `dimensions` 并集：
+
+```
+ad_id, ad_name, anchor_icon, anchor_id, anchor_name, anchor_show_id,
+qianchuan_product_id, qianchuan_product_name, qianchuan_product_info,
+range_stat_time_hour, room_icon, room_name, stat_time_day, ...
+```
+
+**没有任何 topic 声明 `room_id`**。因此 `dimension_data/room/get` 传 `room_id` 只能拿到 1 行，
+且 `ALL_DATA / OVER_ALL_DATA / UNI_DATA` 三档对 7 场历史场次全部 `zero_cost` —— 不是分区值问题，
+也不是字段名问题，是该维度不被支持。
+
+替代探针（`report/uni_promotion/data/get`）会依次跑：
+
+| 策略 | dimensions | 过滤 | 性质 |
+|---|---|---|---|
+| `room_name` | `room_name, stat_time_day` | `room_name=本场直播间名` | 最接近场次级；名字重复会串场 |
+| `anchor_show_id` | `anchor_show_id` | 抖音号 | **账号级**，不是场次级，不能直接写场次指标 |
+| `stat_time_day` | `stat_time_day` | 无 | 日级对照 |
+| `range_stat_time_hour` | `range_stat_time_hour` | 无 | 小时对照，按场次窗口求和（跨小时有偏差） |
+
+判断：任何一档 `totals` 出现 >0 才算该路径可用；全 0 / 报错按原文回传。
+当前生产链路**仍以本地小时快照估算**（`estimate=true` / `estimateSource=hour_bucket_sum`），
+不在探针确认前把账号级/日级数字写进场次。
+
+## 3.7 直播大屏参数（2026-12-20 实测）
+
+`report/today_live/room/config/get` 声明：
+
+- `ROOM_FLOW_PERFORMANCE`：dimensions 含 `room_id`、`combined_third_flow_category_expand_ecom_nature`；
+  metrics 为 `total_live_watch_cnt_flow_ecom`、`total_live_pay_order_gmv_flow_ecom`。
+- `ROOM_PRODUCT_LIST`：dimensions 含 `product_id`、`room_id` 等；**该主题禁止传 `room_id`**
+  （`code=40000 数据主题【直播间商品列表】的维度字段禁止传入room_id`）。
+
+`data/get` 的 `order_by` 三种形状由探针逐个打：省略 / 字符串数组 / 对象数组；同时打印
+`code / count / request_id / data_keys / 首条 sample`。原请求 `order_by=stat_cost`（裸字符串）
+被 `code=40000 order_by: error unmarshaling parameter "order_by"` 拒绝，以探针结果固定形状。
 
 ## 4. 边界（不得违反）
 

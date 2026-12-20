@@ -45,6 +45,8 @@ TICK_SECONDS = 60
 SESSION_SYNC_TIME = (0, 30)
 METRIC_SYNC_TIME = (0, 40)
 LIVING_REFRESH_SECONDS = 30 * 60
+# 直播中商品/人群快照：product_list / room/user 只在场中可采，5 分钟抓一次
+LIVING_EXTRAS_SECONDS = 5 * 60
 BACKFILL_DAYS = 30
 
 _lock = threading.Lock()
@@ -58,6 +60,8 @@ _state: dict = {
     "lastSessionSyncDate": None,
     "lastMetricSyncDate": None,
     "lastLivingAt": None,
+    "lastLivingExtrasAt": None,
+    "lastExtrasResult": None,
     "lastResult": None,
     "backfilled": False,
 }
@@ -298,6 +302,18 @@ def _tick() -> None:
             _state["lastResult"] = result
             if result["errors"]:
                 logger.info("直播分析今日刷新 errors=%s", len(result["errors"]))
+        last_extras = _state["lastLivingExtrasAt"]
+        if last_extras is None or (now - last_extras).total_seconds() >= LIVING_EXTRAS_SECONDS:
+            _state["lastLivingExtrasAt"] = now
+            try:
+                extras = live_audience_service.capture_living_extras(db)
+                _state["lastExtrasResult"] = extras
+                if extras.get("sessions"):
+                    logger.info(
+                        "直播中商品/人群快照 sessions=%s", extras.get("sessions")
+                    )
+            except Exception:  # noqa: BLE001 - 快照失败不能拖垮调度线程
+                logger.exception("直播中商品/人群快照异常")
         _state["runs"] += 1
 
 

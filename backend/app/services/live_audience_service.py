@@ -43,6 +43,8 @@ from app.services import material_board_service, today_live_service
 logger = logging.getLogger(__name__)
 
 PRODUCT_LIST_PATH = "/open_api/v1.0/qianchuan/today_live/room/product_list/get/"
+# 今日直播大屏：report/today_live/room/data/get（另一族接口，官方参数无 data_period）
+REPORT_DATA_PATH = "/open_api/v1.0/qianchuan/report/today_live/room/data/get/"
 _REQUEST_ID_PATTERN = re.compile(r"request_id=([0-9A-Za-z_\-]+)")
 USER_PORTRAIT_PATH = "/open_api/v1.0/qianchuan/today_live/room/user/get/"
 
@@ -117,13 +119,14 @@ PRODUCT_FIELD_MAP = {
 AUDIENCE_DIMENSIONS = ("CITY", "GENDER", "AGE")
 AUDIENCE_EVENTS = ("ENTER", "PAY")
 AUDIENCE_FLOW_SOURCE = "ALL"
-# dimension 参数形状：官方只写 CITY/GENDER/AGE，但运行机实测标量形状被
-# `code=40000 dimensions: error unmarshaling parameter "dimension"` 拒绝。
-# 按「标量 → JSON 数组」顺序逐个试，第一个 code=0 的形状在本次同步内复用；
-# 被拒绝的形状连同 code/message/request_id 一起留痕，不吞错。
+# dimension 参数形状：官方只写 CITY/GENDER/AGE。运行机 2026-12-20 实测：
+#   dimension=CITY            → code=40000 dimensions: error unmarshaling parameter "dimension"
+#   dimension=["CITY"]        → code=0（接受）
+#   dimensions=["CITY"]       → code=40000 dimension: parameter "dimension" is required, but missing
+# 因此数组形状放第一位直接命中，标量只作兜底，不再每次都先打一次必然失败的标量请求。
 AUDIENCE_DIMENSION_SHAPES = (
-    ("dimension_scalar", "dimension", lambda value: value),
     ("dimension_json_array", "dimension", lambda value: json.dumps([value])),
+    ("dimension_scalar", "dimension", lambda value: value),
     ("dimensions_json_array", "dimensions", lambda value: json.dumps([value])),
     ("dimensions_scalar", "dimensions", lambda value: value),
     ("dimension_object_array", "dimension", lambda value: json.dumps([{"dimension": value}])),
@@ -185,24 +188,24 @@ def _platform_error(message: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def fetch_room_products(
-    advertiser_id: str, room_id: str, token: str, *, fields_fallback: bool = False
-) -> dict:
+def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
     """today_live/room/product_list/get：当日场次的商品明细。
 
-    `fields_fallback=True` 时，第 1 页带 `fields` 返回 0 行或被拒会去掉 `fields`
-    再试一次：运行机实测同一场次可能因字段筛选/参数形状返回空，必须区分
-    「平台确实 0 个商品」与「参数导致空」，不能直接显示成 0 个商品。
+    运行机 2026-12-20 实测：`fields` 必填（不带 fields 报
+    `code=40000 fields: parameter "fields" is required, but missing`），
+    所以这里始终带 fields，不再做「去掉 fields 重试」——那只会多打一次 40000。
+    0 行的含义由调用方按场次状态区分（直播中 / 已下播仅直播中可采）。
     """
     rows: list[dict] = []
     pagination_error = ""
-    fields_fallback_used = False
     fields = list(PRODUCT_FIELDS)
     page = 1
     while page <= PRODUCT_MAX_PAGES:
-        params = {"advertiser_id": advertiser_id, "room_id": room_id}
-        if fields:
-            params["fields"] = json.dumps(fields)
+        params = {
+            "advertiser_id": advertiser_id,
+            "room_id": room_id,
+            "fields": json.dumps(fields),
+        }
         if page > 1:
             # 文档请求参数表没有分页，只有 SDK 示例有；第 2 页起才带，被拒就记录
             params["page"] = page
@@ -210,14 +213,6 @@ def fetch_room_products(
         body, error = material_board_service._get(
             PRODUCT_LIST_PATH, params, token, retries=1, ttl=0
         )
-        if body is None and page == 1 and fields_fallback and fields:
-            # 带 fields 被拒：去掉 fields 再试，成功则按实测入库
-            logger.warning(
-                "product_list 带 fields 被拒 room_id=%s：%s；去掉 fields 重试", room_id, error
-            )
-            fields = []
-            fields_fallback_used = True
-            continue
         if body is None:
             message = error or "product_list 调用失败"
             if page > 1:
@@ -225,7 +220,7 @@ def fetch_room_products(
                 pagination_error = f"分页请求被拒（page={page}）：{message}"
                 break
             payload = _platform_error(message)
-            payload.update({"rows": [], "paginationError": "", "fieldsFallback": False})
+            payload.update({"rows": [], "paginationError": ""})
             return payload
         data = body.get("data") or {}
         batch = (
@@ -236,12 +231,6 @@ def fetch_room_products(
             or []
         )
         batch = [item for item in batch if isinstance(item, dict)]
-        if not batch and page == 1 and fields_fallback and fields:
-            # 带 fields 有应答但 0 行：去掉 fields 再确认一次，避免把参数问题当「0 个商品」
-            logger.info("product_list 带 fields 返回 0 行 room_id=%s；去掉 fields 复查", room_id)
-            fields = []
-            fields_fallback_used = True
-            continue
         rows.extend(batch)
         total_page = int((data.get("page_info") or {}).get("total_page") or 1)
         if len(batch) < PRODUCT_PAGE_SIZE or page >= total_page:
@@ -251,7 +240,6 @@ def fetch_room_products(
         "status": SourceStatus.OK if rows else SourceStatus.EMPTY,
         "rows": rows,
         "paginationError": pagination_error,
-        "fieldsFallback": fields_fallback_used,
         "platformCode": 0,
         "platformMessage": pagination_error,
         "requestId": "",
@@ -449,6 +437,102 @@ def probe_product_list(advertiser_id: str, room_id: str, token: str) -> list[dic
     return probe
 
 
+def probe_room_board(
+    advertiser_id: str,
+    room_id: str,
+    token: str,
+    start_time: str,
+    end_time: str,
+) -> list[dict]:
+    """只读探针：直播大屏 `report/today_live/room/data/get` 的参数形状。
+
+    运行机 2026-12-20 实测：
+    - ROOM_FLOW_PERFORMANCE：`order_by` 传字段名字符串被 40000 拒绝
+      （order_by: error unmarshaling parameter "order_by"），且原请求的 metrics
+      不是声明里的字段；
+    - ROOM_PRODUCT_LIST：维度里传 room_id 被拒（该主题禁止 room_id）。
+    这里用 config 声明的维度/指标，并分别试 order_by 省略 / 字符串数组 / 对象数组。
+    """
+    cases = [
+        (
+            "flow",
+            "ROOM_FLOW_PERFORMANCE",
+            ["combined_third_flow_category_expand_ecom_nature"],
+            ["total_live_watch_cnt_flow_ecom", "total_live_pay_order_gmv_flow_ecom"],
+        ),
+        (
+            "product",
+            "ROOM_PRODUCT_LIST",
+            ["product_id"],
+            [
+                "live_cost_per_product",
+                "luban_live_pay_order_gmv",
+                "live_pay_order_roi_per_product",
+            ],
+        ),
+    ]
+    shapes = [
+        ("omitted", None),
+        ("string_array", json.dumps(["stat_cost"])),
+        ("object_array", json.dumps([{"type": 2, "field": "stat_cost"}])),
+    ]
+    results: list[dict] = []
+    for case_name, topic, dimensions, metrics in cases:
+        for shape_name, order_by in shapes:
+            params = {
+                "advertiser_id": advertiser_id,
+                "room_id": room_id,
+                "data_topic": topic,
+                "dimensions": json.dumps(dimensions),
+                "metrics": json.dumps(metrics),
+                "filters": json.dumps([]),
+                "start_time": start_time,
+                "end_time": end_time,
+                "page": 1,
+                "page_size": 10,
+            }
+            if order_by is not None:
+                params["order_by"] = order_by
+            body, error = material_board_service._get(
+                REPORT_DATA_PATH, params, token, retries=0, ttl=0
+            )
+            if body is None:
+                results.append(
+                    {
+                        "case": case_name,
+                        "dataTopic": topic,
+                        "orderByShape": shape_name,
+                        "params": params,
+                        "accepted": False,
+                        "code": error_code(error),
+                        "message": str(error or "")[:400],
+                        "requestId": _request_id(error),
+                        "count": 0,
+                        "sample": "",
+                    }
+                )
+                continue
+            data = body.get("data") or {}
+            rows = data.get("rows") or data.get("list") or []
+            rows = [item for item in rows if isinstance(item, dict)]
+            results.append(
+                {
+                    "case": case_name,
+                    "dataTopic": topic,
+                    "orderByShape": shape_name,
+                    "params": params,
+                    "accepted": int(body.get("code") or 0) == 0,
+                    "code": int(body.get("code") or 0),
+                    "message": str(body.get("message") or ""),
+                    "requestId": _request_id(str(body.get("request_id") or "")),
+                    "count": len(rows),
+                    "dataKeys": sorted(str(key) for key in data.keys())[:10],
+                    "sample": json.dumps(rows[0], ensure_ascii=False)[:500] if rows else "",
+                }
+            )
+    return results
+
+
 def _audience_rows(data: dict, dimension: str) -> list[dict]:
     """从应答里取该维度的分布；字段名官方未给样例，按常见三种形态兼容。"""
     key = dimension.lower()
@@ -618,6 +702,32 @@ def _session_is_today(session: DimLiveRoomSession) -> bool:
     return session.stat_date == bj_today()
 
 
+RETAINED_MESSAGE = "已下播，保留最后一次直播中快照"
+
+
+def _is_ended(session: DimLiveRoomSession) -> bool:
+    return str(session.room_status or "").upper() in ("FINISH", "END", "PAUSE")
+
+
+def _snapshot_rows(db, session: DimLiveRoomSession, kind: str) -> int:
+    """该场次已落库的商品/人群行数（用于下播后保留最后一次快照）。"""
+    if kind == "products":
+        model = FactLiveSessionProduct
+        scope = (
+            model.advertiser_id == session.advertiser_id,
+            model.room_id == session.room_id,
+            model.stat_date == session.stat_date,
+        )
+    else:
+        model = FactLiveRoomAudience
+        scope = (
+            model.advertiser_id == session.advertiser_id,
+            model.room_id == session.room_id,
+            model.stat_date == session.stat_date,
+        )
+    return int(db.scalar(select(func.count()).select_from(model).where(*scope)) or 0)
+
+
 # ---------------------------------------------------------------------------
 # 同步入口
 # ---------------------------------------------------------------------------
@@ -627,9 +737,24 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
     """拉单场商品并落库；历史场次直接 unavailable（接口无 date_time）。
 
     网络请求先做完，再在一个写事务里 upsert + 落状态，失败也不会写出半截数据。
+
+    下播保留：已结束场次只要库里有商品行，就不再打平台、不改状态为 empty，
+    直接返回最后一次直播中快照（调度每 5 分钟抓一次 LIVING 场次）。
     """
     advertiser_id = session.advertiser_id
     if not _session_is_today(session):
+        retained = _snapshot_rows(db, session, "products")
+        if retained:
+            _write(
+                db,
+                lambda: _mark(session, "products", "ok", "", note=RETAINED_MESSAGE),
+            )
+            return {
+                "status": "ok",
+                "rows": retained,
+                "message": RETAINED_MESSAGE,
+                "retained": True,
+            }
         # 历史场次：按用户要求「也试一次并记录是否返回」——只在首次（not_pulled）探测，
         # 之后一律按结论复用，不再每次详情都打平台。
         if session.products_status != "not_pulled":
@@ -668,17 +793,25 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
 
         _write(db, apply_history)
         return outcome
+    ended = _is_ended(session)
+    retained = _snapshot_rows(db, session, "products") if ended else 0
+    if retained:
+        # 下播后不再请求：product_list 只返回场中/当日数据，重拉只会把状态改成 empty
+        _write(db, lambda: _mark(session, "products", "ok", "", note=RETAINED_MESSAGE))
+        return {
+            "status": "ok",
+            "rows": retained,
+            "message": RETAINED_MESSAGE,
+            "retained": True,
+        }
     token = token or resolve_access_token(db)
     if not token:
         _write(db, lambda: _mark(session, "products", "unavailable", "缺少 access_token"))
         return {"status": "unavailable", "rows": 0, "message": "缺少 access_token"}
-    fetched = fetch_room_products(
-        advertiser_id, session.room_id, token, fields_fallback=True
-    )
+    fetched = fetch_room_products(advertiser_id, session.room_id, token)
     failed = fetched.get("status") in (SourceStatus.ERROR, SourceStatus.PERMISSION_DENIED)
     rows = [] if failed else (fetched.get("rows") or [])
-    ended = str(session.room_status or "").upper() in ("FINISH", "END", "PAUSE")
-    empty_message = _empty_products_message(ended, fetched.get("fieldsFallback"))
+    empty_message = _empty_products_message(ended)
     message = fetched.get("platformMessage") or (
         "product_list 调用失败" if failed else ""
     )
@@ -688,7 +821,6 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
         "status": "error" if failed else ("ok" if rows else "empty"),
         "rows": 0,
         "message": message,
-        "fieldsFallback": bool(fetched.get("fieldsFallback")),
     }
 
     def apply() -> None:
@@ -702,13 +834,7 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
             session,
             "products",
             outcome["status"],
-            fetched.get("paginationError")
-            or ("" if written else empty_message),
-            note=(
-                "去掉 fields 复查后才有返回"
-                if written and fetched.get("fieldsFallback")
-                else ""
-            ),
+            fetched.get("paginationError") or ("" if written else empty_message),
         )
 
     if not _write(db, apply):
@@ -716,30 +842,60 @@ def sync_session_products(db, session: DimLiveRoomSession, token: str = "") -> d
     return outcome
 
 
-def _empty_products_message(ended: bool, fields_fallback: bool) -> str:
+def _empty_products_message(ended: bool) -> str:
     """商品 0 行的说明：区分「本场已结束」与「直播中确实 0 个商品」。
 
-    `product_list` 属于 today_live 族、没有 date_time，运行机实测已下播场次
-    19:02 仍返回 0 行（本场 18:42 结束）。在探针确认前，至少不能把它写成
-    「本场 0 个商品」：那会被读成商品消耗为 0，而实际是拿不到维度。
+    `product_list` 属于 today_live 族、没有 date_time，运行机 2026-12-20 实测
+    已下播场次（18:42 结束，19:02 查询）仍返回 0 行，而 `fields` 必填已确认；
+    因此这里把「已结束 0 行」明确写成仅直播中可采，不能读成 0 条商品。
     """
     if ended:
         return (
-            "平台返回 0 行；本场已结束，商品明细仅直播中可采"
+            "平台返回 0 行；该场已结束，商品明细仅直播中可采"
             "（product_list 无 date_time，历史不可回补），不计为 0 条商品记录"
         )
-    base = "平台返回 0 个商品（直播中）"
-    if fields_fallback:
-        return base + "；已去掉 fields 复查，仍为 0 行"
-    return base
+    return "平台返回 0 个商品（直播中）"
+
+
+def _empty_audience_message(ended: bool) -> str:
+    """人群 0 行的说明：不显示成 0 人，明确可能是「仅直播中可采」。"""
+    if ended:
+        return (
+            "平台返回 0 行；该场已结束，人群明细可能仅直播中可采"
+            "（room/user 无日期参数），不计为 0 人"
+        )
+    return "平台返回 0 行（直播中），暂无可展示的人群分布，不计为 0 人"
 
 
 def sync_session_audience(db, session: DimLiveRoomSession, token: str = "") -> dict:
-    """拉单场人群（CITY/GENDER/AGE × ENTER/PAY），覆盖成最新快照。"""
+    """拉单场人群（CITY/GENDER/AGE × ENTER/PAY），覆盖成最新快照。
+
+    运行机 2026-12-20 实测：`dimension=["CITY"]` 被接受（标量被 40000 拒绝），
+    但已下播场次返回 0 行。已结束场次只要库里有快照就保留最后一次，不再重拉。
+    """
     advertiser_id = session.advertiser_id
     if not _session_is_today(session):
+        retained = _snapshot_rows(db, session, "audience")
+        if retained:
+            _write(db, lambda: _mark(session, "audience", "ok", "", note=RETAINED_MESSAGE))
+            return {
+                "status": "ok",
+                "rows": retained,
+                "message": RETAINED_MESSAGE,
+                "retained": True,
+            }
         _write(db, lambda: _mark(session, "audience", "unavailable", LOCAL_ONLY_AUDIENCE))
         return {"status": "unavailable", "rows": 0, "message": LOCAL_ONLY_AUDIENCE}
+    ended = _is_ended(session)
+    retained = _snapshot_rows(db, session, "audience") if ended else 0
+    if retained:
+        _write(db, lambda: _mark(session, "audience", "ok", "", note=RETAINED_MESSAGE))
+        return {
+            "status": "ok",
+            "rows": retained,
+            "message": RETAINED_MESSAGE,
+            "retained": True,
+        }
     token = token or resolve_access_token(db)
     if not token:
         _write(db, lambda: _mark(session, "audience", "unavailable", "缺少 access_token"))
@@ -787,11 +943,13 @@ def sync_session_audience(db, session: DimLiveRoomSession, token: str = "") -> d
         outcome["rows"] = written
         if written == 0:
             outcome["status"] = "error" if errors else "empty"
+            if not errors:
+                outcome["message"] = _empty_audience_message(ended)
             _mark(
                 session,
                 "audience",
                 outcome["status"],
-                outcome["message"] or "平台返回 0 条人群分布",
+                outcome["message"] or _empty_audience_message(ended),
             )
         else:
             outcome["status"] = "ok"
@@ -858,6 +1016,40 @@ def sync_extras_for_sessions(
         )
         done += 1
     return {"done": done, "skipped": skipped}
+
+
+def capture_living_extras(db, token: str = "") -> dict:
+    """调度用：只抓当前直播中场次的商品/人群快照（每 5 分钟一次）。
+
+    平台的 product_list / room/user 只对当天、尤其直播中的场次有数据；
+    历史场次无法回补，所以必须在直播期间周期抓取，下播后保留最后一次快照。
+    """
+    token = token or resolve_access_token(db)
+    if not token:
+        return {"done": 0, "skipped": 0, "message": "缺少 access_token"}
+    sessions = list(
+        db.scalars(
+            select(DimLiveRoomSession).where(
+                DimLiveRoomSession.stat_date == bj_today(),
+                DimLiveRoomSession.room_status.in_(["LIVING", "living"]),
+            )
+        ).all()
+    )
+    done = 0
+    for index, session in enumerate(sessions):
+        if index:
+            time.sleep(CALL_GAP_SECONDS)
+        try:
+            sync_session_products(db, session, token)
+            sync_session_audience(db, session, token)
+            done += 1
+        except Exception:  # noqa: BLE001 - 单场失败不能阻断其它场次快照
+            logger.exception(
+                "直播中快照失败 advertiser_id=%s room_id=%s",
+                session.advertiser_id,
+                session.room_id,
+            )
+    return {"done": done, "skipped": 0, "sessions": len(sessions)}
 
 
 def _fresh(session: DimLiveRoomSession) -> bool:

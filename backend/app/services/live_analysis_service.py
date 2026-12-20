@@ -273,6 +273,146 @@ def _looks_like_param_error(message: str) -> bool:
     return any(token in text for token in ("400153", "参数", "parameter", "param"))
 
 
+# ---------------------------------------------------------------------------
+# B 替代路径探针：uni_promotion config 的 topic 声明里没有 room_id 维度
+# ---------------------------------------------------------------------------
+
+UNI_DATA_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/data/get/"
+# 先试 4 个核心指标；若平台以 40000 拒绝指标名，再退化为只查 stat_cost
+ALT_METRICS = [
+    "stat_cost",
+    "total_pay_order_gmv_for_roi2",
+    "total_pay_order_count_for_roi2",
+    "total_prepay_and_pay_order_roi2",
+]
+
+
+def _alt_totals(rows: list[dict], metrics: list[str]) -> dict:
+    totals: dict[str, float] = {}
+    for key in metrics:
+        total = 0.0
+        for row in rows:
+            value = _num((row.get("metrics") or {}).get(key)) or _num(row.get(key))
+            if value is not None:
+                total += value
+        totals[key] = round(total, 2)
+    return totals
+
+
+def probe_room_metric_dimensions(
+    advertiser_id: str,
+    room_id: str,
+    room_title: str,
+    aweme_id: str,
+    start_local: datetime,
+    end_local: datetime,
+    token: str,
+) -> list[dict]:
+    """只读探针：用 config 声明里真实存在的维度重试 B，判断场次级指标能否取到。
+
+    运行机 2026-12-20 结论：uni_promotion 五个 topic 的 dimensions 都没有
+    `room_id`，因此 `dimension_data/room/get` 传 room_id 只能得到 1 行全 0。
+    这里改走 `report/uni_promotion/data/get`：
+    - room_name + 过滤该场直播间名（最接近场次级，依赖名字唯一）；
+    - anchor_show_id + 时间窗（账号级，不是场次级，需明确标注）；
+    - stat_time_day（日级对照）；
+    - range_stat_time_hour（小时对照，可按场次窗口求和）。
+    任何一档拿到非 0 才说明该路径可用；全 0/报错都按原文返回，不猜字段。
+    """
+    start_text = start_local.strftime("%Y-%m-%d %H:%M:%S")
+    end_text = end_local.strftime("%Y-%m-%d %H:%M:%S")
+    room_name = str(room_title or "")
+    topics = {
+        "room_name": ("OVERALL_ROI_LIVE_AWEME", ["room_name", "stat_time_day"]),
+        "anchor_show_id": ("OVERALL_ROI_LIVE_AWEME", ["anchor_show_id"]),
+        "stat_time_day": ("OVERALL_ROI_LIVE_AWEME", ["stat_time_day"]),
+        "range_stat_time_hour": ("OVERALL_ROI_LIVE_AWEME", ["range_stat_time_hour"]),
+    }
+    filters_for = {
+        "room_name": (
+            [{"field": "room_name", "operator": 7, "values": [room_name]}]
+            if room_name
+            else []
+        ),
+        "anchor_show_id": (
+            [{"field": "anchor_show_id", "operator": 7, "values": [aweme_id]}]
+            if aweme_id
+            else []
+        ),
+        "stat_time_day": [],
+        "range_stat_time_hour": [],
+    }
+    notes = {
+        "room_name": "场次级候选：维度 room_name + 过滤本场直播间名；名字重复会串场",
+        "anchor_show_id": "账号级：不是场次级，只能做账号窗口对照，不能直接写场次指标",
+        "stat_time_day": "日级对照：当天全账号，不是场次级",
+        "range_stat_time_hour": "小时对照：按场次窗口求和，跨小时边界会有偏差",
+    }
+    results: list[dict] = []
+    for strategy, (topic, dimensions) in topics.items():
+        metrics = list(ALT_METRICS)
+        params = {
+            "advertiser_id": advertiser_id,
+            "data_topic": topic,
+            "data_period": settings.report_data_period,
+            "dimensions": json.dumps(dimensions),
+            "metrics": json.dumps(metrics),
+            "filters": json.dumps(filters_for[strategy] or []),
+            "start_time": start_text,
+            "end_time": end_text,
+            "page": 1,
+            "page_size": 20,
+        }
+        body, error = material_board_service._get(
+            UNI_DATA_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None and "metric" in str(error or "").lower():
+            # 指标名不被该 topic 支持时退化为只查消耗，保住「有无非 0」这个结论
+            metrics = ["stat_cost"]
+            params["metrics"] = json.dumps(metrics)
+            body, error = material_board_service._get(
+                UNI_DATA_PATH, params, token, retries=1, ttl=0
+            )
+        if body is None:
+            results.append(
+                {
+                    "strategy": strategy,
+                    "dimensions": dimensions,
+                    "filters": filters_for[strategy],
+                    "params": params,
+                    "status": "error",
+                    "code": error_code(error),
+                    "message": str(error or "")[:400],
+                    "requestId": _request_id(str(error or "")),
+                    "rows": 0,
+                    "totals": {},
+                    "note": notes[strategy],
+                }
+            )
+            continue
+        data = body.get("data") or {}
+        rows = [item for item in (data.get("rows") or []) if isinstance(item, dict)]
+        totals = _alt_totals(rows, metrics)
+        nonzero = any(value > 0 for value in totals.values())
+        results.append(
+            {
+                "strategy": strategy,
+                "dimensions": dimensions,
+                "filters": filters_for[strategy],
+                "params": params,
+                "status": "nonzero" if nonzero else "zero",
+                "code": int(body.get("code") or 0),
+                "message": str(body.get("message") or ""),
+                "requestId": _request_id(str(body.get("request_id") or "")),
+                "rows": len(rows),
+                "totals": totals,
+                "sample": json.dumps(rows[0], ensure_ascii=False)[:500] if rows else "",
+                "note": notes[strategy],
+            }
+        )
+    return results
+
+
 def _params_brief(params: dict) -> str:
     """请求参数留痕（metrics 是长数组，截断；便于对账是哪组字段）。"""
     brief = dict(params)
