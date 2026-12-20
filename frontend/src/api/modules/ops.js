@@ -13,6 +13,12 @@ export const fetchMaterialRank = (params, config = {}) =>
 // 多直播间大屏：一次返回当前所有在播账户的实时快照（状态 60s 探测、素材 300s 快照）
 export const fetchLiveBoard = (params, config = {}) =>
   request.get('/dashboard/live-board', { params, ...config })
+// 大屏按账户独立刷新第一步：只取在播账户列表（轻量，60s 一次），据此建卡
+export const fetchLiveBoardAccounts = (params, config = {}) =>
+  request.get('/dashboard/live-board/accounts', { params, ...config })
+// 大屏按账户独立刷新第二步：单账户快照（refresh=true 跳过后端缓存；响应含 cooldown / screenStatus）
+export const fetchLiveBoardRoom = (params, config = {}) =>
+  request.get('/dashboard/live-board/room', { params, ...config })
 export const fetchLiveBoardTasks = (params, config = {}) =>
   request.get('/dashboard/live-board/tasks', { params, ...config })
 // 「另有 N 条入池时间未知」明细：按字段给出原因，供用户自查是报表没给还是素材已消失
