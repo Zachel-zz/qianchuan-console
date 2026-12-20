@@ -192,6 +192,7 @@ const allMenus = [
   { name: 'dashboard', title: '经营分析', icon: 'DataLine', permission: PERMISSIONS.DASHBOARD_VIEW },
   { name: 'materials', title: '素材库', icon: 'Film', permission: PERMISSIONS.DASHBOARD_VIEW },
   { name: 'products', title: '商品库', icon: 'Goods', permission: PERMISSIONS.DASHBOARD_VIEW },
+  { name: 'brands', title: '品牌管理', icon: 'Collection', permission: PERMISSIONS.BRANDS_VIEW },
   { name: 'audit', title: '操作审计', icon: 'Tickets', permission: PERMISSIONS.AUDIT_VIEW },
   { name: 'users', title: '员工管理', icon: 'User', permission: PERMISSIONS.USER_MANAGE },
 ]
