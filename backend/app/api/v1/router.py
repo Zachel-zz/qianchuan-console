@@ -11,6 +11,7 @@ from app.api.v1 import (
     dashboard,
     live,
     live_analysis,
+    live_recordings,
     m0,
     refresh,
     system,
@@ -23,6 +24,10 @@ api_router.include_router(users.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(live.router)
 api_router.include_router(live_analysis.router)
+api_router.include_router(live_recordings.router)
+api_router.include_router(live_recordings.hosts_router)
+api_router.include_router(live_recordings.schedules_router)
+api_router.include_router(live_recordings.personas_router)
 api_router.include_router(creatives.router)
 api_router.include_router(catalog_library.router)
 api_router.include_router(refresh.router)

@@ -44,7 +44,12 @@ from app.models.advertising import Advertiser
 from app.models.live import LiveMaterialPoolItem
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
 from app.models.metrics import SyncRun
-from app.services import live_audience_service, material_board_service, today_live_service
+from app.services import (
+    live_audience_service,
+    live_recording_service,
+    material_board_service,
+    today_live_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1762,6 +1767,8 @@ def session_detail(
         "productCount": products["count"],
         # 直播间人群（CITY/GENDER/AGE × ENTER/PAY，最新快照）
         "audience": audience,
+        # 录屏轻量字段：只查条数/最近导入/拆解状态，不读视频、不返路径
+        **live_recording_service.recording_summary(db, advertiser_id, room_id),
         "audienceAvailable": audience["available"],
         "audienceStatus": audience["status"],
         "drilldownAvailable": drilldown,

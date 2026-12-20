@@ -1,0 +1,920 @@
+"""录屏底座服务：manifest 校验、幂等导入、场次绑定、AI 拆解片段、主播与画像台账。
+
+边界（本轮只有底座）：
+- 只认本地文件路径 + manifest，不下载、不转码、不调 ASR/视觉模型；
+- 录屏只有当 manifest 给了 room_id（且该场次在 dim_live_room_session 里）才判 matched，
+  否则 unmatched 等人工绑定；`BrandBAI_*` ZIP 文件名只解析出「主体 ID + 日期」作为线索，
+  不当 room_id 用（文件名里没有 room_id）；
+- 所有写库走 run_write，重复导入按 (advertiser, room, checksum) 幂等；
+- 片段替换按 (recording, analysis_version) 整体删除再写入，模型升级不覆盖旧版本。
+
+文件路径安全：manifest 里的 `file` 只允许相对路径，且必须落在 base_dir 内，
+绝对路径与 `..` 越界一律拒绝；对外 DTO 只回文件名与相对路径，不回可直出的绝对路径。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from sqlalchemy import delete, func, select
+
+from app.core.clock import utcnow
+from app.db.session import run_write
+from app.models.live_analysis import DimLiveRoomSession
+from app.models.live_recording import (
+    ASSET_TYPES,
+    PERSONA_SCOPES,
+    PERSONA_SOURCES,
+    RECORDING_SOURCES,
+    SEGMENT_TYPES,
+    DimPersonaProfile,
+    LiveHost,
+    LiveHostSchedule,
+    LiveRecording,
+    LiveRecordingAsset,
+    LiveRecordingSegment,
+)
+
+logger = logging.getLogger(__name__)
+
+MANIFEST_NAME = "manifest.json"
+# 插件 ZIP 命名（读 BrandBAI_Ecommerce_Collector_v0.11.164 源码得出，不是猜）：
+#   商品资料包：BrandBAI_<包名>_<标题>_<商品ID>_<YYYYMMDD>.zip
+#   抖音商品：  BrandBAI_抖音商品资料_<标题>_<awemeId>_<YYYYMMDD>.zip
+#   单作品：    BrandBAI_抖音单作品_<作者>_<awemeId>.zip
+#   批量：      BrandBAI_抖音批量下载_达人_<名称>_<YYYYMMDDHHMMSS>.zip
+PLUGIN_ZIP_PATTERN = re.compile(
+    r"^BrandBAI_(?P<kind>[^_]+(?:_[^_]+)*)_(?P<subject>\d{6,})_(?P<stamp>\d{8}|\d{14})$"
+)
+PLUGIN_ZIP_PATTERN_NO_STAMP = re.compile(
+    r"^BrandBAI_(?P<kind>[^_]+(?:_[^_]+)*)_(?P<subject>\d{6,})$"
+)
+
+MAX_TRANSCRIPT_CHARS = 20000
+MAX_SEGMENTS_PER_BATCH = 5000
+
+
+class ManifestError(ValueError):
+    """manifest / 拆解 JSON 校验失败：带字段名，接口转 400，不吞原始原因。"""
+
+    def __init__(self, field: str, message: str):
+        self.field = field
+        self.message = message
+        super().__init__(f"{field}: {message}")
+
+    def to_detail(self) -> dict:
+        return {"field": self.field, "message": self.message}
+
+
+# ---------------------------------------------------------------------------
+# 基础工具
+# ---------------------------------------------------------------------------
+
+
+def sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(chunk_size), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _parse_bj(text) -> datetime | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(raw, fmt)
+        except ValueError:
+            continue
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def _to_utc(local: datetime | None) -> datetime | None:
+    return local - timedelta(hours=8) if local else None
+
+
+def _safe_rel_path(raw: str, base_dir: Path) -> tuple[Path, str]:
+    """只接受 base_dir 内的相对路径；越界/绝对路径直接拒绝。"""
+    text = str(raw or "").strip()
+    if not text:
+        raise ManifestError("file", "不能为空")
+    candidate = Path(text)
+    if candidate.is_absolute():
+        raise ManifestError("file", f"不允许绝对路径：{text}")
+    resolved = (base_dir / candidate).resolve()
+    try:
+        resolved.relative_to(base_dir.resolve())
+    except ValueError as exc:
+        raise ManifestError("file", f"路径越界：{text}") from exc
+    return resolved, candidate.as_posix()
+
+
+# ---------------------------------------------------------------------------
+# manifest 校验
+# ---------------------------------------------------------------------------
+
+
+def normalize_manifest(raw: dict, base_dir: Path) -> dict:
+    """校验并规整 manifest；任何字段不合法都抛 ManifestError（带字段名）。"""
+    if not isinstance(raw, dict):
+        raise ManifestError("manifest", "必须是 JSON 对象")
+    advertiser_id = str(raw.get("advertiser_id") or raw.get("advertiserId") or "").strip()
+    room_id = str(raw.get("room_id") or raw.get("roomId") or "").strip()
+    if not advertiser_id:
+        raise ManifestError("advertiser_id", "必填")
+    if not re.fullmatch(r"[0-9A-Za-z_\-]{1,32}", advertiser_id):
+        raise ManifestError("advertiser_id", "只允许数字/字母/下划线/短横线，最长 32")
+    if room_id and not re.fullmatch(r"[0-9A-Za-z_\-]{1,32}", room_id):
+        raise ManifestError("room_id", "只允许数字/字母/下划线/短横线，最长 32")
+    source = str(raw.get("source") or "plugin_brandbai").strip()
+    if source not in RECORDING_SOURCES:
+        raise ManifestError("source", f"只支持 {'/'.join(RECORDING_SOURCES)}")
+    recorded_start = _parse_bj(raw.get("recorded_start") or raw.get("recordedStart"))
+    recorded_end = _parse_bj(raw.get("recorded_end") or raw.get("recordedEnd"))
+    if recorded_start and recorded_end and recorded_end < recorded_start:
+        raise ManifestError("recorded_end", "不能早于 recorded_start")
+    duration = raw.get("duration")
+    if duration is not None:
+        try:
+            duration = float(duration)
+        except (TypeError, ValueError) as exc:
+            raise ManifestError("duration", "必须是数字（秒）") from exc
+        if duration < 0:
+            raise ManifestError("duration", "不能为负")
+
+    assets: list[dict] = []
+    raw_assets = raw.get("assets")
+    if raw_assets is None:
+        raw_assets = []
+    if not isinstance(raw_assets, list):
+        raise ManifestError("assets", "必须是数组")
+    for index, item in enumerate(raw_assets):
+        if not isinstance(item, dict):
+            raise ManifestError(f"assets[{index}]", "必须是对象")
+        asset_type = str(item.get("type") or "").strip()
+        if asset_type not in ASSET_TYPES:
+            raise ManifestError(f"assets[{index}].type", f"只支持 {'/'.join(ASSET_TYPES)}")
+        resolved, rel = _safe_rel_path(item.get("file"), base_dir)
+        assets.append(
+            {
+                "asset_type": asset_type,
+                "file_path": str(resolved),
+                "rel_path": rel,
+                "file_name": resolved.name,
+                "exists": resolved.is_file(),
+                "meta": item.get("meta") or {},
+            }
+        )
+    return {
+        "advertiser_id": advertiser_id,
+        "room_id": room_id,
+        "source": source,
+        "recorded_start": _to_utc(recorded_start),
+        "recorded_end": _to_utc(recorded_end),
+        "duration": duration,
+        "assets": assets,
+        "raw": raw,
+    }
+
+
+def parse_plugin_filename(name: str) -> dict | None:
+    """解析 BrandBAI 插件 ZIP 文件名（源码见文件头注释），只给主体线索，不给 room_id。"""
+    stem = str(name or "").strip()
+    if not stem.lower().endswith(".zip"):
+        return None
+    stem = stem[:-4]
+    match = PLUGIN_ZIP_PATTERN.match(stem) or PLUGIN_ZIP_PATTERN_NO_STAMP.match(stem)
+    if not match:
+        return None
+    kind = match.group("kind")
+    stamp = match.groupdict().get("stamp") or ""
+    if kind.startswith("抖音商品资料"):
+        subject_kind = "aweme"
+    elif "商品" in kind:
+        subject_kind = "product"
+    elif "作品" in kind or "批量下载" in kind:
+        subject_kind = "aweme"
+    else:
+        subject_kind = "unknown"
+    recorded = None
+    if len(stamp) == 8:
+        recorded = datetime.strptime(stamp, "%Y%m%d")
+    elif len(stamp) == 14:
+        recorded = datetime.strptime(stamp, "%Y%m%d%H%M%S")
+    return {
+        "subject_id": match.group("subject"),
+        "subject_kind": subject_kind,
+        "recorded_at": recorded,
+        "kind_label": kind,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 导入
+# ---------------------------------------------------------------------------
+
+
+def _match_session(
+    db, advertiser_id: str, room_id: str, recorded_start: datetime | None
+) -> tuple[bool, str, date | None]:
+    """按 advertiser + room_id 绑定场次；同 room 多场时用录屏开始时间挑最近一场。"""
+    if not room_id:
+        return False, "manifest 未给 room_id", None
+    rows = list(
+        db.scalars(
+            select(DimLiveRoomSession).where(
+                DimLiveRoomSession.advertiser_id == advertiser_id,
+                DimLiveRoomSession.room_id == room_id,
+            )
+        ).all()
+    )
+    if not rows:
+        return False, f"本地没有该场次（advertiser={advertiser_id} room={room_id}）", None
+    if len(rows) == 1 or recorded_start is None:
+        return True, "", rows[0].stat_date
+    best = min(rows, key=lambda row: abs((row.room_start_at - recorded_start).total_seconds()))
+    return True, "", best.stat_date
+
+
+def import_recording(
+    db,
+    manifest: dict,
+    base_dir: Path,
+    *,
+    source_override: str = "",
+    origin: str = "scan",
+) -> dict:
+    """幂等导入一条录屏；已存在（同账户+场次+checksum）直接返回 exists。"""
+    normalized = normalize_manifest(manifest, base_dir)
+    if source_override:
+        if source_override not in RECORDING_SOURCES:
+            raise ManifestError("source", f"只支持 {'/'.join(RECORDING_SOURCES)}")
+        normalized["source"] = source_override
+
+    video = next(
+        (item for item in normalized["assets"] if item["asset_type"] == "video"), None
+    )
+    checksum = ""
+    size = 0
+    main_path = ""
+    main_name = ""
+    if video is not None and video["exists"]:
+        checksum = sha256_file(Path(video["file_path"]))
+        size = Path(video["file_path"]).stat().st_size
+        main_path = video["file_path"]
+        main_name = video["file_name"]
+    if not main_path:
+        # 没有视频本体也要能入账（例如只有评论/商品 ZIP），用 manifest 内容做指纹
+        checksum = hashlib.sha256(
+            json.dumps(normalized["raw"], ensure_ascii=False, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        main_name = f"manifest-{checksum[:12]}.json"
+
+    existing = db.scalars(
+        select(LiveRecording).where(
+            LiveRecording.advertiser_id == normalized["advertiser_id"],
+            LiveRecording.room_id == normalized["room_id"],
+            LiveRecording.checksum == checksum,
+        )
+    ).first()
+    if existing is not None:
+        return {
+            "status": "exists",
+            "recordingId": existing.id,
+            "checksum": checksum,
+            "matchStatus": existing.match_status,
+        }
+
+    matched, note, stat_date = _match_session(
+        db, normalized["advertiser_id"], normalized["room_id"], normalized["recorded_start"]
+    )
+    recording = LiveRecording(
+        advertiser_id=normalized["advertiser_id"],
+        room_id=normalized["room_id"],
+        stat_date=stat_date,
+        source=normalized["source"],
+        file_path=main_path,
+        file_name=main_name,
+        size=size,
+        duration=normalized["duration"],
+        recorded_start=normalized["recorded_start"],
+        recorded_end=normalized["recorded_end"],
+        status="imported",
+        match_status="matched" if matched else "unmatched",
+        match_note=note,
+        checksum=checksum,
+        manifest_json=json.dumps(normalized["raw"], ensure_ascii=False)[:20000],
+        imported_at=utcnow(),
+    )
+    missing_assets: list[str] = []
+
+    def apply() -> None:
+        db.add(recording)
+        db.flush()
+        for item in normalized["assets"]:
+            db.add(
+                LiveRecordingAsset(
+                    recording_id=recording.id,
+                    asset_type=item["asset_type"],
+                    file_path=item["file_path"],
+                    file_name=item["file_name"],
+                    size=Path(item["file_path"]).stat().st_size if item["exists"] else 0,
+                    meta_json=json.dumps(
+                        {"relPath": item["rel_path"], "exists": item["exists"], **(
+                            item["meta"] if isinstance(item["meta"], dict) else {}
+                        )},
+                        ensure_ascii=False,
+                    )[:4000],
+                )
+            )
+            if not item["exists"]:
+                missing_assets.append(item["rel_path"])
+
+    if not run_write(db, apply, label="录屏导入"):
+        raise RuntimeError("录屏写库失败（数据库锁冲突）")
+    logger.info(
+        "录屏导入 origin=%s advertiser=%s room=%s checksum=%s matched=%s missing=%s",
+        origin,
+        recording.advertiser_id,
+        recording.room_id,
+        checksum[:12],
+        matched,
+        missing_assets,
+    )
+    return {
+        "status": "imported",
+        "recordingId": recording.id,
+        "checksum": checksum,
+        "matchStatus": recording.match_status,
+        "matchNote": note,
+        "assets": len(normalized["assets"]),
+        "missingAssets": missing_assets,
+    }
+
+
+def import_plugin_zip(db, path: Path, *, advertiser_id: str = "", room_id: str = "") -> dict:
+    """插件导出 ZIP：文件名只给主体线索，没有 room_id 时进 unmatched（不猜场次）。"""
+    info = parse_plugin_filename(path.name)
+    if info is None:
+        return {"status": "unmatched", "reason": "文件名不符合 BrandBAI_*_<主体ID>_<日期>.zip"}
+    manifest = {
+        "advertiser_id": advertiser_id,
+        "room_id": room_id,
+        "source": "plugin_brandbai",
+        "recorded_start": info["recorded_at"].strftime("%Y-%m-%d %H:%M:%S")
+        if info["recorded_at"]
+        else "",
+        "assets": [{"type": "product_zip", "file": path.name}],
+    }
+    if not advertiser_id:
+        # 没有账户线索时不写脏数据：交给人工导入/绑定
+        return {
+            "status": "skipped",
+            "reason": "文件名不含 advertiser_id，需人工指定账户后导入",
+            "subjectId": info["subject_id"],
+            "subjectKind": info["subject_kind"],
+        }
+    result = import_recording(db, manifest, path.parent)
+    result.update({"subjectId": info["subject_id"], "subjectKind": info["subject_kind"]})
+    return result
+
+
+def scan_import_dir(db, root: str | Path) -> dict:
+    """扫描目录：每个子目录读 manifest.json；根目录下散落的 BrandBAI_*.zip 单独识别。"""
+    base = Path(root).expanduser()
+    if not base.is_dir():
+        return {"root": str(base), "imported": 0, "exists": 0, "unmatched": 0, "errors": [
+            {"path": str(base), "message": "目录不存在或不可读"}
+        ]}
+    imported = exists = unmatched = 0
+    errors: list[dict] = []
+    items: list[dict] = []
+    for child in sorted(base.iterdir()):
+        if not child.is_dir():
+            continue
+        manifest_path = child / MANIFEST_NAME
+        if not manifest_path.is_file():
+            continue
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+            result = import_recording(db, raw, child, origin="scan")
+        except ManifestError as exc:
+            errors.append({"path": str(manifest_path), "field": exc.field, "message": exc.message})
+            continue
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append({"path": str(manifest_path), "message": f"读取失败：{exc}"})
+            continue
+        if result["status"] == "imported":
+            imported += 1
+            if result.get("matchStatus") == "unmatched":
+                unmatched += 1
+        else:
+            exists += 1
+        items.append({**result, "path": str(child)})
+    for path in sorted(base.glob("*.zip")):
+        try:
+            result = import_plugin_zip(db, path)
+        except ManifestError as exc:
+            errors.append({"path": str(path), "field": exc.field, "message": exc.message})
+            continue
+        if result.get("status") == "imported":
+            imported += 1
+            if result.get("matchStatus") == "unmatched":
+                unmatched += 1
+        elif result.get("status") == "exists":
+            exists += 1
+        items.append({**result, "path": str(path)})
+    return {
+        "root": str(base),
+        "imported": imported,
+        "exists": exists,
+        "unmatched": unmatched,
+        "errors": errors,
+        "items": items,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 查询 / 绑定 / 片段 / 画像 / 主播
+# ---------------------------------------------------------------------------
+
+
+def recording_dto(db, row: LiveRecording, *, with_assets: bool = False) -> dict:
+    dto = {
+        "id": row.id,
+        "advertiserId": row.advertiser_id,
+        "roomId": row.room_id,
+        "statDate": row.stat_date.isoformat() if row.stat_date else None,
+        "source": row.source,
+        "fileName": row.file_name,
+        "size": row.size,
+        "duration": row.duration,
+        "recordedStart": _iso(row.recorded_start),
+        "recordedEnd": _iso(row.recorded_end),
+        "status": row.status,
+        "matchStatus": row.match_status,
+        "matchNote": row.match_note,
+        "subjectId": row.subject_id,
+        "subjectKind": row.subject_kind,
+        "checksum": row.checksum,
+        "analysisVersion": row.analysis_version,
+        "importedAt": _iso(row.imported_at),
+        # 不返回 file_path：视频路径不对外直出
+        "fileNameOnly": Path(row.file_path).name if row.file_path else row.file_name,
+    }
+    if with_assets:
+        assets = db.scalars(
+            select(LiveRecordingAsset).where(LiveRecordingAsset.recording_id == row.id)
+        ).all()
+        dto["assets"] = [
+            {
+                "assetType": item.asset_type,
+                "fileName": item.file_name,
+                "size": item.size,
+                "meta": _json_obj(item.meta_json),
+            }
+            for item in assets
+        ]
+        segments = db.scalars(
+            select(LiveRecordingSegment)
+            .where(LiveRecordingSegment.recording_id == row.id)
+            .order_by(LiveRecordingSegment.start_sec)
+        ).all()
+        dto["segments"] = [segment_dto(item) for item in segments]
+        dto["segmentCount"] = len(segments)
+    return dto
+
+
+def segment_dto(row: LiveRecordingSegment) -> dict:
+    return {
+        "startSec": row.start_sec,
+        "endSec": row.end_sec,
+        "hostId": row.host_id,
+        "segmentType": row.segment_type,
+        "productId": row.product_id,
+        "transcript": row.transcript,
+        "tags": _json_obj(row.tags_json, default=[]),
+        "confidence": row.confidence,
+        "analysisVersion": row.analysis_version,
+    }
+
+
+def list_recordings(
+    db,
+    advertiser_ids: list[str],
+    *,
+    room_id: str = "",
+    page: int = 1,
+    page_size: int = 20,
+    include_unmatched: bool = True,
+) -> dict:
+    conditions = []
+    if advertiser_ids:
+        if include_unmatched:
+            conditions.append(
+                (LiveRecording.advertiser_id.in_(advertiser_ids))
+                | (LiveRecording.advertiser_id == "")
+            )
+        else:
+            conditions.append(LiveRecording.advertiser_id.in_(advertiser_ids))
+    if room_id:
+        conditions.append(LiveRecording.room_id == room_id)
+    count_query = select(func.count()).select_from(LiveRecording)
+    rows_query = select(LiveRecording)
+    for cond in conditions:
+        count_query = count_query.where(cond)
+        rows_query = rows_query.where(cond)
+    total = db.scalar(count_query) or 0
+    rows = db.scalars(
+        rows_query.order_by(LiveRecording.imported_at.desc(), LiveRecording.id.desc())
+        .offset(max(page - 1, 0) * page_size)
+        .limit(page_size)
+    ).all()
+    return {
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "items": [recording_dto(db, row) for row in rows],
+    }
+
+
+def get_recording(db, recording_id: int) -> LiveRecording | None:
+    return db.get(LiveRecording, recording_id)
+
+
+def match_recording(
+    db, recording_id: int, advertiser_id: str, room_id: str
+) -> dict:
+    row = db.get(LiveRecording, recording_id)
+    if row is None:
+        raise LookupError("录屏不存在")
+    matched, note, stat_date = _match_session(db, advertiser_id, room_id, row.recorded_start)
+    if not matched:
+        raise ManifestError("room_id", note)
+
+    def apply() -> None:
+        row.advertiser_id = advertiser_id
+        row.room_id = room_id
+        row.stat_date = stat_date
+        row.match_status = "matched"
+        row.match_note = "人工绑定"
+        row.updated_at = utcnow()
+
+    if not run_write(db, apply, label="录屏绑定场次"):
+        raise RuntimeError("绑定写库失败")
+    return {"id": recording_id, "matchStatus": "matched", "statDate": _iso_date(stat_date)}
+
+
+def replace_segments(db, recording_id: int, payload: dict) -> dict:
+    """外部 AI 拆解 JSON → 幂等替换（按 analysis_version 整体替换）。"""
+    row = db.get(LiveRecording, recording_id)
+    if row is None:
+        raise LookupError("录屏不存在")
+    version = str(payload.get("analysisVersion") or payload.get("analysis_version") or "").strip()
+    if not version:
+        raise ManifestError("analysisVersion", "必填（用于版本隔离，重复写同版本幂等替换）")
+    raw_segments = payload.get("segments")
+    if not isinstance(raw_segments, list):
+        raise ManifestError("segments", "必须是数组")
+    if len(raw_segments) > MAX_SEGMENTS_PER_BATCH:
+        raise ManifestError("segments", f"单次最多 {MAX_SEGMENTS_PER_BATCH} 条")
+    validated: list[dict] = []
+    for index, item in enumerate(raw_segments):
+        if not isinstance(item, dict):
+            raise ManifestError(f"segments[{index}]", "必须是对象")
+        start = _float(item.get("start_sec", item.get("start")), f"segments[{index}].start")
+        end = _float(item.get("end_sec", item.get("end")), f"segments[{index}].end")
+        if end <= start:
+            raise ManifestError(f"segments[{index}].end", "必须大于 start")
+        segment_type = str(item.get("type") or item.get("segment_type") or "other")
+        if segment_type not in SEGMENT_TYPES:
+            raise ManifestError(
+                f"segments[{index}].type", f"只支持 {'/'.join(SEGMENT_TYPES)}"
+            )
+        confidence = item.get("confidence")
+        if confidence is not None:
+            confidence = _float(confidence, f"segments[{index}].confidence")
+            if confidence < 0 or confidence > 1:
+                raise ManifestError(f"segments[{index}].confidence", "必须在 0~1")
+        tags = item.get("tags") or []
+        if not isinstance(tags, list):
+            raise ManifestError(f"segments[{index}].tags", "必须是数组")
+        validated.append(
+            {
+                "start_sec": start,
+                "end_sec": end,
+                "host_id": str(item.get("host_id") or item.get("host") or "")[:64],
+                "segment_type": segment_type,
+                "product_id": str(item.get("product_id") or item.get("productId") or "")[:64],
+                "transcript": str(item.get("transcript") or "")[:MAX_TRANSCRIPT_CHARS],
+                "tags_json": json.dumps(tags, ensure_ascii=False)[:4000],
+                "confidence": confidence,
+            }
+        )
+
+    def apply() -> None:
+        db.execute(
+            delete(LiveRecordingSegment).where(
+                LiveRecordingSegment.recording_id == recording_id,
+                LiveRecordingSegment.analysis_version == version,
+            )
+        )
+        for item in validated:
+            db.add(LiveRecordingSegment(recording_id=recording_id, analysis_version=version, **item))
+        row.analysis_version = version
+        row.status = "analyzed" if validated else "imported"
+        row.updated_at = utcnow()
+
+    if not run_write(db, apply, label="录屏片段替换"):
+        raise RuntimeError("片段写库失败")
+    return {
+        "recordingId": recording_id,
+        "analysisVersion": version,
+        "written": len(validated),
+        "status": row.status,
+    }
+
+
+def recording_summary(db, advertiser_id: str, room_id: str) -> dict:
+    """场次详情轻量字段：条数 / 最近导入时间 / 拆解状态，不读视频、不返路径。"""
+    rows = db.execute(
+        select(
+            func.count(LiveRecording.id),
+            func.max(LiveRecording.imported_at),
+        ).where(
+            LiveRecording.advertiser_id == advertiser_id,
+            LiveRecording.room_id == room_id,
+        )
+    ).one()
+    count = int(rows[0] or 0)
+    latest = rows[1]
+    statuses = set(
+        db.scalars(
+            select(LiveRecording.status).where(
+                LiveRecording.advertiser_id == advertiser_id,
+                LiveRecording.room_id == room_id,
+            )
+        ).all()
+    )
+    if "analyzed" in statuses:
+        analysis = "analyzed"
+    elif "analyzing" in statuses:
+        analysis = "analyzing"
+    elif "failed" in statuses:
+        analysis = "failed"
+    elif statuses:
+        analysis = "imported"
+    else:
+        analysis = "none"
+    return {
+        "recordingsCount": count,
+        "latestRecordingAt": _iso(latest),
+        "analysisStatus": analysis,
+    }
+
+
+def upsert_host(db, payload: dict) -> dict:
+    host_id = str(payload.get("hostId") or payload.get("host_id") or "").strip()
+    if not host_id:
+        raise ManifestError("hostId", "必填")
+    if len(host_id) > 64:
+        raise ManifestError("hostId", "最长 64")
+    row = db.get(LiveHost, host_id)
+    created = row is None
+    if row is None:
+        row = LiveHost(host_id=host_id)
+
+    def apply() -> None:
+        if created:
+            db.add(row)
+        row.name = str(payload.get("name") or "")[:128]
+        row.aliases = ",".join(_str_list(payload.get("aliases")))[:400]
+        row.advertiser_ids = ",".join(_str_list(payload.get("advertiserIds")))[:400]
+        row.enabled = bool(payload.get("enabled", True))
+        row.note = str(payload.get("note") or "")[:400]
+        row.updated_at = utcnow()
+
+    if not run_write(db, apply, label="主播台账写入"):
+        raise RuntimeError("主播写库失败")
+    return host_dto(row)
+
+
+def host_dto(row: LiveHost) -> dict:
+    return {
+        "hostId": row.host_id,
+        "name": row.name,
+        "aliases": [item for item in (row.aliases or "").split(",") if item],
+        "advertiserIds": [item for item in (row.advertiser_ids or "").split(",") if item],
+        "enabled": bool(row.enabled),
+        "note": row.note,
+        "updatedAt": _iso(row.updated_at),
+    }
+
+
+def list_hosts(db, *, enabled_only: bool = False) -> list[dict]:
+    query = select(LiveHost).order_by(LiveHost.host_id)
+    if enabled_only:
+        query = query.where(LiveHost.enabled.is_(True))
+    return [host_dto(row) for row in db.scalars(query).all()]
+
+
+def create_schedule(db, payload: dict) -> dict:
+    advertiser_id = str(payload.get("advertiserId") or payload.get("advertiser_id") or "").strip()
+    if not advertiser_id:
+        raise ManifestError("advertiserId", "必填")
+    stat_date = payload.get("date") or payload.get("statDate")
+    parsed_date = _parse_bj(stat_date)
+    if parsed_date is None:
+        raise ManifestError("date", "必填，格式 YYYY-MM-DD")
+    start = _parse_bj(payload.get("start") or payload.get("startAt"))
+    if start is None:
+        raise ManifestError("start", "必填，格式 YYYY-MM-DD HH:MM:SS（北京时间）")
+    end = _parse_bj(payload.get("end") or payload.get("endAt"))
+    if end is not None and end < start:
+        raise ManifestError("end", "不能早于 start")
+    host_id = str(payload.get("hostId") or payload.get("host_id") or "").strip()
+    source = str(payload.get("source") or "manual")
+    if source not in ("manual", "inferred"):
+        raise ManifestError("source", "只支持 manual / inferred")
+    row = LiveHostSchedule(
+        advertiser_id=advertiser_id,
+        stat_date=parsed_date.date(),
+        start_at=_to_utc(start),
+        end_at=_to_utc(end),
+        host_id=host_id[:64],
+        source=source,
+        note=str(payload.get("note") or "")[:400],
+    )
+
+    def apply() -> None:
+        db.add(row)
+
+    if not run_write(db, apply, label="主播排班写入"):
+        raise RuntimeError("排班写库失败")
+    return schedule_dto(row)
+
+
+def schedule_dto(row: LiveHostSchedule) -> dict:
+    return {
+        "id": row.id,
+        "advertiserId": row.advertiser_id,
+        "date": row.stat_date.isoformat(),
+        "start": _bj_text(row.start_at),
+        "end": _bj_text(row.end_at),
+        "hostId": row.host_id,
+        "source": row.source,
+        "note": row.note,
+    }
+
+
+def list_schedules(
+    db, advertiser_ids: list[str], start_date: date | None = None, end_date: date | None = None
+) -> list[dict]:
+    query = select(LiveHostSchedule)
+    if advertiser_ids:
+        query = query.where(LiveHostSchedule.advertiser_id.in_(advertiser_ids))
+    if start_date is not None:
+        query = query.where(LiveHostSchedule.stat_date >= start_date)
+    if end_date is not None:
+        query = query.where(LiveHostSchedule.stat_date <= end_date)
+    rows = db.scalars(
+        query.order_by(LiveHostSchedule.stat_date.desc(), LiveHostSchedule.start_at)
+    ).all()
+    return [schedule_dto(row) for row in rows]
+
+
+def write_persona(db, payload: dict) -> dict:
+    scope = str(payload.get("scope") or "").strip()
+    if scope not in PERSONA_SCOPES:
+        raise ManifestError("scope", f"只支持 {'/'.join(PERSONA_SCOPES)}")
+    scope_id = str(payload.get("scopeId") or payload.get("scope_id") or "").strip()
+    if not scope_id:
+        raise ManifestError("scopeId", "必填")
+    source = str(payload.get("source") or "ai_inferred")
+    if source not in PERSONA_SOURCES:
+        raise ManifestError("source", f"只支持 {'/'.join(PERSONA_SOURCES)}")
+    dimensions = payload.get("dimensions")
+    if not isinstance(dimensions, (dict, list)):
+        raise ManifestError("dimensions", "必须是对象或数组")
+    confidence = payload.get("confidence")
+    if confidence is not None:
+        confidence = _float(confidence, "confidence")
+        if confidence < 0 or confidence > 1:
+            raise ManifestError("confidence", "必须在 0~1")
+    row = DimPersonaProfile(
+        scope=scope,
+        scope_id=scope_id[:64],
+        source=source,
+        dimensions_json=json.dumps(dimensions, ensure_ascii=False)[:20000],
+        confidence=confidence,
+        inputs_json=json.dumps(payload.get("inputs") or {}, ensure_ascii=False)[:8000],
+        model_version=str(payload.get("modelVersion") or payload.get("model_version") or "")[:64],
+        created_at=utcnow(),
+    )
+
+    def apply() -> None:
+        db.add(row)
+
+    if not run_write(db, apply, label="画像版本写入"):
+        raise RuntimeError("画像写库失败")
+    return persona_dto(row)
+
+
+def persona_dto(row: DimPersonaProfile) -> dict:
+    return {
+        "id": row.id,
+        "scope": row.scope,
+        "scopeId": row.scope_id,
+        "source": row.source,
+        "dimensions": _json_obj(row.dimensions_json),
+        "confidence": row.confidence,
+        "inputs": _json_obj(row.inputs_json),
+        "modelVersion": row.model_version,
+        "createdAt": _iso(row.created_at),
+    }
+
+
+def latest_persona(db, scope: str, scope_id: str) -> dict | None:
+    if scope not in PERSONA_SCOPES:
+        raise ManifestError("scope", f"只支持 {'/'.join(PERSONA_SCOPES)}")
+    row = db.scalars(
+        select(DimPersonaProfile)
+        .where(DimPersonaProfile.scope == scope, DimPersonaProfile.scope_id == scope_id)
+        .order_by(DimPersonaProfile.created_at.desc(), DimPersonaProfile.id.desc())
+    ).first()
+    return persona_dto(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# 小工具
+# ---------------------------------------------------------------------------
+
+
+def _float(value, field: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise ManifestError(field, "必须是数字") from exc
+
+
+def _str_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    if isinstance(value, list):
+        return [str(item).strip() for item in value if str(item).strip()]
+    raise ManifestError("list", "必须是字符串或字符串数组")
+
+
+def _json_obj(text, default=None):
+    try:
+        return json.loads(text or "")
+    except (TypeError, ValueError):
+        return {} if default is None else default
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat(timespec="seconds") if value else None
+
+
+def _iso_date(value: date | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _bj_text(value: datetime | None) -> str:
+    return (value + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S") if value else ""
+
+
+__all__ = [
+    "MANIFEST_NAME",
+    "ManifestError",
+    "normalize_manifest",
+    "import_recording",
+    "import_plugin_zip",
+    "scan_import_dir",
+    "parse_plugin_filename",
+    "list_recordings",
+    "recording_dto",
+    "get_recording",
+    "match_recording",
+    "replace_segments",
+    "recording_summary",
+    "upsert_host",
+    "list_hosts",
+    "create_schedule",
+    "list_schedules",
+    "write_persona",
+    "latest_persona",
+    "sha256_file",
+]
