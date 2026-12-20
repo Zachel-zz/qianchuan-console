@@ -118,7 +118,8 @@
 - 场次发现：`GET /open_api/v1.0/qianchuan/today_live/room/get/`（列表，`date_time` 支持历史回溯）+ `room/detail/get`（实际开播/下播时间，用户已核对与千川后台一致）。v3 `report/live_room/analysis/get` 属巨量引擎接口，千川应用无权限（40002），已停用。
 - 场次指标：`GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/`，`room_id` 来自 today_live，`start_time`=开播、`end_time`=下播（FINISH 用平台 `end_time`，在播用 now），`data_period=OVER_ALL_DATA`，metrics 为 `stat_cost_for_roi2` / `total_pay_order_gmv_for_roi2` / `total_prepay_and_pay_order_roi2`，单位元。
 - **实测事实（2026-12-20，用户运行机探针）**：`report/uni_promotion/config/get` 五个 topic 的 `dimensions` 里**没有任何 `room_id`**（只有 `room_name` / `anchor_show_id` / `anchor_id` / `range_stat_time_hour` / `stat_time_day` 等）。因此 B 的 `dimension_data/room/get` 传 `room_id` 返回 1 行全 0，且 `ALL_DATA / OVER_ALL_DATA / UNI_DATA` 三档对 7 场历史场次全部 `zero_cost`：**不是字段名错、不是分区值错，是该维度不被支持**。**结论：uni_promotion 不能按 room_id 取场次级指标**，不要继续在 room_id 上换字段重试。
-- 替代路径（`report/uni_promotion/data/get` + `room_name` / `anchor_show_id` / `stat_time_day` / `range_stat_time_hour`）只在探针里试，拿到非 0 前**不写场次指标**：`room_name` 可能串场、`anchor_show_id` 是账号级、日/小时是账号对照，都不能直接当本场值。
+- 替代路径（`report/uni_promotion/data/get` + `room_name` / `anchor_show_id` / `stat_time_day` / `range_stat_time_hour`）只在探针里试，拿到非 0 前**不写场次指标**：`room_name` 可能串场、`anchor_show_id` 是账号级、日/小时是账号对照，都不能直接当本场值。2026-12-20 20:55 复测时该段因探针脚本 `NameError` 未跑出 totals（已修），**尚无「乘方是否有场次级非 0」的结论**；生产维持本地小时快照估算。
+- `report/today_live/room/data/get` 的 `order_by` 实测：省略 → `required`；字符串数组 → `Field must be set to object`；对象数组但字段不在 metrics 内 → 「排序字段未在指标或维度中传入」。必须用本主题声明指标做对象数组排序字段；`ROOM_PRODUCT_LIST` 维度禁止传 `room_id`。
 - 因此场次 DTO 增加 `metricsStatus`：`nonzero`（可直接用）/ `zero_cost`（有行但全 0，不当真实 0）/ `no_rows`（无事实行或 0 行）/ `error`（报错或无权限）。只有 `nonzero` 返回数值，其余返回 `null`（前端显示「—」），原始 0 值保留在 `platformRaw` 作为证据。
 - 平台指标不可用时，列表与详情给本地小时快照估算并标 `estimate=true` / `estimateSource=hour_bucket_sum`，绝不静默填 0；小时桶归因口径不变。
 - 重复拉取保护：若本次 B 返回全 0 而库里已有非 0 值，保留上次非 0 值（`pull_error` 记 `zero_cost`），避免一次抖动把历史数据擦成 0。
@@ -145,9 +146,9 @@
 **人群口径**：`CITY`/`GENDER`/`AGE` × `ENTER`/`PAY`，落 `fact_live_room_audience`（唯一键 `advertiser_id + room_id + stat_date + dimension + action_event + value_label`），每次拉取覆盖为**最新快照**并记 `captured_at`；占比按同一维度同一事件的合计现算（不落库，避免不同快照混算）。
 
 **可用性状态（绝不用 0 补）**：`dim_live_room_session` 增加 `products_status` / `audience_status`，取值 `not_pulled` / `ok` / `empty` / `unavailable` / `error`：
-- **直播中快照（2026-12-20 新增）**：`product_list` / `room/user` 只有直播中（及当日）可采，已下播场次实测返回 0 行；因此调度对 `room_status=LIVING` 的当日场次**每 5 分钟**抓一次商品与人群，落现有 `fact_live_session_product` / `fact_live_room_audience`（不新建表），下播后不再请求、保留最后一次快照（`productsStatus=ok`，`note=已下播，保留最后一次直播中快照`）。
+- **直播中快照（2026-12-20 新增）**：`product_list` / `room/user` 只对当日开放，已下播场次实测返回 0 行；因此调度对 `room_status=LIVING` 的当日场次**每 5 分钟**抓一次商品与人群，落现有 `fact_live_session_product` / `fact_live_room_audience`（不新建表），下播后不再请求、保留最后一次快照（`productsStatus=ok`，`note=已下播，保留最后一次直播中快照`）。**注意：2026-12-20 20:55 复测的 4 场 LIVING 仍全部 0 行**，「仅直播中可采」未证实，快照保留但不能承诺一定有数据。
 - 历史场次：商品按用户要求「也试一次并记录是否返回」——首次（`not_pulled`）对历史 `room_id` 调一次 `product_list`，返回商品则按实测入库（`products_note` 记「实测可返回」），不返回则 `unavailable` 并记「已实测一次」，之后不再重复打平台；人群直接 `unavailable`（`room/user` 无日期参数）。两种情况下详情都是 `productsAvailable=false` / `audienceAvailable=false`，不会用 0 补；
-- 平台返回 0 行：`empty`，文案明确「平台返回 0 行；该场已结束，商品/人群仅直播中可采…不计为 0」，不显示成「0 个商品 / 0 人」；调用失败：`error` 并保留 `code` / `message` / `request_id`。
+- 平台返回 0 行：`empty`，文案明确「平台返回 0 行；该场已结束，商品/人群明细可能仅直播中可采…不计为 0」，不显示成「0 个商品 / 0 人」；调用失败：`error` 并保留 `code` / `message` / `request_id`。
 
 **调用约束**：只有当日（北京）场次才拉；详情页按需补齐（同场次 single-flight + 300 秒 TTL）；调度在每 30 分钟的「今日」相位里补齐当日场次，另对 `LIVING` 场次每 5 分钟抓一次快照；均按账户串行、商品与人群之间 0.2 秒间隔，与直播大屏按账户刷新共用全局并发上限。
 

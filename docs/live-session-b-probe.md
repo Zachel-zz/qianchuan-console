@@ -11,9 +11,15 @@
 
 1. `uni_promotion` 五个 topic 的 `dimensions` **都没有 `room_id`** → B 按 `room_id` 取场次指标不可得，
    `zero_cost` 不是「当天没投放」，是维度不被支持；场次消耗/GMV 继续用本地小时快照估算并标 `estimate`。
+   12-19 场次 `7720982503498435362` 三档 `data_period` 均返回 1 行全 0，本地估算 2664.59 元。
 2. 人群 `dimension=["CITY"]` 被接受（标量被 40000 拒）；已下播场次返回 0 行。
-3. 商品 `fields` 必填；已下播场次 0 行 → **仅直播中可采**，因此 `LIVING` 场次每 5 分钟抓快照。
-4. 直播大屏 `order_by` 裸字符串被 40000 拒；`ROOM_PRODUCT_LIST` 禁止传 `room_id`。
+3. 商品 `fields` 必填；已下播场次 0 行。**2026-12-20 20:55 复测的 4 场 LIVING 场次商品/人群仍全部 0 行**，
+   因此「仅直播中可采」尚未证实；5 分钟快照保留，但不能再把它当必然能取到数据。
+4. 直播大屏 `order_by`：省略报 `required`、字符串数组报 `Field must be set to object`、
+   对象数组若字段不在本次 metrics/dimensions 里报「排序字段未在指标或维度中传入」；
+   必须用**本主题声明的指标**做对象数组排序字段。
+5. B 的 `room_name` 等替代策略在本次输出中因探针脚本 `NameError`（`live_analysis_service` 未导入）
+   未跑出任何 totals；已修，需复跑后才能下「乘方是否有场次级非 0」的结论。
 
 ## 1. 运行步骤（Windows 运行机）
 
@@ -91,6 +97,8 @@
 - `rows=0` 标 `empty`，文案「平台返回 0 行；该场已结束，人群明细可能仅直播中可采…不计为 0 人」。
 - 商品：`fields` 必填（不带 fields 报 `code=40000 fields: parameter "fields" is required, but missing`），
   **已删除「去掉 fields 重试」**，同步只带 fields 打一次；已结束场次 0 行按「仅直播中可采」提示。
+  注意：2026-12-20 20:55 复测的 4 场 LIVING 也全部 0 行（见 3.8），该提示只是保守措辞，
+  **不代表直播中一定能采到**。
 
 ## 3.6 B 换路径：uni_promotion 没有 room_id 维度（2026-12-20 实测）
 
@@ -129,8 +137,42 @@ range_stat_time_hour, room_icon, room_name, stat_time_day, ...
   （`code=40000 数据主题【直播间商品列表】的维度字段禁止传入room_id`）。
 
 `data/get` 的 `order_by` 三种形状由探针逐个打：省略 / 字符串数组 / 对象数组；同时打印
-`code / count / request_id / data_keys / 首条 sample`。原请求 `order_by=stat_cost`（裸字符串）
-被 `code=40000 order_by: error unmarshaling parameter "order_by"` 拒绝，以探针结果固定形状。
+`code / count / request_id / data_keys / 首条 sample / 实际参数`。实测三种里只有对象数组形状正确，
+且排序字段必须是本主题 metrics/dimensions 内的字段（见 3.8）；裸字符串与字符串数组都会被 40000 拒。
+
+## 3.8 2026-12-20 20:55 复测：修正探针本身的问题
+
+这次输出的两处「旧参数」不是生产代码，而是探针脚本里残留的旧函数：
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `today_live/room/data/get` 仍传 `dimensions=["room_id"]`、旧 metrics、`order_by` 字符串 | `_print_today_room_report` 旧函数硬编码 `room_id`，且从 config 节点名（`board_traffic_source`/`board_product_list`）匹配不到 `ROOM_FLOW_PERFORMANCE`/`ROOM_PRODUCT_LIST`，退回旧候选指标 | 已删除该旧函数；统一走 `live_audience_service.probe_room_board`（config 声明维度 + 3 种 order_by + 实际参数） |
+| 替代路径只打「没有可用的对照场次，未调用」 | 账户 2 没有 12-19 固定对照场次 | 已加回退：无固定对照时取本地当天（优先 LIVING）最近一场，仍打印窗口 |
+| 账户 1 替代路径报 `name 'live_analysis_service' is not defined` | 脚本导入别名是 `svc` | 已改为 `svc.probe_room_metric_dimensions` |
+
+本次 order_by 实测（account 1750433182156815，room 7721351848728267560）：
+
+| 形状 | 返回 |
+|---|---|
+| 省略 | `40000 order_by: parameter "order_by" is required, but missing` |
+| 字符串数组 | `40000 order_by: 0: Field must be set to object` |
+| 对象数组（`stat_cost`） | `40000 排序字段(stat_cost)未在指标或维度中传入` |
+
+→ 形状应是**对象数组**，但字段必须是本主题 metrics/dimensions 里的字段（flow 用
+`total_live_watch_cnt_flow_ecom`，product 用 `live_cost_per_product`）；产品主题的
+dimensions 仍不能带 `room_id`。
+
+**商品/人群复测**（同一时间窗，多场均为 `LIVING`）：
+
+| room_id | 平台状态 | `room/user`（CITY:ENTER） | `product_list`（带 fields） |
+|---|---|---|---|
+| 7721351848728267560 | LIVING 19:50 | `code=0 rows=0` | `code=0 count=0` |
+| 7721338175997627178 | LIVING 18:56 | `code=0 rows=0` | `code=0 count=0` |
+| 7721355305740765952 | LIVING 20:03 | `code=0 rows=0` | `code=0 count=0` |
+| 7721344654611860274 | LIVING 19:21 | `code=0 rows=0` | `code=0 count=0` |
+
+结论：这两个接口对这些账户/场次在**直播中同样返回 0 行**，「仅直播中可采」不成立或不是唯一条件；
+不能推断成 0 个商品/0 人。5 分钟快照保留（无害），但要等有数据的账户/场次才能验证。
 
 ## 4. 边界（不得违反）
 

@@ -544,166 +544,6 @@ def _get_with_order_by(
     return None, last_error, last_shape, last_params
 
 
-def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: date) -> dict:
-    """report/today_live/room/{config,data}/get：今日本场指标可用性。
-
-    config 用 data_topics（JSON 数组）并紧凑打印声明（不打印 filter_config）；
-    data 用 data_topic（单个）+ dimensions/metrics/filters/时间窗/page/page_size，
-    order_by 两种形状都试并打印被接受的形状；metrics 优先用 config 声明里存在的字段。
-    """
-    out = {
-        "roomId": room_id,
-        "available": False,
-        "field": "",
-        "cost": "",
-        "message": "",
-        "configCode": None,
-        "configMessage": "",
-        "declared": {},
-        "topics": [],
-    }
-    start_text = f"{day.isoformat()} 00:00:00"
-    end_text = svc.bj_now().strftime("%Y-%m-%d %H:%M:%S")
-    config_params = {
-        "advertiser_id": advertiser_id,
-        "room_id": room_id,
-        # 千川风格：数组用 JSON 字符串传，字段名是复数 data_topics
-        "data_topics": json.dumps(TODAY_ROOM_CONFIG_TOPICS),
-    }
-    print(f"\n--- report/today_live/room/config/get  room_id={room_id} ---")
-    print(f"请求参数：{json.dumps(config_params, ensure_ascii=False)}")
-    config_body, config_error = material_board_service._get(
-        TODAY_ROOM_CONFIG_PATH, config_params, token, retries=1, ttl=0
-    )
-    if config_body is None:
-        print(f"调用失败：{config_error or '未知错误'}")
-        out["message"] = config_error or ""
-    else:
-        out["configCode"] = config_body.get("code")
-        out["configMessage"] = str(config_body.get("message") or "")
-        print(f"code={out['configCode']} message={out['configMessage']}")
-        declared: dict[str, dict] = {}
-        for topic, node in _walk_topic_nodes(config_body.get("data") or config_body):
-            if topic not in declared:
-                declared[topic] = _compact_decl(node)
-        out["declared"] = declared
-        if declared:
-            print("config 声明（紧凑，只打 dimensions/metrics/query_limit）：")
-            _print_compact_topics(declared)
-        else:
-            data = config_body.get("data")
-            keys = sorted(str(key) for key in data.keys()) if isinstance(data, dict) else []
-            print(f"  未解析到 data_topic 声明；data 顶层 keys={keys}")
-            print("  原始返回（前 1500 字符，仅用于排查结构）：")
-            print(_dump(config_body, 1500))
-    for topic in TODAY_ROOM_TOPICS:
-        compact = out["declared"].get(topic) or {}
-        declared_metrics = [
-            str(item.get("field") or "") for item in compact.get("metrics") or []
-        ]
-        metrics = [field for field in TODAY_ROOM_METRICS if field in declared_metrics]
-        metric_source = "config 声明"
-        if not metrics:
-            # 声明里没有我们的候选字段（或没解析到声明）：退回候选清单，并明确标注
-            metrics = list(TODAY_ROOM_METRICS)
-            metric_source = "config 未声明/未解析到候选字段，退回候选清单"
-        params = {
-            "advertiser_id": advertiser_id,
-            "room_id": room_id,
-            "data_topic": topic,
-            "dimensions": json.dumps(TODAY_ROOM_DIMENSIONS),
-            "metrics": json.dumps(metrics),
-            "filters": json.dumps(TODAY_ROOM_FILTERS),
-            "start_time": start_text,
-            "end_time": end_text,
-            "page": 1,
-            "page_size": 10,
-        }
-        print(f"\n--- report/today_live/room/data/get  data_topic={topic} ---")
-        print(f"metrics 来源：{metric_source}；metrics={metrics}")
-        body, error, shape, sent = _get_with_order_by(
-            TODAY_ROOM_DATA_PATH,
-            params,
-            token,
-            metrics[0] if metrics else "stat_cost",
-        )
-        print(f"order_by 形状={shape or '未试成'}；实际请求参数：{json.dumps(sent, ensure_ascii=False)}")
-        info = {
-            "topic": topic,
-            "code": None,
-            "message": "",
-            "rows": 0,
-            "fields": [],
-            "positive": False,
-            "positiveField": "",
-            "positiveValue": "",
-            "metrics": metrics,
-            "metricSource": metric_source,
-            "orderByShape": shape,
-            "accepted": False,
-        }
-        if body is None:
-            print(f"调用失败：{error or '未知错误'}")
-            info["message"] = error or ""
-            out["message"] = error or out["message"]
-            out["topics"].append(info)
-            continue
-        info["code"] = body.get("code")
-        info["message"] = str(body.get("message") or "")
-        info["accepted"] = int(body.get("code") or 0) == 0
-        print(f"code={info['code']} message={info['message']}")
-        rows = _rows_of(body)
-        info["rows"] = len(rows)
-        print(f"返回行数={len(rows)}")
-        for row in rows[:3]:
-            if not isinstance(row, dict):
-                continue
-            fields = sorted(str(key) for key in row.keys())
-            info["fields"] = fields
-            print("  字段名：{}".format(", ".join(fields)))
-            print("  数据：{}".format(_dump(row, 1500)))
-            for field in (
-                "stat_cost",
-                "stat_cost_for_roi2",
-                "luban_live_pay_order_gmv",
-                "total_pay_order_gmv_for_roi2",
-                "ad_live_prepay_and_pay_order_gmv_roi",
-                "total_prepay_and_pay_order_roi2",
-            ):
-                value = _num(row.get(field))
-                if value is not None and value > 0 and not info["positive"]:
-                    info.update(
-                        {"positive": True, "positiveField": field, "positiveValue": value}
-                    )
-        print("原始返回（前 3000 字符）：")
-        print(_dump(body, 3000))
-        out["topics"].append(info)
-        if info["positive"] and not out["available"]:
-            out["available"] = True
-            out["field"] = info["positiveField"]
-            out["cost"] = info["positiveValue"]
-    evidence = "；".join(
-        "{}: code={} 行数={} {}".format(
-            item["topic"],
-            item["code"] if item["code"] is not None else "调用失败",
-            item["rows"],
-            "命中 {}={}".format(item["positiveField"], item["positiveValue"])
-            if item["positive"]
-            else "无 >0 指标（{}）".format(item["message"] or "字段缺失或全 0"),
-        )
-        for item in out["topics"]
-    )
-    print(
-        "\n今日场次指标结论：{}（依据：{}）".format(
-            f"可用，字段 {out['field']}={out['cost']}"
-            if out["available"]
-            else "未拿到可用指标",
-            evidence or "无返回",
-        )
-    )
-    return out
-
-
 def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> dict:
     """report/live/get：今日直播日聚合，只请求最小字段 stat_cost。
 
@@ -1223,8 +1063,40 @@ def _print_b_dimension_alternatives(
 ) -> dict:
     """B 换路径：用 config 声明里的 room_name / anchor_show_id / 日 / 小时维度重试。"""
     print("\n--- 替代路径 report/uni_promotion/data/get（声明维度，非 room_id） ---")
+    if target is None and db is not None:
+        # 没有固定历史对照场次时，退回本地当天（优先 LIVING）最近一场，
+        # 保证每个账户都能跑出逐策略 totals，而不是一句「未调用」。
+        row = db.scalars(
+            select(DimLiveRoomSession)
+            .where(
+                DimLiveRoomSession.advertiser_id == advertiser_id,
+                DimLiveRoomSession.room_id != "",
+            )
+            .order_by(
+                (DimLiveRoomSession.room_status == "LIVING").desc(),
+                DimLiveRoomSession.room_start_at.desc(),
+            )
+        ).first()
+        if row is not None:
+            start_local_raw = row.room_start_at
+            if start_local_raw is not None:
+                start_local_raw = start_local_raw + timedelta(hours=8)
+            end_local_raw = row.room_end_at
+            if end_local_raw is not None:
+                end_local_raw = end_local_raw + timedelta(hours=8)
+            target = {
+                "room_id": row.room_id,
+                "day": row.stat_date,
+                "start_time": start_local_raw.strftime("%Y-%m-%d %H:%M:%S")
+                if start_local_raw
+                else "",
+                "end_time": end_local_raw.strftime("%Y-%m-%d %H:%M:%S")
+                if end_local_raw
+                else "",
+            }
+            print(f"  （无固定对照场次，回退本地场次 room_id={row.room_id} status={row.room_status}）")
     if target is None:
-        print("  没有可用的对照场次，未调用")
+        print("  没有可用的对照场次（本地也没有该账户场次），未调用")
         return {"roomId": "", "strategies": []}
     room_id = str(target.get("room_id") or "")
     day = target.get("day") or svc.bj_now().date()
@@ -1246,7 +1118,7 @@ def _print_b_dimension_alternatives(
         f"  room_id={room_id} 窗口={start_local}~{end_local} "
         f"room_title={room_title or '（本地无）'} aweme_id={aweme_id or '（本地无）'}"
     )
-    results = live_analysis_service.probe_room_metric_dimensions(
+    results = svc.probe_room_metric_dimensions(
         advertiser_id, room_id, room_title, aweme_id, start_local, end_local, token
     )
     for item in results:
@@ -1606,6 +1478,7 @@ def _print_extras_probe(
         )
         if item.get("sample"):
             print(f"    sample={item['sample']}")
+        print(f"    实际参数={json.dumps(item.get('params') or {}, ensure_ascii=False)}")
     print("  大屏判断：order_by 三种形状里被接受的那个即固定形状；ROOM_PRODUCT_LIST 不传 room_id。")
     return {
         "roomId": room_id,
@@ -1820,12 +1693,17 @@ def _probe_account(
         room_id = str(target_row.get("room_id") or "")
         detail = details.get(room_id) or {}
         result["platformStart"] = detail.get("start") or str(target_row.get("start_time") or "")
-        # 今日本场消耗/GMV/ROI：config/data 参数修正后是否可用
-        room_report = _print_today_room_report(advertiser_id, room_id, token, day)
-        result["todayMetricAvailable"] = bool(room_report["available"])
-        result["todayMetricCost"] = room_report["cost"]
-        result["todayMetricField"] = room_report["field"]
-        result["roomReport"] = room_report
+        # 今日本场消耗/GMV/ROI：旧的 data/get（dimensions=["room_id"] + 旧 metrics）
+        # 已废弃——config 声明里没有 room_id，且排序字段必须在 metrics 内。
+        # 统一看后面的 room/data 参数探针（config 维度 + 三种 order_by）。
+        result["todayMetricAvailable"] = False
+        result["todayMetricCost"] = ""
+        result["todayMetricField"] = ""
+        result["roomReport"] = {
+            "roomId": room_id,
+            "available": False,
+            "message": "改走 config 声明维度探针；ROOM_FLOW_PERFORMANCE 不传 room_id",
+        }
 
     # 8.1) 场次画像参数探针：dimension 形状 + product_list 带/不带 fields
     extras_room = (extras_room_id or "").strip()
@@ -1839,6 +1717,20 @@ def _probe_account(
         result["extrasProbe"] = _print_extras_probe(
             advertiser_id, extras_room, token, details.get(extras_room) or {}
         )
+        board = (result["extrasProbe"] or {}).get("roomBoard") or []
+        flow_ok = [
+            item
+            for item in board
+            if item.get("case") == "flow" and item.get("accepted") and item.get("count")
+        ]
+        if flow_ok:
+            result["todayMetricAvailable"] = True
+            result["roomReport"] = {
+                "roomId": extras_room,
+                "available": True,
+                "message": "ROOM_FLOW_PERFORMANCE 用声明维度返回了数据",
+                "count": flow_ok[0].get("count"),
+            }
     else:
         result["extrasProbe"] = {}
 

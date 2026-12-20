@@ -75,51 +75,63 @@ def test_get_with_order_by_falls_back_to_string_shape(monkeypatch):
     assert len(calls) == 2
 
 
-def test_today_room_report_uses_declared_metrics_and_order_by(monkeypatch):
-    sent_data_params = []
+def test_b_alternatives_fall_back_to_local_session(monkeypatch):
+    """没有固定 12-19 对照场次时，自动取本地场次并打印四种策略。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
 
-    def fake_get(path, params, token, retries=1, ttl=None):
-        if path == probe.TODAY_ROOM_CONFIG_PATH:
-            return (
-                {
-                    "code": 0,
-                    "data": {
-                        "data_topics": [
-                            {
-                                "data_topic": "ROOM_FLOW_PERFORMANCE",
-                                "dimensions": [{"field": "room_id", "name": "直播间ID"}],
-                                "metrics": [
-                                    {"field": "stat_cost", "name": "消耗", "unit": "元"}
-                                ],
-                                "query_limit": {"max_metrics": 10},
-                                "filter_config": {"range_values": [{"a": 1}]},
-                            }
-                        ]
-                    },
-                },
-                "",
-            )
-        sent_data_params.append(dict(params))
-        if params.get("order_by", "").startswith("["):
-            return None, 'code=40000 order_by: parameter "order_by" is required, but missing'
-        return {"code": 0, "data": {"rows": [{"stat_cost": 12.3}]}}, ""
+    import app.models  # noqa: F401
+    from app.db.base import Base
+    from app.models.live_analysis import DimLiveRoomSession
 
-    monkeypatch.setattr(probe.material_board_service, "_get", fake_get)
-    out = probe._print_today_room_report("1001", "room-1", "t", date(2026, 12, 20))
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    db.add(
+        DimLiveRoomSession(
+            advertiser_id="1001",
+            room_id="room-local",
+            stat_date=date(2026, 12, 19),
+            room_status="FINISH",
+            room_title="秋冬年终狂欢季火热进行中",
+            aweme_id="2458160859451767",
+            room_start_at=datetime(2026, 12, 19, 11, 55, 31),
+            room_end_at=datetime(2026, 12, 19, 16, 38, 39),
+        )
+    )
+    db.commit()
+    captured: dict = {}
 
-    assert out["declared"]["ROOM_FLOW_PERFORMANCE"]["dimensions"][0]["field"] == "room_id"
-    assert out["available"] is True
-    assert out["field"] == "stat_cost"
-    # 每个 topic 两次调用：数组对象被拒 → 字段名字符串被接受
-    # metrics 只保留 config 声明里存在的（ROOM_PRODUCT_LIST 无声明则退回候选清单）
-    flow = [item for item in sent_data_params if item["data_topic"] == "ROOM_FLOW_PERFORMANCE"]
-    assert len(flow) == 2
-    assert flow[0]["order_by"].startswith("[")
-    assert flow[-1]["order_by"] == "stat_cost"
-    assert json.loads(flow[-1]["metrics"]) == ["stat_cost"]
-    assert flow[-1]["page"] == 1
-    assert flow[-1]["page_size"] == 10
-    assert out["topics"][0]["orderByShape"] == "字段名字符串"
+    def fake_probe(advertiser_id, room_id, room_title, aweme_id, start_local, end_local, token):
+        captured.update(
+            room_id=room_id,
+            room_title=room_title,
+            aweme_id=aweme_id,
+            start_local=start_local,
+            end_local=end_local,
+        )
+        return [
+            {
+                "strategy": "room_name",
+                "dimensions": ["room_name"],
+                "filters": [],
+                "status": "zero",
+                "code": 0,
+                "rows": 1,
+                "totals": {"stat_cost": 0},
+                "requestId": "rid",
+                "note": "",
+            }
+        ]
+
+    monkeypatch.setattr(probe.svc, "probe_room_metric_dimensions", fake_probe)
+    out = probe._print_b_dimension_alternatives(db, "1001", None, "t")
+    assert out["roomId"] == "room-local"
+    assert out["strategies"][0]["strategy"] == "room_name"
+    # 本地存 UTC，探针按北京时间打印窗口（+8h）
+    assert captured["start_local"] == datetime(2026, 12, 19, 19, 55, 31)
+    assert captured["end_local"] == datetime(2026, 12, 20, 0, 38, 39)
+    assert captured["room_title"] == "秋冬年终狂欢季火热进行中"
 
 
 def test_b_data_period_variants_reports_three_periods(monkeypatch):

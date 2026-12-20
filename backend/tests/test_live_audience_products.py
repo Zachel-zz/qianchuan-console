@@ -429,12 +429,20 @@ def test_probe_room_board_order_by_shapes(monkeypatch):
 
     def fake_get(path, params, token, retries=0, max_wait=None, ttl=None):
         calls.append(dict(params))
-        if params.get("order_by") == json.dumps(["stat_cost"]):
+        order_by = params.get("order_by")
+        if order_by is None:
             return (
                 None,
-                'code=40000 order_by: error unmarshaling parameter "order_by" '
-                "request_id=rid-order",
+                'code=40000 order_by: parameter "order_by" is required, but missing '
+                "request_id=rid-order-missing",
             )
+        if order_by is not None and isinstance(json.loads(order_by), list):
+            parsed = json.loads(order_by)
+            if parsed and isinstance(parsed[0], str):
+                return (
+                    None,
+                    'code=40000 order_by: 0: Field must be set to object request_id=rid-order',
+                )
         return {"code": 0, "data": {"rows": [{"product_id": "1"}]}}, ""
 
     monkeypatch.setattr(live_audience_service.material_board_service, "_get", fake_get)
@@ -443,10 +451,17 @@ def test_probe_room_board_order_by_shapes(monkeypatch):
     )
     assert len(results) == 6
     assert {item["orderByShape"] for item in results if item["accepted"]} == {
-        "omitted",
-        "object_array",
+        "object_array"
     }
     assert all("room_id" not in item["params"]["dimensions"] for item in results)
+    assert {
+        item["params"]["order_by"]
+        for item in results
+        if item["orderByShape"] == "object_array"
+    } == {
+        json.dumps([{"type": 2, "field": "total_live_watch_cnt_flow_ecom"}]),
+        json.dumps([{"type": 2, "field": "live_cost_per_product"}]),
+    }
 
 
 def test_capture_living_extras_only_touches_living(db, monkeypatch):

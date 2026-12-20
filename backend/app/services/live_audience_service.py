@@ -194,7 +194,9 @@ def fetch_room_products(advertiser_id: str, room_id: str, token: str) -> dict:
     运行机 2026-12-20 实测：`fields` 必填（不带 fields 报
     `code=40000 fields: parameter "fields" is required, but missing`），
     所以这里始终带 fields，不再做「去掉 fields 重试」——那只会多打一次 40000。
-    0 行的含义由调用方按场次状态区分（直播中 / 已下播仅直播中可采）。
+    0 行的含义由调用方按场次状态区分（直播中 / 已下播）。
+    2026-12-20 20:55 实测 4 场 LIVING 也返回 0 行，因此「仅直播中可采」只是
+    保守说明，不能当作直播中一定有数据。
     """
     rows: list[dict] = []
     pagination_error = ""
@@ -471,13 +473,17 @@ def probe_room_board(
             ],
         ),
     ]
-    shapes = [
-        ("omitted", None),
-        ("string_array", json.dumps(["stat_cost"])),
-        ("object_array", json.dumps([{"type": 2, "field": "stat_cost"}])),
-    ]
     results: list[dict] = []
     for case_name, topic, dimensions, metrics in cases:
+        # order_by 排序字段必须出现在本次 metrics/dimensions 里（平台实测：
+        # 传 stat_cost 会报「排序字段(stat_cost)未在指标或维度中传入」），
+        # 所以用该主题声明的第一个指标。
+        order_field = metrics[0]
+        shapes = [
+            ("omitted", None),
+            ("string_array", json.dumps([order_field])),
+            ("object_array", json.dumps([{"type": 2, "field": order_field}])),
+        ]
         for shape_name, order_by in shapes:
             params = {
                 "advertiser_id": advertiser_id,
@@ -846,12 +852,12 @@ def _empty_products_message(ended: bool) -> str:
     """商品 0 行的说明：区分「本场已结束」与「直播中确实 0 个商品」。
 
     `product_list` 属于 today_live 族、没有 date_time，运行机 2026-12-20 实测
-    已下播场次（18:42 结束，19:02 查询）仍返回 0 行，而 `fields` 必填已确认；
-    因此这里把「已结束 0 行」明确写成仅直播中可采，不能读成 0 条商品。
+    已下播场次（18:42 结束，19:02 查询）返回 0 行；20:55 复测的 4 场 LIVING
+    同样返回 0 行，所以「仅直播中可采」只是保守提示，不保证直播中有数据。
     """
     if ended:
         return (
-            "平台返回 0 行；该场已结束，商品明细仅直播中可采"
+            "平台返回 0 行；该场已结束，商品明细可能仅直播中可采"
             "（product_list 无 date_time，历史不可回补），不计为 0 条商品记录"
         )
     return "平台返回 0 个商品（直播中）"
