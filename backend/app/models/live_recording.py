@@ -27,7 +27,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.clock import utcnow
 from app.db.base import Base
 
-RECORDING_SOURCES = ("plugin_brandbai", "manual", "obs")
+RECORDING_SOURCES = ("plugin_brandbai", "plugin_brandbai_live", "manual", "obs")
 RECORDING_STATUSES = ("imported", "analyzing", "analyzed", "failed")
 MATCH_STATUSES = ("matched", "unmatched")
 ASSET_TYPES = ("video", "comments", "online_count", "product_zip")

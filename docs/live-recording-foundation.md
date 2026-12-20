@@ -14,7 +14,7 @@
 | `live_host_schedule` | 主播排班 | `advertiser_id + stat_date + start_at + host_id` |
 | `dim_persona_profile` | 人群画像版本（同 scope 多版本，读最新） | 无唯一键，按 `created_at` 取最新 |
 
-- `source`：`plugin_brandbai` / `manual` / `obs`
+- `source`：`plugin_brandbai` / `plugin_brandbai_live`（直播采集助手资料包）/ `manual` / `obs`
 - `status`：`imported` / `analyzing` / `analyzed` / `failed`
 - `match_status`：`matched` / `unmatched`（拿不到 `room_id` 时进 unmatched，等人工绑定）
 - 老库升级：启动时 `create_all` 自动补新表；`dim_live_room_session` 等已有表的新列走 `init_db._EXTRA_COLUMNS` 的 `ALTER TABLE ADD COLUMN`。
@@ -95,6 +95,90 @@
   `{"status": "skipped", "reason": "文件名不含 advertiser_id，需人工指定账户后导入"}`；
 - 即使给了账户，也因为没有 room_id 而进 `match_status=unmatched`，需人工 `POST /{id}/match`；
 - 录屏本体（BrandBAI 直播采集助手）的产物结构尚未核实，**只支持 manifest**，不猜。
+
+## 4.1 插件适配：BrandBAI 直播采集助手 v0.22.17（`source=plugin_brandbai_live`）
+
+> 依据：用户上传的 `直播采集助手.zip` 内 `BrandBAI直播采集助手Skill_0.22.17.zip` 的
+> `references/recording-bundle-contract.md`、`scripts/recording_bundle.py`、
+> `recorder_core.py`、`export_naming.py`、`interaction_export.py`、`browser_delivery.py`。
+> **只读源码，未改插件**；压缩包内**没有真实产物样例目录**，下列结构按源码固化，标注「未实测」。
+
+### 实际产物：一个录制任务一个 ZIP
+
+浏览器下载名（`recording_bundle.recording_filename`）：
+
+```
+抖音_<直播间名称>_直播记录_YYYY-MM-DD_HH-mm-ss.zip
+```
+
+内部结构（`recording_bundle.py` 常量 + `write_bundle_guide` + `interaction_export.py`）：
+
+```
+00_直播记录说明.md                 阅读入口
+02_录屏说明与完整性.md             录制完整性说明
+03_直播录屏/                       视频与源文件
+    <package_name>_片段_001.ts      FFmpeg 分片
+    <package_name>_片段_002.ts
+    <package_name>_片段.mp4         合并后的可播副本
+04_商品资料.md                     页面原始观察（兼容视图）
+05_直播互动/
+    直播互动记录.csv / .md          评论与采集状态
+    完整性.json                     含 task_started_at、全类型计数
+06_弹窗商品/
+    弹窗商品记录.json               本场弹窗商品结构化记录
+    本场弹窗商品概览.md / 弹窗时间记录.md|.csv / 缩略图保存说明.md
+07_直播指标/
+    页面指标记录.csv                页面瞬时人数、点赞、榜单
+data/
+    export_<session_id>.json        export_id / package_name / shop_name / source_room_url / observed_at
+    events.jsonl                    recording_started / recording_stopped 等事件
+    room_metrics.jsonl              无浏览器轮询的在线人数快照
+    sessions.jsonl / tasks.jsonl / segments.jsonl / gaps.jsonl
+```
+
+`package_name`（`export_naming.export_info('recording')`）：
+
+```
+抖音_<店铺名>_R<web_rid>_直播录制_<YYYYMMDD-HHMMSS>_B<batch12>
+```
+
+### 关键事实：包里没有 room_id / advertiser_id
+
+- 只有抖音 `web_rid`（`export_*.json` 的 `source_room_url` 路径数字，或文件名里的 `_R<rid>_`）；
+- 没有任何千川 `room_id`、`advertiser_id` 字段（全仓 grep 仅 `live_web_rid` / `room_url`）；
+- 时间是**任务墙钟**（`events.jsonl` 的 `recording_started`，合同明确「包含准备时间，未与视频逐帧校准」）。
+
+### 适配器行为
+
+| 场景 | 结果 |
+|---|---|
+| `POST /live-recordings/import-path` 传资料包目录 / ZIP，且带 `advertiserId` + `roomId` | `matchStatus=matched`，`statDate` 取该场次开播日 |
+| 只给目录/ZIP，没给 `roomId` | `matchStatus=unmatched`，响应带 `matchCandidates`（同一天按开播时间最近的 ≤5 场，含 `minutesDiff`），**不自动绑定** |
+| 扫描目录时遇到资料包（无 `manifest.json`） | 按资料包导入，`advertiser_id` 允许为空 → unmatched，等人工 `/match` |
+| 同目录同时有 `manifest.json` | **manifest 优先**，仍走原底座（兜底不变） |
+| ZIP 包 | 不解压：资产 `file_path` 指向 ZIP，`meta_json` 里带 `zipMember` 与 `packedInZip=true`；库内唯一键用 `<zipPath>#zip=<member>` 规避冲突，DTO 不回这个内部后缀 |
+
+资产映射：`03_直播录屏` 优先取合并后的 `.mp4`（没有则第一个 `.ts`）→ `video`；
+`05_直播互动/直播互动记录.csv`（或 `.md`）→ `comments`；
+`07_直播指标/页面指标记录.csv`（或 `data/room_metrics.jsonl`）→ `online_count`；
+`06_弹窗商品/弹窗商品记录.json` → `product_zip`。
+
+**指纹/幂等**：资料包不用对 GB 级视频做全量 SHA-256，改用整包指纹——
+目录 = 所有文件「相对路径 + 大小」，ZIP = 所有成员「名 + CRC + 大小」，加包名做种子。
+同一份包重复扫描/导入返回 `exists`，不重复建行。
+
+### 仍未实测 / 还缺的样例
+
+按源码能确定结构，但没有真实产物可验证，以下需要用户跑一次插件并导出后回传：
+
+1. `03_直播录屏/` 的真实分片与合并 MP4 命名（源码拼接 `_片段_%03d.ts` / `_片段.mp4`）；
+2. `05_直播互动/直播互动记录.csv` 的表头与编码（源码用 `utf-8-sig`）；
+3. `07_直播指标/页面指标记录.csv` 与 `data/room_metrics.jsonl` 的字段名；
+4. `06_弹窗商品/弹窗商品记录.json` 的 `groups` / 时间线结构；
+5. `完整性.json` 的完整字段（当前只用 `task_started_at`）；
+6. 插件另外两条独立下载流（商品资料 / 目录 / 评价 ZIP）尚未适配，仍按旧 `BrandBAI_*` 文件名规则处理。
+
+拿到任一样例后只需补解析函数并加用例，不需要改表结构。
 
 ## 5. AI 拆解结果 schema（`POST /live-recordings/{id}/segments`）
 

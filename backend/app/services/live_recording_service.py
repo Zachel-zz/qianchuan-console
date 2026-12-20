@@ -17,7 +17,8 @@ import hashlib
 import json
 import logging
 import re
-from datetime import date, datetime, timedelta
+import zipfile
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -130,9 +131,11 @@ def normalize_manifest(raw: dict, base_dir: Path) -> dict:
         raise ManifestError("manifest", "必须是 JSON 对象")
     advertiser_id = str(raw.get("advertiser_id") or raw.get("advertiserId") or "").strip()
     room_id = str(raw.get("room_id") or raw.get("roomId") or "").strip()
-    if not advertiser_id:
+    source_raw = str(raw.get("source") or "plugin_brandbai").strip()
+    # 插件直播资料包本身不含账户/场次：允许空 advertiser_id，落 unmatched 等人工绑定
+    if not advertiser_id and source_raw != LIVE_BUNDLE_SOURCE:
         raise ManifestError("advertiser_id", "必填")
-    if not re.fullmatch(r"[0-9A-Za-z_\-]{1,32}", advertiser_id):
+    if advertiser_id and not re.fullmatch(r"[0-9A-Za-z_\-]{1,32}", advertiser_id):
         raise ManifestError("advertiser_id", "只允许数字/字母/下划线/短横线，最长 32")
     if room_id and not re.fullmatch(r"[0-9A-Za-z_\-]{1,32}", room_id):
         raise ManifestError("room_id", "只允许数字/字母/下划线/短横线，最长 32")
@@ -229,7 +232,9 @@ def _match_session(
 ) -> tuple[bool, str, date | None]:
     """按 advertiser + room_id 绑定场次；同 room 多场时用录屏开始时间挑最近一场。"""
     if not room_id:
-        return False, "manifest 未给 room_id", None
+        return False, "资料未给 room_id（插件包只有抖音 web_rid，需人工绑定场次）", None
+    if not advertiser_id:
+        return False, "缺少 advertiser_id，无法唯一定位场次", None
     rows = list(
         db.scalars(
             select(DimLiveRoomSession).where(
@@ -246,6 +251,26 @@ def _match_session(
     return True, "", best.stat_date
 
 
+def _match_candidates(db, recorded_start: datetime | None, limit: int = 5) -> list[dict]:
+    """同一天按开播时间最近的场次候选；只作人工绑定参考，绝不自动写匹配。"""
+    if recorded_start is None:
+        return []
+    day = (recorded_start + timedelta(hours=8)).date()
+    rows = list(
+        db.scalars(select(DimLiveRoomSession).where(DimLiveRoomSession.stat_date == day)).all()
+    )
+    rows.sort(key=lambda row: abs((row.room_start_at - recorded_start).total_seconds()))
+    return [
+        {
+            "advertiserId": row.advertiser_id,
+            "roomId": row.room_id,
+            "startAt": _bj_text(row.room_start_at),
+            "minutesDiff": round((row.room_start_at - recorded_start).total_seconds() / 60, 1),
+        }
+        for row in rows[:limit]
+    ]
+
+
 def import_recording(
     db,
     manifest: dict,
@@ -253,8 +278,17 @@ def import_recording(
     *,
     source_override: str = "",
     origin: str = "scan",
+    checksum_override: str = "",
+    subject_id: str = "",
+    subject_kind: str = "",
+    extra_note: str = "",
+    with_candidates: bool = False,
 ) -> dict:
-    """幂等导入一条录屏；已存在（同账户+场次+checksum）直接返回 exists。"""
+    """幂等导入一条录屏；已存在（同账户+场次+checksum）直接返回 exists。
+
+    `checksum_override` 给插件资料包用：整包指纹由包内文件清单算出，
+    避免每次扫描都对 GB 级视频做全量 SHA-256。
+    """
     normalized = normalize_manifest(manifest, base_dir)
     if source_override:
         if source_override not in RECORDING_SOURCES:
@@ -269,13 +303,13 @@ def import_recording(
     main_path = ""
     main_name = ""
     if video is not None and video["exists"]:
-        checksum = sha256_file(Path(video["file_path"]))
+        checksum = checksum_override or sha256_file(Path(video["file_path"]))
         size = Path(video["file_path"]).stat().st_size
         main_path = video["file_path"]
         main_name = video["file_name"]
     if not main_path:
         # 没有视频本体也要能入账（例如只有评论/商品 ZIP），用 manifest 内容做指纹
-        checksum = hashlib.sha256(
+        checksum = checksum_override or hashlib.sha256(
             json.dumps(normalized["raw"], ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
         main_name = f"manifest-{checksum[:12]}.json"
@@ -311,7 +345,9 @@ def import_recording(
         recorded_end=normalized["recorded_end"],
         status="imported",
         match_status="matched" if matched else "unmatched",
-        match_note=note,
+        match_note="；".join(part for part in (note, extra_note) if part)[:400],
+        subject_id=subject_id[:64],
+        subject_kind=subject_kind[:24],
         checksum=checksum,
         manifest_json=json.dumps(normalized["raw"], ensure_ascii=False)[:20000],
         imported_at=utcnow(),
@@ -322,17 +358,18 @@ def import_recording(
         db.add(recording)
         db.flush()
         for item in normalized["assets"]:
+            meta_obj = item["meta"] if isinstance(item["meta"], dict) else {}
+            member = str(meta_obj.get("zipMember") or "")
+            stored_path = f"{item['file_path']}#zip={member}" if member else item["file_path"]
             db.add(
                 LiveRecordingAsset(
                     recording_id=recording.id,
                     asset_type=item["asset_type"],
-                    file_path=item["file_path"],
+                    file_path=stored_path,
                     file_name=item["file_name"],
                     size=Path(item["file_path"]).stat().st_size if item["exists"] else 0,
                     meta_json=json.dumps(
-                        {"relPath": item["rel_path"], "exists": item["exists"], **(
-                            item["meta"] if isinstance(item["meta"], dict) else {}
-                        )},
+                        {"relPath": item["rel_path"], "exists": item["exists"], **meta_obj},
                         ensure_ascii=False,
                     )[:4000],
                 )
@@ -351,15 +388,19 @@ def import_recording(
         matched,
         missing_assets,
     )
-    return {
+    payload = {
         "status": "imported",
         "recordingId": recording.id,
         "checksum": checksum,
         "matchStatus": recording.match_status,
-        "matchNote": note,
+        "matchNote": recording.match_note,
         "assets": len(normalized["assets"]),
         "missingAssets": missing_assets,
     }
+    if with_candidates and not matched:
+        # 只给候选，不自动绑定：没有 room_id 就是 unmatched
+        payload["matchCandidates"] = _match_candidates(db, normalized["recorded_start"])
+    return payload
 
 
 def import_plugin_zip(db, path: Path, *, advertiser_id: str = "", room_id: str = "") -> dict:
@@ -404,6 +445,25 @@ def scan_import_dir(db, root: str | Path) -> dict:
             continue
         manifest_path = child / MANIFEST_NAME
         if not manifest_path.is_file():
+            # 没有 manifest 时尝试 BrandBAI 直播资料包（source=plugin_brandbai_live）
+            if is_live_bundle_dir(child):
+                try:
+                    result = import_live_bundle(db, child, origin="scan")
+                except ManifestError as exc:
+                    errors.append(
+                        {"path": str(child), "field": exc.field, "message": exc.message}
+                    )
+                    continue
+                except (OSError, ValueError) as exc:
+                    errors.append({"path": str(child), "message": f"读取失败：{exc}"})
+                    continue
+                if result["status"] == "imported":
+                    imported += 1
+                    if result.get("matchStatus") == "unmatched":
+                        unmatched += 1
+                else:
+                    exists += 1
+                items.append({**result, "path": str(child)})
             continue
         try:
             raw = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -423,7 +483,10 @@ def scan_import_dir(db, root: str | Path) -> dict:
         items.append({**result, "path": str(child)})
     for path in sorted(base.glob("*.zip")):
         try:
-            result = import_plugin_zip(db, path)
+            if is_live_bundle_zip(path):
+                result = import_live_bundle(db, path, origin="scan")
+            else:
+                result = import_plugin_zip(db, path)
         except ManifestError as exc:
             errors.append({"path": str(path), "field": exc.field, "message": exc.message})
             continue
@@ -442,6 +505,374 @@ def scan_import_dir(db, root: str | Path) -> dict:
         "errors": errors,
         "items": items,
     }
+
+
+# ---------------------------------------------------------------------------
+# BrandBAI 直播采集助手 v0.22.17 资料包适配（source=plugin_brandbai_live）
+#
+# 依据：插件随包 Skill 的《直播记录统一资料包 · 0.22.1》与源码
+#   skill/scripts/recording_bundle.py、recorder_core.py、export_naming.py、
+#   interaction_export.py、browser_delivery.py（未改插件，只读源码）。
+# 真实产物：一个录制任务一个 ZIP
+#   抖音_<房间名>_直播记录_YYYY-MM-DD_HH-mm-ss.zip
+#   00_直播记录说明.md / 02_录屏说明与完整性.md / 03_直播录屏/ / 04_商品资料.md
+#   05_直播互动/（直播互动记录.csv|.md + 完整性.json）
+#   06_弹窗商品/（弹窗商品记录.json 等）
+#   07_直播指标/（页面指标记录.csv）
+#   data/（export_<session_id>.json、events.jsonl、room_metrics.jsonl、
+#          sessions.jsonl、tasks.jsonl、segments.jsonl、gaps.jsonl）
+#   视频：03_直播录屏/<package_name>_片段_001.ts …，合并副本 <package_name>_片段.mp4
+#   package_name = 抖音_<店铺>_R<web_rid>_直播录制_<YYYYMMDD-HHMMSS>_B<batch12>
+#
+# 关键限制：包内**没有千川 room_id / advertiser_id**，只有抖音 web_rid
+# （export_*.json 的 source_room_url 与文件名里的 _R<rid>_）。因此：
+#   - 给了 advertiserId + roomId 才可能 matched；
+#   - 只给 rid 一律 unmatched，只回候选（同一天按开播时间最近），不猜场次。
+# ---------------------------------------------------------------------------
+
+LIVE_BUNDLE_SOURCE = "plugin_brandbai_live"
+LIVE_VIDEO_DIR = "03_直播录屏"
+LIVE_INTERACTION_DIR = "05_直播互动"
+LIVE_POPUP_DIR = "06_弹窗商品"
+LIVE_METRICS_DIR = "07_直播指标"
+LIVE_DATA_DIR = "data"
+LIVE_ZIP_PATTERN = re.compile(
+    r"^抖音_(?P<shop>.*)_直播记录_(?P<stamp>\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2})\.zip$"
+)
+LIVE_RID_IN_NAME = re.compile(r"_R(?P<rid>\d{1,30})_直播录制_")
+LIVE_SEGMENT_SUFFIX = "_片段"
+
+
+class _BundleReader:
+    """统一读「解压目录」和「原始 ZIP」：成员名一律用包内相对路径。"""
+
+    def __init__(self, *, root: Path | None = None, archive=None, archive_path: Path | None = None):
+        self.root = root
+        self.archive = archive
+        self.archive_path = archive_path
+        self._names = (
+            [info.filename for info in archive.infolist() if not info.is_dir()]
+            if archive is not None
+            else [item.relative_to(root).as_posix() for item in root.rglob("*") if item.is_file()]
+        )
+
+    @property
+    def names(self) -> list[str]:
+        return self._names
+
+    def _rel(self, name: str) -> str:
+        if name in self._names:
+            return name
+        for candidate in self._names:
+            if candidate.endswith("/" + name):
+                return candidate
+        return name
+
+    def read_text(self, name: str) -> str:
+        rel = self._rel(name)
+        if rel not in self._names:
+            return ""
+        if self.archive is not None:
+            with self.archive.open(rel) as handle:
+                return handle.read(2 * 1024 * 1024).decode("utf-8", "replace")
+        return (self.root / rel).read_text(encoding="utf-8", errors="replace")
+
+    def read_json(self, name: str, fallback=None):
+        try:
+            return json.loads(self.read_text(name))
+        except (ValueError, TypeError):
+            return fallback
+
+    def read_jsonl(self, name: str, limit: int = 20000) -> list[dict]:
+        rows: list[dict] = []
+        for line in self.read_text(name).splitlines()[:limit]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                rows.append(item)
+        return rows
+
+    def find(self, predicate) -> list[str]:
+        return [name for name in self._names if predicate(name)]
+
+    def fingerprint(self) -> str:
+        """整包指纹：目录用「相对路径+大小」，ZIP 用成员 CRC（不读 GB 级视频本体）。"""
+        if self.archive is not None:
+            parts = [
+                f"{info.filename}:{info.CRC}:{info.file_size}"
+                for info in sorted(self.archive.infolist(), key=lambda i: i.filename)
+                if not info.is_dir()
+            ]
+            seed = f"{LIVE_BUNDLE_SOURCE}_zip|{self.archive_path.name if self.archive_path else ''}|"
+        else:
+            parts = [
+                f"{name}:{(self.root / name).stat().st_size}"
+                for name in sorted(self._names)
+            ]
+            seed = f"{LIVE_BUNDLE_SOURCE}_dir|{self.root.name}|"
+        return hashlib.sha256((seed + "|".join(parts)).encode("utf-8")).hexdigest()
+
+
+def is_live_bundle_dir(path: Path) -> bool:
+    path = Path(path)
+    if not path.is_dir():
+        return False
+    return (path / LIVE_VIDEO_DIR).is_dir() or (path / LIVE_INTERACTION_DIR).is_dir()
+
+
+def is_live_bundle_zip(path: Path) -> bool:
+    path = Path(path)
+    if not path.is_file() or path.suffix.lower() != ".zip":
+        return False
+    if LIVE_ZIP_PATTERN.match(path.name):
+        return True
+    try:
+        with zipfile.ZipFile(path) as archive:
+            return any(
+                name.endswith("/" + LIVE_VIDEO_DIR + "/") or ("/" + LIVE_VIDEO_DIR + "/") in name
+                or name.endswith("/" + LIVE_INTERACTION_DIR + "/")
+                for name in archive.namelist()
+            )
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _bj_iso(raw) -> datetime | None:
+    """包内时间是北京时间 ISO（可能带 +08:00），统一转成 naive 北京时间。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return _parse_bj(text)
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone(timedelta(hours=8))).replace(tzinfo=None)
+    return parsed
+
+
+def parse_live_bundle(path: Path) -> dict:
+    """解析资料包（目录或 ZIP），只读元数据与文件清单，不读视频内容。"""
+    path = Path(path)
+    if path.is_dir():
+        reader = _BundleReader(root=path)
+        archive = None
+    else:
+        archive = zipfile.ZipFile(path)
+        reader = _BundleReader(archive=archive, archive_path=path)
+
+    try:
+        exports = [
+            reader.read_json(name, {})
+            for name in reader.find(lambda n: "/data/export_" in f"/{n}" and n.endswith(".json"))
+        ]
+        exports = [item for item in exports if isinstance(item, dict)]
+        recordings = [item for item in exports if item.get("material_type") == "recording"]
+        primary = recordings[0] if recordings else (exports[0] if exports else {})
+
+        web_rid = ""
+        room_url = str(primary.get("source_room_url") or "")
+        rid_match = re.search(r"/(\d{1,30})(?:[/?]|$)", room_url)
+        if rid_match:
+            web_rid = rid_match.group(1)
+
+        videos = reader.find(lambda n: n.startswith(LIVE_VIDEO_DIR + "/"))
+        video_name = ""
+        rt = [name for name in videos if name.lower().endswith(".mp4")]
+        if rt:
+            video_name = max(rt, key=lambda n: _member_size(reader, n))
+        else:
+            ts = sorted(name for name in videos if name.lower().endswith(".ts"))
+            if ts:
+                video_name = ts[0]
+        if not web_rid and video_name:
+            name_match = LIVE_RID_IN_NAME.search(Path(video_name).name)
+            if name_match:
+                web_rid = name_match.group("rid")
+
+        integrity = reader.read_json(f"{LIVE_INTERACTION_DIR}/完整性.json", {}) or {}
+        events = reader.read_jsonl(f"{LIVE_DATA_DIR}/events.jsonl")
+        started = next(
+            (item.get("timestamp") for item in events if item.get("event_type") == "recording_started"),
+            None,
+        )
+        stopped = next(
+            (
+                item.get("timestamp")
+                for item in reversed(events)
+                if item.get("event_type") in ("recording_stopped", "recording_finished")
+            ),
+            None,
+        )
+        recorded_start = _bj_iso(started) or _bj_iso(integrity.get("task_started_at")) or _bj_iso(
+            primary.get("observed_at")
+        )
+        recorded_end = _bj_iso(stopped)
+
+        comments = next(
+            (
+                name
+                for name in reader.find(lambda n: n.startswith(LIVE_INTERACTION_DIR + "/"))
+                if name.endswith(".csv")
+            ),
+            next(
+                (
+                    name
+                    for name in reader.find(lambda n: n.startswith(LIVE_INTERACTION_DIR + "/"))
+                    if name.endswith(".md") and "直播互动记录" in name
+                ),
+                "",
+            ),
+        )
+        metrics = next(
+            (
+                name
+                for name in reader.find(lambda n: n.startswith(LIVE_METRICS_DIR + "/"))
+                if name.endswith(".csv")
+            ),
+            f"{LIVE_DATA_DIR}/room_metrics.jsonl"
+            if f"{LIVE_DATA_DIR}/room_metrics.jsonl" in reader.names
+            else "",
+        )
+        popups = next(
+            (
+                name
+                for name in reader.find(lambda n: n.startswith(LIVE_POPUP_DIR + "/"))
+                if name.endswith(".json")
+            ),
+            "",
+        )
+        zip_match = LIVE_ZIP_PATTERN.match(path.name) if path.is_file() else None
+        shop_name = str(primary.get("shop_name") or "").strip()
+        if not shop_name and zip_match:
+            shop_name = zip_match.group("shop")
+        return {
+            "bundle": True,
+            "path": str(path),
+            "name": path.stem if path.is_file() else path.name,
+            "kind": "zip" if path.is_file() else "dir",
+            "shopName": shop_name,
+            "webRid": web_rid,
+            "roomUrl": room_url,
+            "exportId": str(primary.get("export_id") or ""),
+            "packageName": str(primary.get("package_name") or ""),
+            "recordedStart": recorded_start,
+            "recordedEnd": recorded_end,
+            "videoMember": video_name,
+            "commentsMember": comments,
+            "metricsMember": metrics,
+            "popupsMember": popups,
+            "hasIntegrity": bool(integrity),
+            "memberCount": len(reader.names),
+            "checksum": reader.fingerprint(),
+        }
+    finally:
+        if archive is not None:
+            archive.close()
+
+
+def _member_size(reader: _BundleReader, name: str) -> int:
+    if reader.archive is not None:
+        try:
+            return reader.archive.getinfo(name).file_size
+        except KeyError:
+            return 0
+    return (reader.root / name).stat().st_size if reader.root else 0
+
+
+def import_live_bundle(
+    db, path: Path, *, advertiser_id: str = "", room_id: str = "", origin: str = "scan"
+) -> dict:
+    """导入一份 BrandBAI 直播资料包（目录或 ZIP）：无 room_id 一律 unmatched。"""
+    path = Path(path)
+    parsed = parse_live_bundle(path)
+    if not parsed.get("bundle"):
+        raise ManifestError("path", "不是 BrandBAI 直播记录资料包")
+    is_zip = parsed["kind"] == "zip"
+    base_dir = path.parent if is_zip else path
+
+    def rel(member: str) -> str:
+        return path.name if is_zip else member
+
+    assets: list[dict] = []
+    meta_by_type = {}
+    if parsed["videoMember"]:
+        assets.append({"type": "video", "file": rel(parsed["videoMember"])})
+        meta_by_type["video"] = {"zipMember": parsed["videoMember"], "packedInZip": is_zip}
+    if parsed["commentsMember"]:
+        assets.append({"type": "comments", "file": rel(parsed["commentsMember"])})
+        meta_by_type["comments"] = {"zipMember": parsed["commentsMember"], "packedInZip": is_zip}
+    if parsed["metricsMember"]:
+        assets.append({"type": "online_count", "file": rel(parsed["metricsMember"])})
+        meta_by_type["online_count"] = {
+            "zipMember": parsed["metricsMember"],
+            "packedInZip": is_zip,
+        }
+    if parsed["popupsMember"]:
+        assets.append({"type": "product_zip", "file": rel(parsed["popupsMember"])})
+        meta_by_type["product_zip"] = {
+            "zipMember": parsed["popupsMember"],
+            "packedInZip": is_zip,
+        }
+    if not assets:
+        raise ManifestError("assets", "资料包里没有可识别的录屏/评论/指标/商品文件")
+
+    manifest = {
+        "advertiser_id": advertiser_id or "",
+        "room_id": room_id or "",
+        "source": LIVE_BUNDLE_SOURCE,
+        "recorded_start": parsed["recordedStart"].strftime("%Y-%m-%d %H:%M:%S")
+        if parsed["recordedStart"]
+        else "",
+        "recorded_end": parsed["recordedEnd"].strftime("%Y-%m-%d %H:%M:%S")
+        if parsed["recordedEnd"]
+        else "",
+        "assets": [
+            {**item, "meta": meta_by_type.get(item["type"], {})} for item in assets
+        ],
+    }
+    if is_zip:
+        # 资产路径指向 ZIP 本身；真实文件在 meta.zipMember 里，后端不解压
+        manifest["assets"] = [
+            {**item, "file": path.name, "meta": meta_by_type[item["type"]]} for item in assets
+        ]
+
+    note = f"BrandBAI 资料包：web_rid={parsed['webRid'] or '未知'} 店铺={parsed['shopName'] or '未知'}"
+    result = import_recording(
+        db,
+        manifest,
+        base_dir,
+        origin=origin,
+        checksum_override=parsed["checksum"],
+        subject_id=(f"R{parsed['webRid']}" if parsed["webRid"] else "")[:64],
+        subject_kind="web_rid",
+        extra_note=note,
+        with_candidates=True,
+    )
+    result.update(
+        {
+            "bundle": True,
+            "bundleKind": parsed["kind"],
+            "bundleName": parsed["name"],
+            "shopName": parsed["shopName"],
+            "webRid": parsed["webRid"],
+            "recordedStart": _iso(_to_utc(parsed["recordedStart"]))
+            if parsed["recordedStart"]
+            else None,
+            "members": {
+                "video": parsed["videoMember"],
+                "comments": parsed["commentsMember"],
+                "onlineCount": parsed["metricsMember"],
+                "products": parsed["popupsMember"],
+            },
+        }
+    )
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -470,7 +901,7 @@ def recording_dto(db, row: LiveRecording, *, with_assets: bool = False) -> dict:
         "analysisVersion": row.analysis_version,
         "importedAt": _iso(row.imported_at),
         # 不返回 file_path：视频路径不对外直出
-        "fileNameOnly": Path(row.file_path).name if row.file_path else row.file_name,
+        "fileNameOnly": row.file_name or (Path(row.file_path).name if row.file_path else ""),
     }
     if with_assets:
         assets = db.scalars(
@@ -917,4 +1348,9 @@ __all__ = [
     "write_persona",
     "latest_persona",
     "sha256_file",
+    "LIVE_BUNDLE_SOURCE",
+    "parse_live_bundle",
+    "import_live_bundle",
+    "is_live_bundle_dir",
+    "is_live_bundle_zip",
 ]

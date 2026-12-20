@@ -173,6 +173,15 @@ async def import_live_recording(
     if target is not None and not raw_manifest.get("assets"):
         raw_manifest["assets"] = [{"type": "video", "file": target.name}]
     try:
+        if target is not None and svc.is_live_bundle_zip(target):
+            result = svc.import_live_bundle(
+                db,
+                target,
+                advertiser_id=advertiser_id or "",
+                room_id=room_id or "",
+                origin="upload",
+            )
+            return result
         result = svc.import_recording(db, raw_manifest, base, origin="upload")
     except ManifestError as exc:
         raise _manifest_error(exc) from exc
@@ -199,8 +208,22 @@ def import_live_recording_path(
     if payload.dryRun:
         if path.is_dir():
             manifests = sorted(path.glob(f"*/{svc.MANIFEST_NAME}"))
+            if svc.is_live_bundle_dir(path) and not (path / svc.MANIFEST_NAME).is_file():
+                info = svc.parse_live_bundle(path)
+                return {
+                    "dryRun": True,
+                    "path": str(path),
+                    "bundle": {key: value for key, value in info.items() if key != "checksum"},
+                }
             return {"dryRun": True, "path": str(path), "manifests": [str(item) for item in manifests]}
         if path.is_file():
+            if svc.is_live_bundle_zip(path):
+                info = svc.parse_live_bundle(path)
+                return {
+                    "dryRun": True,
+                    "path": str(path),
+                    "bundle": {key: value for key, value in info.items() if key != "checksum"},
+                }
             return {
                 "dryRun": True,
                 "path": str(path),
@@ -209,8 +232,25 @@ def import_live_recording_path(
         raise HTTPException(status_code=400, detail={"message": "路径不存在"})
     try:
         if path.is_dir():
+            # 单份资料包目录直接按资料包导入；否则按根目录扫描（manifest 优先）
+            if svc.is_live_bundle_dir(path) and not (path / svc.MANIFEST_NAME).is_file():
+                return svc.import_live_bundle(
+                    db,
+                    path,
+                    advertiser_id=payload.advertiserId or "",
+                    room_id=payload.roomId or "",
+                    origin="api",
+                )
             return svc.scan_import_dir(db, path)
         if path.is_file() and path.suffix.lower() == ".zip":
+            if svc.is_live_bundle_zip(path):
+                return svc.import_live_bundle(
+                    db,
+                    path,
+                    advertiser_id=payload.advertiserId or "",
+                    room_id=payload.roomId or "",
+                    origin="api",
+                )
             return svc.import_plugin_zip(
                 db, path, advertiser_id=payload.advertiserId or "", room_id=payload.roomId or ""
             )
