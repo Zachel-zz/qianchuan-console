@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta
@@ -34,7 +35,7 @@ from sqlalchemy import func, select
 
 from app.core.clock import utcnow
 from app.datasource.auth import resolve_access_token
-from app.datasource.base import SourceStatus
+from app.datasource.base import SourceStatus, error_code
 from app.db.session import run_write
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomAudience, FactLiveSessionProduct
 from app.services import material_board_service, today_live_service
@@ -42,6 +43,7 @@ from app.services import material_board_service, today_live_service
 logger = logging.getLogger(__name__)
 
 PRODUCT_LIST_PATH = "/open_api/v1.0/qianchuan/today_live/room/product_list/get/"
+_REQUEST_ID_PATTERN = re.compile(r"request_id=([0-9A-Za-z_\-]+)")
 USER_PORTRAIT_PATH = "/open_api/v1.0/qianchuan/today_live/room/user/get/"
 
 # 官方应答字段（原样请求，字段名不改造）
@@ -671,11 +673,16 @@ def products_payload(db, session: DimLiveRoomSession) -> dict:
     )
     status = session.products_status or ("ok" if rows else "not_pulled")
     available = status == "ok" and bool(rows)
+    message = session.products_error or session.products_note or ""
+    # 平台原文里的 code / request_id 单独透出，前端红条要能显示具体原因（不吞）
+    request_match = _REQUEST_ID_PATTERN.search(message)
     return {
         "available": available,
         "unavailable": not available,
         "status": status,
-        "message": session.products_error or session.products_note or "",
+        "message": message,
+        "platformCode": error_code(message),
+        "requestId": request_match.group(1) if request_match else "",
         "note": session.products_note or "",
         "fetchedAt": _iso(session.products_fetched_at),
         "unit": "unknown",

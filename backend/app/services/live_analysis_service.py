@@ -1762,6 +1762,9 @@ def session_detail(
         "productsAvailable": products["available"],
         "productsUnavailable": products["unavailable"],
         "productsMessage": products["message"],
+        # 平台 code / request_id（与前端 productsPlatformCode / productsRequestId 对齐）
+        "productsPlatformCode": products.get("platformCode"),
+        "productsRequestId": products.get("requestId", ""),
         "productsFetchedAt": products["fetchedAt"],
         "productUnit": products["unit"],
         "productCount": products["count"],
