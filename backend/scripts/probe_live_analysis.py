@@ -13,15 +13,22 @@
 5. B uni_promotion/dimension_data/room/get：对今天 / T-1 / T-7 的 room_id 逐个调用，
    今天在播场次 start_time 用 detail 实际开播，逐场分类 no_rows / zero_cost / nonzero，
    三项指标单位元；并在能读到本地 SQLite 时并排打印同场次快照差分估算；
-6. report/uni_promotion/config/get：打印直播相关 topic 声明的 metrics 名称/单位/query_limit，
-   用于核对 room 维度该用哪个消耗字段（不凭猜改字段名）；
-7. report/live/get：今日直播日聚合（官方标注金额单位为「千分之一分」）；
-8. report/today_live/room/config|data/get：config 用 data_topics（JSON 数组），
-   data 用 data_topic 分别调 ROOM_FLOW_PERFORMANCE / ROOM_PRODUCT_LIST，
-   补齐 dimensions / metrics / filters / start_time / end_time；
-9. 本地 live_cost_snapshots / dim_live_room_session / 最后一条 DELIVERY_OK 并排比较；
-10. 汇总表 + 结尾「结论」：历史回溯 / B / 大屏指标三项都带行数、code、字段值依据，
-    不用 0 推断不可用。
+   另对固定历史场次（7720982503498435362，12-19）跑 data_period 三档
+   （ALL_DATA / OVER_ALL_DATA / UNI_DATA），打印是否被接受、行数、三项指标；
+6. report/uni_promotion/config/get：逐 topic 传 data_topics（OVERALL_ROI_* 五个），
+   紧凑打印 dimensions（是否含 room_id）/ metrics（名称/单位）/ query_limit；
+   被拒的 topic 打印 code/message 后继续，不当成「不支持 room 维度」；
+7. report/uni_promotion/data/get 替代路径：若某 topic 声明了 room_id，用
+   dimensions=[room_id] + 显式 data_period 按场次窗口拉一次，看能否拿到非 0 消耗；
+8. report/live/get：今日直播日聚合，只请求最小字段 stat_cost；data={} 就写「今日无返回」；
+9. report/today_live/room/config|data/get：config 用 data_topics（JSON 数组）并紧凑打印声明
+   （不打印 filter_config，避免截断）；data 用 data_topic 分别调
+   ROOM_FLOW_PERFORMANCE / ROOM_PRODUCT_LIST，补 order_by（两种形状都试并打印被接受的）、
+   page/page_size，metrics 只取 config 声明里存在的字段；
+10. 本地 live_cost_snapshots / dim_live_room_session / 最后一条 DELIVERY_OK 并排比较；
+11. 汇总表 + 结尾「结论」：历史回溯 / B（含三档 data_period）/ 大屏指标 /
+    uni_promotion room 维度 / report/live 都带行数、code、字段值依据，
+    不用 0 推断字段错误，也不因「文档没写」推断平台不支持。
 
 用法（在仓库根目录）：
     探测直播场次.bat
@@ -79,13 +86,40 @@ TODAY_ROOM_METRICS = [
     "total_prepay_and_pay_order_roi2",
 ]
 TODAY_ROOM_FILTERS: list[dict] = []
+# order_by 形状官方没写清：先试千川常见的数组对象，被参数错误拒绝再试字段名字符串
+ORDER_BY_SHAPES = (
+    ("数组对象", lambda field: json.dumps([{"type": 2, "field": field}])),
+    ("字段名字符串", lambda field: field),
+)
 # 全域推广配置：用来核对 room 维度到底声明了哪些消耗字段
 UNI_PROMOTION_CONFIG_PATH = "/open_api/v1.0/qianchuan/report/uni_promotion/config/get/"
+# 全域推广数据：若某个 topic 声明了 room_id 维度，用这条路径按 room 拉一次
+UNI_PROMOTION_DATA_PATH = material_board_service.DATA_PATH
+UNI_CONFIG_TOPICS = (
+    "OVERALL_ROI_LIVE_AWEME",
+    "OVERALL_ROI_LIVE_MATERIAL_LIVE",
+    "OVERALL_ROI_LIVE_MATERIAL_VIDEO",
+    "OVERALL_ROI_PRODUCT_PROJECT",
+    "OVERALL_ROI_PRODUCT_PRODUCT",
+)
 # B 排查覆盖今天 / 昨天 / 7 天前
 B_DIAG_DAYS = (0, 1, 7)
 B_METRIC_FIELDS = (
     "stat_cost_for_roi2",
     "total_pay_order_gmv_for_roi2",
+    "total_prepay_and_pay_order_roi2",
+)
+# 用户实测有真实花费、但 B 三项全 0 的历史场次（12-19 晚场，本地估算 2664.59 元）
+B_DATA_PERIOD_TARGET_ROOM = "7720982503498435362"
+# data_period 三档实测：确认「是否分区/分区值选错」导致的 0
+B_DATA_PERIODS = ("ALL_DATA", "OVER_ALL_DATA", "UNI_DATA")
+# 按 room 拉数时优先尝试的消耗/GMV/ROI 字段名（最终以 config 声明为准）
+COST_METRIC_CANDIDATES = (
+    "stat_cost",
+    "stat_cost_for_roi2",
+    "stat_cost_for_overall_roi2",
+    "total_pay_order_gmv_for_roi2",
+    "total_pay_order_gmv_include_coupon_for_roi2",
     "total_prepay_and_pay_order_roi2",
 )
 
@@ -107,14 +141,7 @@ TODAY_LIVE_RUNS = [
     ("ad_status=DELIVERY_OK", {"ad_status": DELIVERY_OK}),
     ("不过滤", {}),
 ]
-REPORT_LIVE_FIELDS = [
-    "stat_cost",
-    "luban_live_pay_order_gmv",
-    "ad_live_prepay_and_pay_order_gmv_roi",
-    "luban_live_pay_order_count",
-    "live_order_settle_amount_14d",
-    "ad_live_order_settle_roi_14d",
-]
+REPORT_LIVE_FIELDS = ["stat_cost"]
 
 
 def _dump(payload, limit: int = RAW_LIMIT) -> str:
@@ -381,12 +408,147 @@ def _print_details(advertiser_id: str, rows: list[dict], token: str) -> dict:
     return details
 
 
+def _field_items(value):
+    """config 里的 dimensions/metrics 可能是列表，也可能是 {field: {...}} 字典。"""
+    if isinstance(value, dict):
+        if isinstance(value.get("field_list"), list):
+            value = value["field_list"]
+        else:
+            for key, item in value.items():
+                if isinstance(item, dict):
+                    merged = {"field": item.get("field") or key}
+                    merged.update(item)
+                    yield merged
+                else:
+                    yield {"field": str(key), "name": ""}
+            return
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, dict):
+                yield item
+            elif item:
+                yield {"field": str(item), "name": ""}
+
+
+def _compact_decl(node: dict) -> dict:
+    """紧凑提取声明：dimensions 的 field/name、metrics 的 field/name/unit、query_limit。"""
+    dimensions = []
+    for item in _field_items(node.get("dimensions") or node.get("dimension_list") or []):
+        field = str(item.get("field") or item.get("name") or "").strip()
+        if not field:
+            continue
+        dimensions.append(
+            {"field": field, "name": str(item.get("name") or item.get("desc") or "")}
+        )
+    metrics = []
+    for item in _field_items(
+        node.get("metrics") or node.get("metric_list") or node.get("fields") or []
+    ):
+        field = str(item.get("field") or item.get("name") or item.get("metric") or "").strip()
+        if not field:
+            continue
+        metrics.append(
+            {
+                "field": field,
+                "name": str(item.get("name") or item.get("desc") or ""),
+                "unit": str(item.get("unit") or item.get("unit_name") or ""),
+            }
+        )
+    return {
+        "dimensions": dimensions,
+        "metrics": metrics,
+        "queryLimit": _raw(node.get("query_limit")),
+    }
+
+
+def _walk_topic_nodes(node):
+    """递归找带 data_topic/topic 且声明了 dimensions/metrics 的节点。"""
+    if isinstance(node, dict):
+        topic = node.get("data_topic") or node.get("topic")
+        if topic and (
+            node.get("dimensions")
+            or node.get("dimension_list")
+            or node.get("metrics")
+            or node.get("metric_list")
+        ):
+            yield str(topic), node
+        for value in node.values():
+            yield from _walk_topic_nodes(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _walk_topic_nodes(item)
+
+
+def _print_compact_topics(declared: dict[str, dict]) -> None:
+    """紧凑打印每个 topic 的声明，避免 filter_config.range_values 把输出截断。"""
+    if not declared:
+        print("  未解析到 data_topic 声明（下面只打印顶层结构）")
+        return
+    for topic, compact in declared.items():
+        dims = "，".join(
+            "{}({})".format(item["field"], item["name"]) if item["name"] else item["field"]
+            for item in compact["dimensions"]
+        ) or "（未声明）"
+        metrics = "，".join(
+            "{}{}".format(item["field"], f"[{item['unit']}]" if item["unit"] else "[单位未声明]")
+            + (f"({item['name']})" if item["name"] and item["name"] != item["field"] else "")
+            for item in compact["metrics"]
+        ) or "（未声明）"
+        print(f"  [{topic}] query_limit={compact['queryLimit']}")
+        print(f"    dimensions: {dims}")
+        print(f"    metrics: {metrics}")
+
+
+def _rows_of(body: dict) -> list[dict]:
+    """报表返回行：data.rows / data.list / data 本身是汇总行。"""
+    data = body.get("data") if isinstance(body, dict) else None
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if not isinstance(data, dict):
+        return []
+    rows = data.get("rows") or data.get("list")
+    if isinstance(rows, list):
+        return [item for item in rows if isinstance(item, dict)]
+    # 只带分页信息、没有任何行的 data 不算汇总行
+    if data and not ({"page_info", "total_page"} & set(data.keys())):
+        return [data]
+    return []
+
+
+def _get_with_order_by(
+    path: str, params: dict, token: str, order_field: str
+) -> tuple[dict | None, str, str, dict]:
+    """order_by 形状未写清：数组对象 / 字段名字符串两种都试。
+
+    返回 (body, error, 被接受的形状, 实际发送的参数)。
+    非参数类错误（网络/权限）不再换形状，避免放大请求。
+    """
+    last_error = ""
+    last_shape = ""
+    last_params: dict = dict(params)
+    for shape, render in ORDER_BY_SHAPES:
+        attempt = dict(params)
+        attempt["order_by"] = render(order_field)
+        body, error = material_board_service._get(
+            path, attempt, token, retries=1, ttl=0
+        )
+        if body is not None:
+            return body, "", shape, attempt
+        last_error, last_shape, last_params = str(error or ""), shape, attempt
+        if not any(
+            token_text in last_error
+            for token_text in ("400153", "order_by", "参数", "parameter")
+        ):
+            break
+    return None, last_error, last_shape, last_params
+
+
 def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: date) -> dict:
     """report/today_live/room/{config,data}/get：今日本场指标可用性。
 
-    按千川风格修正参数：config 用 data_topics（JSON 数组），data 用 data_topic（单个）
-    并补 dimensions / metrics / filters / start_time / end_time；只调
-    ROOM_FLOW_PERFORMANCE 与 ROOM_PRODUCT_LIST，不再用非法值 ROOM_TRADE_PERFORMANCE。
+    config 用 data_topics（JSON 数组）并紧凑打印声明（不打印 filter_config）；
+    data 用 data_topic（单个）+ dimensions/metrics/filters/时间窗/page/page_size，
+    order_by 两种形状都试并打印被接受的形状；metrics 优先用 config 声明里存在的字段。
     """
     out = {
         "roomId": room_id,
@@ -396,6 +558,7 @@ def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: 
         "message": "",
         "configCode": None,
         "configMessage": "",
+        "declared": {},
         "topics": [],
     }
     start_text = f"{day.isoformat()} 00:00:00"
@@ -418,15 +581,37 @@ def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: 
         out["configCode"] = config_body.get("code")
         out["configMessage"] = str(config_body.get("message") or "")
         print(f"code={out['configCode']} message={out['configMessage']}")
-        print("完整返回（前 4000 字符）：")
-        print(_dump(config_body, 4000))
+        declared: dict[str, dict] = {}
+        for topic, node in _walk_topic_nodes(config_body.get("data") or config_body):
+            if topic not in declared:
+                declared[topic] = _compact_decl(node)
+        out["declared"] = declared
+        if declared:
+            print("config 声明（紧凑，只打 dimensions/metrics/query_limit）：")
+            _print_compact_topics(declared)
+        else:
+            data = config_body.get("data")
+            keys = sorted(str(key) for key in data.keys()) if isinstance(data, dict) else []
+            print(f"  未解析到 data_topic 声明；data 顶层 keys={keys}")
+            print("  原始返回（前 1500 字符，仅用于排查结构）：")
+            print(_dump(config_body, 1500))
     for topic in TODAY_ROOM_TOPICS:
+        compact = out["declared"].get(topic) or {}
+        declared_metrics = [
+            str(item.get("field") or "") for item in compact.get("metrics") or []
+        ]
+        metrics = [field for field in TODAY_ROOM_METRICS if field in declared_metrics]
+        metric_source = "config 声明"
+        if not metrics:
+            # 声明里没有我们的候选字段（或没解析到声明）：退回候选清单，并明确标注
+            metrics = list(TODAY_ROOM_METRICS)
+            metric_source = "config 未声明/未解析到候选字段，退回候选清单"
         params = {
             "advertiser_id": advertiser_id,
             "room_id": room_id,
             "data_topic": topic,
             "dimensions": json.dumps(TODAY_ROOM_DIMENSIONS),
-            "metrics": json.dumps(TODAY_ROOM_METRICS),
+            "metrics": json.dumps(metrics),
             "filters": json.dumps(TODAY_ROOM_FILTERS),
             "start_time": start_text,
             "end_time": end_text,
@@ -434,10 +619,14 @@ def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: 
             "page_size": 10,
         }
         print(f"\n--- report/today_live/room/data/get  data_topic={topic} ---")
-        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
-        body, error = material_board_service._get(
-            TODAY_ROOM_DATA_PATH, params, token, retries=1, ttl=0
+        print(f"metrics 来源：{metric_source}；metrics={metrics}")
+        body, error, shape, sent = _get_with_order_by(
+            TODAY_ROOM_DATA_PATH,
+            params,
+            token,
+            metrics[0] if metrics else "stat_cost",
         )
+        print(f"order_by 形状={shape or '未试成'}；实际请求参数：{json.dumps(sent, ensure_ascii=False)}")
         info = {
             "topic": topic,
             "code": None,
@@ -447,6 +636,10 @@ def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: 
             "positive": False,
             "positiveField": "",
             "positiveValue": "",
+            "metrics": metrics,
+            "metricSource": metric_source,
+            "orderByShape": shape,
+            "accepted": False,
         }
         if body is None:
             print(f"调用失败：{error or '未知错误'}")
@@ -456,17 +649,9 @@ def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: 
             continue
         info["code"] = body.get("code")
         info["message"] = str(body.get("message") or "")
+        info["accepted"] = int(body.get("code") or 0) == 0
         print(f"code={info['code']} message={info['message']}")
-        data = body.get("data") or {}
-        if isinstance(data, dict):
-            rows = data.get("rows") or data.get("list")
-            if not isinstance(rows, list):
-                # 汇总型返回：指标直接铺在 data 上
-                rows = [data] if data else []
-        elif isinstance(data, list):
-            rows = [item for item in data if isinstance(item, dict)]
-        else:
-            rows = []
+        rows = _rows_of(body)
         info["rows"] = len(rows)
         print(f"返回行数={len(rows)}")
         for row in rows[:3]:
@@ -519,7 +704,11 @@ def _print_today_room_report(advertiser_id: str, room_id: str, token: str, day: 
 
 
 def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, token: str) -> dict:
-    """report/live/get：今日直播日聚合（对照，官方标注金额单位为千分之一分）。"""
+    """report/live/get：今日直播日聚合，只请求最小字段 stat_cost。
+
+    该接口此前的 fields 可能不被接受：这次只传 stat_cost，若仍 data={} 就明确写
+    「该接口今日无返回」，不再猜其他字段。
+    """
     out: dict = {}
     for aweme_id in aweme_ids:
         params = {
@@ -530,7 +719,7 @@ def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, toke
             "fields": json.dumps(REPORT_LIVE_FIELDS),
             "stats_authority": "CURRENT",
         }
-        print(f"\n--- report/live/get 今日直播日聚合  aweme_id={aweme_id} ---")
+        print(f"\n--- report/live/get 今日直播日聚合（最小字段）  aweme_id={aweme_id} ---")
         print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
         body, error = material_board_service._get(REPORT_LIVE_PATH, params, token, retries=1, ttl=0)
         if body is None:
@@ -538,18 +727,17 @@ def _print_report_live(advertiser_id: str, aweme_ids: list[str], day: date, toke
             continue
         data = body.get("data") or {}
         print(f"code={body.get('code')} message={body.get('message')}")
+        out["code"] = body.get("code")
+        out["message"] = str(body.get("message") or "")
+        if not data:
+            print("  data={} → 该接口今日无返回（fields 只用 stat_cost）")
+            out["empty"] = True
+            continue
+        out["empty"] = False
         print(f"  stat_cost={_cost_candidates(data.get('stat_cost'))}")
-        print(
-            "  luban_live_pay_order_gmv={} | ad_live_prepay_and_pay_order_gmv_roi={} "
-            "| luban_live_pay_order_count={}".format(
-                _cost_candidates(data.get("luban_live_pay_order_gmv")),
-                _raw(data.get("ad_live_prepay_and_pay_order_gmv_roi")),
-                _raw(data.get("luban_live_pay_order_count")),
-            )
-        )
-        print("原始返回（前 2000 字符）：")
-        print(_dump(body))
-        out = data
+        print("原始返回（前 1200 字符）：")
+        print(_dump(body, 1200))
+        out.update(data if isinstance(data, dict) else {})
     return out
 
 
@@ -705,59 +893,120 @@ def _local_session_cost(db, advertiser_id: str, start_local: datetime, end_local
     }
 
 
-def _walk_live_topics(node):
-    """递归提取 config 声明里的直播相关 topic 与 metrics。"""
-    if isinstance(node, dict):
-        topic = node.get("data_topic") or node.get("topic")
-        if topic and any(key in str(topic).upper() for key in ("LIVE", "ROOM")):
-            metrics = node.get("metrics") or node.get("metric_list") or node.get("fields") or []
-            yield topic, metrics, node
-        for value in node.values():
-            yield from _walk_live_topics(value)
-    elif isinstance(node, list):
-        for item in node:
-            yield from _walk_live_topics(item)
-
-
 def _print_uni_promotion_config(advertiser_id: str, token: str) -> dict:
-    """report/uni_promotion/config/get：核对 room 维度声明的 metrics 名称/单位/query_limit。"""
-    out = {"code": None, "message": "", "topics": []}
-    params = {"advertiser_id": advertiser_id}
-    print(f"\n--- report/uni_promotion/config/get  advertiser_id={advertiser_id} ---")
-    print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
-    body, error = material_board_service._get(
-        UNI_PROMOTION_CONFIG_PATH, params, token, retries=1, ttl=0
-    )
-    if body is None:
-        print(f"调用失败：{error or '未知错误'}")
-        out["message"] = error or ""
-        return out
-    out["code"] = body.get("code")
-    out["message"] = str(body.get("message") or "")
-    print(f"code={out['code']} message={out['message']}")
-    print("完整返回（前 4000 字符）：")
-    print(_dump(body, 4000))
-    seen: set[str] = set()
-    for topic, metrics, node in _walk_live_topics(body.get("data") or body):
-        if topic in seen:
+    """report/uni_promotion/config/get：逐 topic 传 data_topics，紧凑打印声明。
+
+    目的：确认 room 维度到底存在不存在、用了哪个消耗字段。
+    - 每个 topic 单独请求：某个 topic 被拒只影响它自己，其余继续；
+    - 只打印 dimensions（字段/名称、是否含 room_id）、metrics（字段/名称/单位）、
+      query_limit，不打印 filter_config.range_values，避免输出被截断；
+    - 某 topic 被拒时打印 code/message 后继续下一个，不据此推断「不支持」。
+    """
+    out = {
+        "code": None,
+        "message": "",
+        "topics": [],
+        # 声明了 room_id 维度的 topic（后续替代路径只用这些 topic）
+        "roomTopics": [],
+    }
+    for topic in UNI_CONFIG_TOPICS:
+        params = {"advertiser_id": advertiser_id, "data_topics": json.dumps([topic])}
+        print(f"\n--- report/uni_promotion/config/get  data_topic={topic} ---")
+        print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(
+            UNI_PROMOTION_CONFIG_PATH, params, token, retries=1, ttl=0
+        )
+        if body is None:
+            # 平台只认单数 data_topic 时再试一次（打印两种参数形状的证据）
+            if "data_topic" in str(error or "") and "data_topics" not in str(error or ""):
+                params = {"advertiser_id": advertiser_id, "data_topic": topic}
+                print(f"改用单数参数重试：{json.dumps(params, ensure_ascii=False)}")
+                body, error = material_board_service._get(
+                    UNI_PROMOTION_CONFIG_PATH, params, token, retries=1, ttl=0
+                )
+        if body is None:
+            print(f"调用失败：{error or '未知错误'}")
+            out["topics"].append(
+                {
+                    "topic": topic,
+                    "code": None,
+                    "message": error or "",
+                    "dimensions": [],
+                    "metrics": [],
+                    "queryLimit": "",
+                    "hasRoomId": False,
+                }
+            )
             continue
-        seen.add(topic)
-        print(f"\n  直播相关 topic：{topic} query_limit={_raw(node.get('query_limit'))}")
-        metric_items = []
-        for metric in metrics if isinstance(metrics, list) else []:
-            if isinstance(metric, dict):
-                name = metric.get("field") or metric.get("name") or metric.get("metric")
-                unit = metric.get("unit") or metric.get("unit_name") or ""
-                query_limit = metric.get("query_limit") or node.get("query_limit")
-            else:
-                name, unit, query_limit = str(metric), "", node.get("query_limit")
-            if not name:
-                continue
-            metric_items.append({"name": name, "unit": str(unit or ""), "queryLimit": query_limit})
-            print(f"    metric={name} 单位={unit or '（未声明）'} query_limit={_raw(query_limit)}")
-        out["topics"].append({"topic": topic, "metrics": metric_items})
-    if not out["topics"]:
-        print("  未在 config 里找到 LIVE/ROOM 相关 topic（看上面完整返回确认结构）")
+        code = body.get("code")
+        message = str(body.get("message") or "")
+        out["code"] = out["code"] if out["code"] is not None else code
+        print(f"code={code} message={message}")
+        if int(code or 0) != 0:
+            # 平台拒绝这个 topic：留原文，继续下一个，不当成「不支持 room 维度」
+            out["topics"].append(
+                {
+                    "topic": topic,
+                    "code": code,
+                    "message": message,
+                    "dimensions": [],
+                    "metrics": [],
+                    "queryLimit": "",
+                    "hasRoomId": False,
+                }
+            )
+            continue
+        nodes = list(_walk_topic_nodes(body.get("data") or body))
+        node = next((item for name, item in nodes if name == topic), None)
+        if node is None and nodes:
+            # 返回里没有同名 topic 时退回第一个声明节点，并在输出里写明
+            print(f"  返回里没有同名 topic，按第一个声明节点解析（{nodes[0][0]}）")
+            node = nodes[0][1]
+        compact = _compact_decl(node) if node is not None else {
+            "dimensions": [],
+            "metrics": [],
+            "queryLimit": "",
+        }
+        has_room = any(item["field"] == "room_id" for item in compact["dimensions"])
+        dims_text = "，".join(
+            "{}({})".format(item["field"], item["name"]) if item["name"] else item["field"]
+            for item in compact["dimensions"]
+        ) or "（未声明）"
+        print(f"  dimensions（含 room_id={has_room}）：{dims_text}")
+        print(f"  query_limit={compact['queryLimit']}")
+        if compact["metrics"]:
+            print("  metrics：")
+            for item in compact["metrics"]:
+                print(
+                    "    {}  名称={}  单位={}".format(
+                        item["field"],
+                        item["name"] or "（未声明）",
+                        item["unit"] or "（未声明）",
+                    )
+                )
+        else:
+            print("  metrics：（未声明）")
+        out["topics"].append(
+            {
+                "topic": topic,
+                "code": code,
+                "message": message,
+                "dimensions": compact["dimensions"],
+                "metrics": compact["metrics"],
+                "queryLimit": compact["queryLimit"],
+                "hasRoomId": has_room,
+            }
+        )
+        if has_room:
+            out["roomTopics"].append(topic)
+    if out["roomTopics"]:
+        print(f"\n  uni_promotion 含 room_id 维度的 topic：{out['roomTopics']}")
+    else:
+        print(
+            "\n  uni_promotion 这 {} 个 topic 的声明里没有 room_id 维度"
+            "（各 topic 的 dimensions 见上；被拒的 topic 以 code/message 为准，"
+            "不代表不支持）".format(len(UNI_CONFIG_TOPICS))
+        )
     return out
 
 
@@ -941,6 +1190,288 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
     return out
 
 
+def _resolve_probe_target(db, advertiser_id: str, b_targets: list[dict]) -> dict | None:
+    """定位固定的对照场次：先看本轮 B 目标，再退回本地 dim 表。"""
+    for item in b_targets:
+        if str(item.get("room_id") or "") == B_DATA_PERIOD_TARGET_ROOM:
+            return item
+    if db is None:
+        return None
+    row = db.scalars(
+        select(DimLiveRoomSession).where(
+            DimLiveRoomSession.advertiser_id == advertiser_id,
+            DimLiveRoomSession.room_id == B_DATA_PERIOD_TARGET_ROOM,
+        )
+    ).first()
+    if row is None:
+        return None
+    return {
+        "room_id": row.room_id,
+        "day": row.stat_date,
+        "status": row.room_status,
+        "start_time": svc.bj_text(row.room_start_at),
+        "end_time": svc.bj_text(row.room_end_at),
+        "start_basis": row.start_basis,
+        # 标记来源，输出里能看出是本地补的窗口
+        "_fromLocal": True,
+    }
+
+
+def _print_b_data_period_variants(db, advertiser_id: str, target: dict | None, token: str) -> dict:
+    """B 的 data_period 三档实测：同一历史场次各跑一次，看分区值是否导致全 0。"""
+    out = {"roomId": "", "localCost": None, "results": []}
+    if target is None:
+        print(
+            f"\n--- B data_period 三档实测：未找到对照场次 {B_DATA_PERIOD_TARGET_ROOM}"
+            "（本轮未返回且本地库无该场），跳过 ---"
+        )
+        return out
+    room_id = str(target.get("room_id") or "")
+    day = target.get("day") or svc.bj_now().date()
+    start_local = _parse_bj(target.get("start_time")) or datetime.combine(day, datetime.min.time())
+    end_local = _parse_bj(target.get("end_time")) or svc.bj_now()
+    end_local = max(end_local, start_local)
+    local = _local_session_cost(db, advertiser_id, start_local, end_local)
+    out["roomId"] = room_id
+    out["localCost"] = local["cost"] if local else None
+    print(
+        f"\n--- B data_period 三档实测  room_id={room_id}  窗口={start_local}~{end_local} ---"
+    )
+    if target.get("_fromLocal"):
+        print("窗口来源：本地 dim_live_room_session（本轮 B 目标里没有该场）")
+    if local is None:
+        print("本地快照对比：无记录（不影响平台返回判断）")
+    else:
+        print(
+            "本地快照差分估算：cost={} 元（快照 {} 张，{} → {}）".format(
+                local["cost"], local["rows"], local["baseAt"] or "场次前无快照", local["lastAt"]
+            )
+        )
+    for period in B_DATA_PERIODS:
+        params = {
+            "advertiser_id": advertiser_id,
+            "room_id": room_id,
+            "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "end_time": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "metrics": json.dumps(list(B_METRIC_FIELDS)),
+            "data_period": period,
+            "order_field": "stat_cost_for_roi2",
+            "order_type": "DESC",
+            "page": 1,
+            "page_size": 10,
+        }
+        print(f"\n  --- data_period={period} ---")
+        print(f"  请求参数：{json.dumps(params, ensure_ascii=False)}")
+        body, error = material_board_service._get(
+            svc.ROOM_METRICS_PATH, params, token, retries=1, ttl=0
+        )
+        result = {
+            "dataPeriod": period,
+            "code": None,
+            "message": "",
+            "accepted": False,
+            "rows": 0,
+            "cost": None,
+            "gmv": None,
+            "roi": None,
+        }
+        if body is None:
+            result["message"] = error or ""
+            print(f"  是否被接受：否（{error or '调用失败'}）")
+            out["results"].append(result)
+            continue
+        result["code"] = body.get("code")
+        result["message"] = str(body.get("message") or "")
+        result["accepted"] = int(body.get("code") or 0) == 0
+        print(f"  code={result['code']} message={result['message']}")
+        rows = svc._metric_rows(body.get("data") or {})
+        result["rows"] = len(rows)
+        cost_sum = 0.0
+        gmv_sum = 0.0
+        roi_value = None
+        for row in rows:
+            cost_sum += _num(row.get("stat_cost_for_roi2")) or 0.0
+            gmv_sum += _num(row.get("total_pay_order_gmv_for_roi2")) or 0.0
+            roi = _num(row.get("total_prepay_and_pay_order_roi2"))
+            if roi is not None:
+                roi_value = roi
+        result.update(
+            {
+                "cost": round(cost_sum, 2) if rows else None,
+                "gmv": round(gmv_sum, 2) if rows else None,
+                "roi": roi_value,
+            }
+        )
+        print(
+            "  是否被接受：{}；返回行数={}；stat_cost_for_roi2={} 元，"
+            "GMV={}，ROI={}".format(
+                "是" if result["accepted"] else "否",
+                len(rows),
+                round(cost_sum, 2) if rows else "-",
+                round(gmv_sum, 2) if rows else "-",
+                _raw(roi_value) if rows else "-",
+            )
+        )
+        if rows:
+            print("  实际返回字段：{}".format(", ".join(sorted(str(key) for key in rows[0].keys()))))
+        print("  原始返回（前 1200 字符）：")
+        print(_dump(body, 1200))
+        out["results"].append(result)
+    print(
+        "\n  对照：上方 B 单次结果使用 data_period={}（settings.report_data_period）。".format(
+            settings.report_data_period
+        )
+    )
+    return out
+
+
+def _print_uni_room_dimension_probe(
+    advertiser_id: str, token: str, uni_config: dict, target: dict | None
+) -> dict:
+    """替代路径：若 uni_promotion 某 topic 声明了 room_id，用 data/get 按 room 拉一次。"""
+    out = {
+        "available": False,
+        "topic": "",
+        "code": None,
+        "message": "",
+        "rows": 0,
+        "cost": "",
+        "costField": "",
+        "reason": "",
+        "allowedDimensions": [],
+    }
+    room_topics = uni_config.get("roomTopics") or []
+    declared_map = {
+        item["topic"]: item for item in (uni_config.get("topics") or [])
+    }
+    out["allowedDimensions"] = sorted(
+        {
+            dim["field"]
+            for item in (uni_config.get("topics") or [])
+            for dim in item.get("dimensions") or []
+        }
+    )
+    print("\n--- 替代路径 report/uni_promotion/data/get（dimensions=[room_id]） ---")
+    if target is None:
+        out["reason"] = "没有可用的对照场次，未调用"
+        print("  没有可用的对照场次，未调用")
+        return out
+    if not room_topics:
+        out["reason"] = "所有 topic 声明里没有 room_id 维度"
+        print("  跳过：uni_promotion config 的 topic 声明里没有 room_id 维度")
+        print("  各 topic 允许的 dimensions（并集）：{}".format(out["allowedDimensions"] or "（未声明）"))
+        for item in uni_config.get("topics") or []:
+            dims = "，".join(dim["field"] for dim in item.get("dimensions") or []) or "（未声明）"
+            print(
+                "    {}：dimensions={} code={} message={}".format(
+                    item["topic"], dims, item.get("code"), item.get("message") or ""
+                )
+            )
+        return out
+    day = target.get("day") or svc.bj_now().date()
+    start_local = _parse_bj(target.get("start_time")) or datetime.combine(day, datetime.min.time())
+    end_local = max(_parse_bj(target.get("end_time")) or svc.bj_now(), start_local)
+    print(
+        "  对照场次 room_id={} 窗口={}~{}".format(
+            target.get("room_id"), start_local, end_local
+        )
+    )
+    for topic in room_topics:
+        declared = declared_map.get(topic) or {}
+        allowed = [dim["field"] for dim in declared.get("dimensions") or []]
+        metrics = [
+            item["field"]
+            for item in declared.get("metrics") or []
+            if item["field"] in COST_METRIC_CANDIDATES
+        ]
+        metric_source = "声明里命中的消耗/GMV/ROI 字段"
+        if not metrics:
+            metrics = [item["field"] for item in declared.get("metrics") or []][:8]
+            metric_source = "声明里没有候选字段，取声明前 8 个"
+        if not metrics:
+            metrics = list(B_METRIC_FIELDS)
+            metric_source = "声明未解析到 metrics，退回 B 的候选清单"
+        params = {
+            "advertiser_id": advertiser_id,
+            "data_topic": topic,
+            "data_period": settings.report_data_period,
+            "dimensions": json.dumps(["room_id"]),
+            "metrics": json.dumps(metrics),
+            "filters": json.dumps([]),
+            "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "end_time": end_local.strftime("%Y-%m-%d %H:%M:%S"),
+            "page": 1,
+            "page_size": 20,
+        }
+        print(f"\n  --- data_topic={topic}（声明含 room_id） ---")
+        print(f"  允许的 dimensions：{allowed or '（未声明）'}")
+        print(f"  metrics 来源：{metric_source}；metrics={metrics}")
+        body, error, shape, sent = _get_with_order_by(
+            UNI_PROMOTION_DATA_PATH, params, token, metrics[0]
+        )
+        print(
+            f"  order_by 形状={shape or '未试成'}；实际请求参数："
+            f"{json.dumps(sent, ensure_ascii=False)}"
+        )
+        out["topic"] = topic
+        if body is None:
+            out["message"] = error or ""
+            print(f"  调用失败：{error or '未知错误'}")
+            print(f"  该 topic 允许的 dimensions：{allowed or '（未声明）'}")
+            continue
+        out["code"] = body.get("code")
+        out["message"] = str(body.get("message") or "")
+        print(f"  code={out['code']} message={out['message']}")
+        rows = _rows_of(body)
+        out["rows"] = len(rows)
+        print(f"  返回行数={len(rows)}")
+        for row in rows[:3]:
+            if not isinstance(row, dict):
+                continue
+            print("    字段名：{}".format(", ".join(sorted(str(key) for key in row.keys()))))
+            for field in COST_METRIC_CANDIDATES:
+                if field in row and _num(row.get(field)) is not None:
+                    print(f"    {field}={_raw(row.get(field))}")
+        print("  原始返回（前 1200 字符）：")
+        print(_dump(body, 1200))
+        if not rows:
+            continue
+        for field in COST_METRIC_CANDIDATES:
+            total = 0.0
+            hit = False
+            for row in rows:
+                value = _num(row.get(field))
+                if value is not None:
+                    hit = True
+                    total += value
+            if hit and total > 0:
+                out.update(
+                    {
+                        "available": True,
+                        "cost": round(total, 2),
+                        "costField": field,
+                        "reason": "",
+                    }
+                )
+                break
+        if out["available"]:
+            break
+    if out["available"]:
+        print(
+            "\n  替代路径结论：可用（{} 的 {} 合计 {}）".format(
+                out["topic"], out["costField"], out["cost"]
+            )
+        )
+    else:
+        print(
+            "\n  替代路径结论：未拿到非 0 消耗"
+            "（code={} message={}，rows={}；不据此推断字段错误）".format(
+                out["code"], out["message"] or "无", out["rows"]
+            )
+        )
+    return out
+
+
 def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> dict:
     """单个账户的探测结果（只读）。"""
     advertiser_id = account["advertiserId"]
@@ -963,6 +1494,9 @@ def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> di
         "bCost": "",
         "bDetails": [],
         "uniConfig": {},
+        "uniRoomProbe": {},
+        "bDataPeriod": {},
+        "reportLiveEmpty": False,
         "roomReport": {},
         "platformStart": "",
         "localStart": "",
@@ -1082,6 +1616,17 @@ def _probe_account(db, account: dict, day: date, token: str, with_b: bool) -> di
     result["bCost"] = b_stats["cost"]
     result["bDetails"] = b_stats.get("details") or []
     result["uniConfig"] = uni_config
+    result["reportLiveEmpty"] = bool(report_live.get("empty"))
+    # 固定对照场次：data_period 三档 + uni_promotion room 维度替代路径
+    target = _resolve_probe_target(db, advertiser_id, b_targets) if with_b else None
+    result["bDataPeriod"] = (
+        _print_b_data_period_variants(db, advertiser_id, target, token) if with_b else {}
+    )
+    result["uniRoomProbe"] = (
+        _print_uni_room_dimension_probe(advertiser_id, token, uni_config, target)
+        if with_b
+        else {}
+    )
     result["historyProbes"] = history.get("probes") or []
 
     # 8) 汇总取数：today_live.stat_cost 只做参考（标准口径，全域账户可能为 0）
@@ -1244,6 +1789,24 @@ def _print_conclusion(results: list[dict]) -> None:
                 )
             else:
                 b_text = "无可用行（依据：{}，接口明细见上）".format(counts)
+        # data_period 三档：同一历史场次各跑一次，回答「是不是分区值导致全 0」
+        periods = (item.get("bDataPeriod") or {}).get("results") or []
+        if periods:
+            local_cost = (item.get("bDataPeriod") or {}).get("localCost")
+            b_text += "；data_period 三档（room_id={}，本地估算 {}{}）：{}".format(
+                (item.get("bDataPeriod") or {}).get("roomId") or "-",
+                local_cost if local_cost is not None else "-",
+                " 元" if local_cost is not None else "",
+                "，".join(
+                    "{}={}，{} 行，消耗 {}".format(
+                        row["dataPeriod"],
+                        "接受" if row["accepted"] else "拒绝(code={})".format(row["code"]),
+                        row["rows"],
+                        "{} 元".format(row["cost"]) if row["cost"] is not None else "-",
+                    )
+                    for row in periods
+                ),
+            )
         print("2) B 场次指标：{}".format(b_text))
 
         report = item.get("roomReport") or {}
@@ -1253,10 +1816,12 @@ def _print_conclusion(results: list[dict]) -> None:
         else:
             parts = []
             for topic in topics:
+                shape = topic.get("orderByShape") or "未试成"
                 if topic["positive"]:
                     parts.append(
-                        "{}: code={} 行数={} 命中 {}={}".format(
+                        "{}: order_by={} code={} 行数={} 命中 {}={}".format(
                             topic["topic"],
+                            shape,
                             topic["code"],
                             topic["rows"],
                             topic["positiveField"],
@@ -1265,8 +1830,9 @@ def _print_conclusion(results: list[dict]) -> None:
                     )
                 else:
                     parts.append(
-                        "{}: code={} 行数={} 无 >0 指标（message={}）".format(
+                        "{}: order_by={} code={} 行数={} 无 >0 指标（message={}）".format(
                             topic["topic"],
+                            shape,
                             topic["code"],
                             topic["rows"],
                             topic["message"] or "空",
@@ -1281,14 +1847,52 @@ def _print_conclusion(results: list[dict]) -> None:
         config = item.get("uniConfig") or {}
         if config:
             topics_text = "；".join(
-                "{}（{} 个 metrics）".format(topic["topic"], len(topic["metrics"]))
+                "{}（dimensions={}，{} 个 metrics，unit={}）".format(
+                    topic["topic"],
+                    "/".join(dim["field"] for dim in topic.get("dimensions") or [])
+                    or "未声明",
+                    len(topic["metrics"]),
+                    "/".join(
+                        sorted({m["unit"] for m in topic["metrics"] if m.get("unit")})
+                    )
+                    or "未声明",
+                )
                 for topic in config.get("topics") or []
-            ) or "未找到 LIVE/ROOM 相关 topic（见上方完整返回）"
+            ) or "未解析到 topic 声明（见上方输出）"
+            room_topics = config.get("roomTopics") or []
             print(
-                "4) uni_promotion config：code={} message={}；{}".format(
-                    config.get("code"), config.get("message") or "", topics_text
+                "4) uni_promotion config：code={} message={}；{}；含 room_id 维度的 topic：{}".format(
+                    config.get("code"),
+                    config.get("message") or "",
+                    topics_text,
+                    "、".join(room_topics) if room_topics else "无",
                 )
             )
+
+            probe = item.get("uniRoomProbe") or {}
+            if probe.get("available"):
+                room_text = "可用（依据：{} 按 room_id 拉数，{} 合计 {} 元，{} 行）".format(
+                    probe.get("topic"), probe.get("costField"), probe.get("cost"), probe.get("rows")
+                )
+            elif probe:
+                room_text = "未拿到非 0 消耗（依据：{}；code={} message={}；rows={}；允许维度={}）".format(
+                    probe.get("topic") or "无",
+                    probe.get("code"),
+                    probe.get("message") or probe.get("reason") or "无",
+                    probe.get("rows"),
+                    "/".join(probe.get("allowedDimensions") or []) or "未声明",
+                )
+            else:
+                room_text = "未调用（--no-b 或无对照场次）"
+            print("5) uni_promotion room 维度替代路径：{}".format(room_text))
+
+        print(
+            "6) report/live/get（fields=[stat_cost]）：{}".format(
+                "data={} → 该接口今日无返回"
+                if item.get("reportLiveEmpty")
+                else "有返回（见上方 stat_cost）"
+            )
+        )
 
 
 def main() -> int:
@@ -1353,8 +1957,9 @@ def main() -> int:
         )
         print(
             "口径：today_live=room/get（LIVING / DELIVERY_OK / 不过滤 各一次）+ room/detail/get "
-            "+ date_time 历史回溯 T-1/T-7/T-30/T-180；B=dimension_data/room/get（单位元，默认开启）；"
-            "report/live/get=今日日聚合；均只读。"
+            "+ date_time 历史回溯 T-1/T-7/T-30/T-180；B=dimension_data/room/get（单位元，默认开启）"
+            "并对固定历史场次跑 data_period 三档；uni_promotion config/data 核对 room 维度；"
+            "report/live/get=今日日聚合（最小字段 stat_cost）；均只读。"
         )
         results = []
         for account in accounts:
