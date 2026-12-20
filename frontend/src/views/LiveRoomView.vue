@@ -188,9 +188,6 @@
           </template>
         </el-table-column>
         <el-table-column prop="lastSeenAt" label="最后可见" width="150" />
-        <el-table-column prop="materialCreatedAt" label="平台创建时间" width="150">
-          <template #default="{ row }">{{ row.materialCreatedAt || '—' }}</template>
-        </el-table-column>
         <el-table-column prop="poolJoinedAt" label="入池时间" width="150">
           <template #default="{ row }">{{ row.poolJoinedAt || '—' }}</template>
         </el-table-column>
@@ -349,6 +346,15 @@ const UNKNOWN_REASON_LABELS = {
   REPORT_NO_CREATE_TIME: '平台报表未返回创建时间',
   UNKNOWN: '字段缺失，无法判定',
 }
+// 明细口径：卡片「另有 N 条」是逐账户统计，明细只能取当前统计范围内的账户，
+// 否则「全部在播」会把没在播的账户也算进来，条数必然大于卡片。
+const unknownScopeIds = computed(() =>
+  considerRooms.value.map((room) => String(room.advertiserId || '')).filter(Boolean),
+)
+// 只有一个账户时按后端可选参数 advertiserId 传单账户口径；多账户仍由 advertiser_ids 承载
+const unknownAdvertiserId = computed(() =>
+  unknownScopeIds.value.length === 1 ? unknownScopeIds.value[0] : undefined,
+)
 const unknownVisible = ref(false)
 const unknownLoading = ref(false)
 const unknownError = ref('')
@@ -363,7 +369,9 @@ const loadUnknownMaterials = async () => {
   unknownError.value = ''
   try {
     const data = await fetchUnknownJoinMaterials({
-      advertiser_ids: selectedIds.value.length ? selectedIds.value.join(',') : 'all',
+      advertiser_ids: unknownScopeIds.value.length ? unknownScopeIds.value.join(',') : 'all',
+      // 单账户范围带上 advertiserId（后端可选参数，未就绪时会被忽略，前端不本地凑数）
+      advertiserId: unknownAdvertiserId.value,
       page: unknownPage.value,
       pageSize: unknownPageSize.value,
     })
