@@ -11,7 +11,8 @@
           素材层最小颗粒是小时桶（平台素材报表无 5 分钟维度），归因为整小时桶估算；
           AIGC / AI成片当前无接口，合并展示；有接口后拆分。
           素材合计与场次总消耗的差额见 overflowCost。
-          表中「-」表示本场指标未就绪或字段未返回，不代表 0。
+          表中「—」表示本场指标未就绪或平台未返回可用指标，不代表 0；
+          平台返回 0 但待核验的场次单独标注，不当真实消耗。
         </p>
       </div>
     </div>
@@ -135,13 +136,20 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="room_id" min-width="200">
+        <el-table-column label="直播间" min-width="230">
           <template #default="{ row }">
-            <div class="la__room-text">
-              <span class="la__room-title" :title="row.roomTitle || row.roomId">
-                {{ row.roomTitle || '未命名直播间' }}
-              </span>
-              <span class="la__sub mono">roomId {{ row.roomId }}</span>
+            <div class="la__room">
+              <RoomAvatar
+                size="md"
+                :src="row.awemeAvatar || row.roomCover"
+                :name="roomNameOf(row)"
+              />
+              <div class="la__room-text">
+                <span class="la__room-title" :title="roomNameOf(row)">
+                  {{ roomNameOf(row) }}
+                </span>
+                <span class="la__sub mono">roomId {{ row.roomId }}</span>
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -369,12 +377,12 @@
             <div class="la__room">
               <RoomAvatar
                 size="md"
-                :src="row.roomCover"
-                :name="row.roomTitle || row.anchorNick || row.roomId"
+                :src="row.awemeAvatar || row.roomCover"
+                :name="roomNameOf(row)"
               />
               <div class="la__room-text">
-                <span class="la__room-title" :title="row.roomTitle || row.roomId">
-                  {{ row.roomTitle || '未命名直播间' }}
+                <span class="la__room-title" :title="roomNameOf(row)">
+                  {{ roomNameOf(row) }}
                 </span>
                 <span class="la__sub mono">
                   roomId {{ row.roomId }}
@@ -412,33 +420,33 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="消耗" min-width="96" align="right">
+        <el-table-column label="消耗" min-width="110" align="right">
           <template #default="{ row }">
-            <span class="num">{{ moneyCell(row, row.cost) }}</span>
+            <LiveSessionMetricCell :row="row" field="cost" format="money" show-badge />
           </template>
         </el-table-column>
 
-        <el-table-column label="GMV" min-width="96" align="right">
+        <el-table-column label="GMV" min-width="106" align="right">
           <template #default="{ row }">
-            <span class="num">{{ moneyCell(row, row.gmv) }}</span>
+            <LiveSessionMetricCell :row="row" field="gmv" format="money" />
           </template>
         </el-table-column>
 
-        <el-table-column label="ROI" min-width="76" align="right">
+        <el-table-column label="ROI" min-width="86" align="right">
           <template #default="{ row }">
-            <span class="num">{{ roiCell(row, row.roi) }}</span>
+            <LiveSessionMetricCell :row="row" field="roi" format="roi" />
           </template>
         </el-table-column>
 
-        <el-table-column label="净成交" min-width="96" align="right">
+        <el-table-column label="净成交" min-width="106" align="right">
           <template #default="{ row }">
-            <span class="num">{{ moneyCell(row, row.settleAmount) }}</span>
+            <LiveSessionMetricCell :row="row" field="settleAmount" format="money" />
           </template>
         </el-table-column>
 
-        <el-table-column label="订单数" min-width="76" align="right">
+        <el-table-column label="订单数" min-width="86" align="right">
           <template #default="{ row }">
-            <span class="num">{{ countCell(row, row.payOrderCount) }}</span>
+            <LiveSessionMetricCell :row="row" field="payOrderCount" format="number" />
           </template>
         </el-table-column>
 
@@ -494,12 +502,12 @@ import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import QcUnavailable from '@/components/common/QcUnavailable.vue'
 import RoomAvatar from '@/components/common/RoomAvatar.vue'
 import LiveSessionDrawer from '@/components/dashboard/LiveSessionDrawer.vue'
+import LiveSessionMetricCell from '@/components/dashboard/LiveSessionMetricCell.vue'
 import { fetchLiveAnalysisSessions, fetchOverview } from '@/api/modules/ops'
 import { describeApiError } from '@/api/request'
 import { PERIOD_OPTIONS } from '@/constants'
 import { useAccountStore } from '@/stores/account'
 import { addDays, formatDate, resolvePresetRange, todayOf } from '@/utils/dateRange'
-import { formatMoney, formatNumber, formatRoi } from '@/utils/format'
 import { InfoFilled, Lock, WarningFilled } from '@element-plus/icons-vue'
 
 const accountStore = useAccountStore()
@@ -919,21 +927,8 @@ const openDetail = (row) => {
   detailVisible.value = true
 }
 
-// 指标单元格：hasMetrics=false / null 显示「-」，绝不显示 0
-const moneyCell = (row, value) => {
-  if (!row.hasMetrics || value === null || value === undefined || value === '') return '-'
-  return `¥${formatMoney(value)}`
-}
-
-const roiCell = (row, value) => {
-  if (!row.hasMetrics || value === null || value === undefined || value === '') return '-'
-  return formatRoi(value)
-}
-
-const countCell = (row, value) => {
-  if (!row.hasMetrics || value === null || value === undefined || value === '') return '-'
-  return formatNumber(value)
-}
+// 直播间展示名：标题优先，其次抖音号昵称，都没有时用统一占位（不暴露 room_id 当标题）
+const roomNameOf = (row) => row?.roomTitle || row?.awemeName || '直播间'
 
 const shortDateTime = (text) => {
   const raw = String(text || '')
