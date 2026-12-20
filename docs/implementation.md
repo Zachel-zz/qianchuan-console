@@ -113,6 +113,17 @@
 - 生产数据库与部署环境（PostgreSQL、域名、HTTPS、进程守护）。
 - 定时拉数调度（当前为启动时灌数 + 手动 `POST /sync/metrics`；接真后建议用 Redis + RQ 定时任务，接口已预留 `sync_recent_days`）。
 
+### 直播场次指标口径（room 维度）
+
+- 场次发现：`GET /open_api/v1.0/qianchuan/today_live/room/get/`（列表，`date_time` 支持历史回溯）+ `room/detail/get`（实际开播/下播时间，用户已核对与千川后台一致）。v3 `report/live_room/analysis/get` 属巨量引擎接口，千川应用无权限（40002），已停用。
+- 场次指标：`GET /open_api/v1.0/qianchuan/report/uni_promotion/dimension_data/room/get/`，`room_id` 来自 today_live，`start_time`=开播、`end_time`=下播（FINISH 用平台 `end_time`，在播用 now），`data_period=OVER_ALL_DATA`，metrics 为 `stat_cost_for_roi2` / `total_pay_order_gmv_for_roi2` / `total_prepay_and_pay_order_roi2`，单位元。
+- **实测事实（2026-12，用户运行机）**：B 对今日 `room_id` 返回 1 行，但上述三项全 0。字段是否选错**尚未确认**：需要在运行机用 `backend/scripts/probe_live_analysis.py` 打印 `report/uni_promotion/config/get` 的 data_topic 声明（metrics 名称 / 单位 / `query_limit`）后再定，**不得凭猜改字段名**。
+- 因此场次 DTO 增加 `metricsStatus`：`nonzero`（可直接用）/ `zero_cost`（有行但全 0，不当真实 0）/ `no_rows`（无事实行或 0 行）/ `error`（报错或无权限）。只有 `nonzero` 返回数值，其余返回 `null`（前端显示「—」），原始 0 值保留在 `platformRaw` 作为证据。
+- 平台指标不可用时，列表与详情给本地小时快照估算并标 `estimate=true` / `estimateSource=hour_bucket_sum`，绝不静默填 0；小时桶归因口径不变。
+- 重复拉取保护：若本次 B 返回全 0 而库里已有非 0 值，保留上次非 0 值（`pull_error` 记 `zero_cost`），避免一次抖动把历史数据擦成 0。
+- 抖音头像：`today_live` 的 `aweme_avatar` 是带签名、会过期的直链。后端只把 `aweme_avatar[0]`、`aweme_name`、`room_title` 落库（`dim_live_room_session` 与 `advertisers`），页面统一读 `GET /api/v1/live-analysis/aweme-avatar?advertiserId=&awemeId=`：302 跳到最新直链，后端 10 分钟短缓存并回源 today_live 刷新签名。
+- 错误原文：`material_board_service._get` 现在把平台 `code` / `message` / `request_id` 一起透出，`SyncRun.message` 与 `session_data_status` 返回 `platformCode` / `platformMessage` / `requestId`，前端红条不再只剩通用文案。
+
 ## 6. 抖店（交易侧）预留，本期不实现
 
 已按约束完成 4 件低成本的事，未写任何抖店业务代码：

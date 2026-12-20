@@ -54,6 +54,12 @@ class Advertiser(Base):
     delivery_anchor_avatar: Mapped[str] = mapped_column(String(512), default="")
     # 计划修改时间按接口原样字符串保存，避免时区二次换算
     delivery_modify_time: Mapped[str] = mapped_column(String(32), default="")
+    # 授权抖音号头像：today_live/room/get 的 aweme_avatar[0]（签名直链会过期），
+    # 账户下拉框读后端代理地址；aweme_id 记录这份头像属于哪个抖音号。
+    aweme_id: Mapped[str] = mapped_column(String(32), default="")
+    aweme_name: Mapped[str] = mapped_column(String(128), default="")
+    aweme_avatar: Mapped[str] = mapped_column(String(512), default="")
+    aweme_avatar_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     delivery_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     delivery_error: Mapped[str] = mapped_column(String(255), default="")
     last_sync_status: Mapped[str] = mapped_column(String(24), default="unknown")

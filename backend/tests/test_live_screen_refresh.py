@@ -19,6 +19,19 @@ import pytest
 from app.services import live_board_service, live_status_service, material_board_service
 
 
+@pytest.fixture(autouse=True)
+def _reset_screen_cooldown():
+    """画面失败会进 300 秒冷却（模块级），逐个用例前清掉，避免用例间互相影响。"""
+    material_board_service.clear_screen_cooldown()
+    # 日报行缓存同样跨用例共享，清掉才能确保每个用例真的走到 _get
+    material_board_service._DAY_CACHE.clear()
+    material_board_service._DATA_CACHE.clear()
+    yield
+    material_board_service.clear_screen_cooldown()
+    material_board_service._DAY_CACHE.clear()
+    material_board_service._DATA_CACHE.clear()
+
+
 def _row(hour: str, metrics: dict, material_id: str | None = None, name: str = "") -> dict:
     dims = {"range_stat_time_hour": {"ValueStr": hour}}
     if material_id is not None:
@@ -211,6 +224,86 @@ def test_screen_status_mapping_prefers_explicit_unavailable():
         "available": False,
         "error": "code=40000 下游依赖服务相关错误",
         "rowCount": 0,
+        # 没有冷却信息时 degraded 必须是 False，避免把普通失败说成降级
+        "degraded": False,
+        "cooldownUntil": "",
+        "nextRetryAt": "",
     }
     # 旧缓存/未带字段时默认可用，行为与改动前一致
-    assert live_board_service._screen_status({}) == {"available": True, "error": "", "rowCount": 0}
+    assert live_board_service._screen_status({})["available"] is True
+    assert live_board_service._screen_status({})["rowCount"] == 0
+
+
+def test_screen_cooldown_skips_source_and_exposes_state(monkeypatch):
+    """40000 后进入冷却：本轮不再请求画面来源，并返回冷却到期时间。"""
+    monkeypatch.setattr(material_board_service, "_access_token", lambda db: "token")
+    monkeypatch.setattr(
+        live_status_service,
+        "resolve_session",
+        lambda db, advertiser_id: {
+            "isLive": True,
+            "startBasis": "status_change",
+            "startAt": "2026-12-19T12:00:00",
+            "startPrecisionSeconds": 60,
+            "crossDay": False,
+            "gapDetected": False,
+            "endAt": None,
+            "note": "",
+            "startCalibration": {},
+        },
+    )
+    calls = {"screen": 0}
+
+    def fake_get(path, params, token, retries=2, max_wait=None, ttl=None):
+        if params["data_topic"] == material_board_service.SCREEN_TOPIC:
+            calls["screen"] += 1
+            return None, "code=40000 下游依赖服务相关错误 request_id=abc123"
+        return (
+            {"data": {"rows": [_video_row()], "page_info": {"total_page": 1}}},
+            "",
+        )
+
+    monkeypatch.setattr(material_board_service, "_get", fake_get)
+    first = material_board_service.get_material_rank(
+        None,
+        "1721805372122123",
+        sort="cost",
+        limit=20,
+        scope="session",
+        source_keys={"live_video", "live_screen"},
+    )
+    # 首个请求失败 + 核心 6 字段重试（原有重试逻辑保留，不额外放大）
+    assert calls["screen"] == 2
+    assert first["screenAvailable"] is False
+    assert first["screenCooldownUntil"]
+    state = material_board_service.screen_cooldown_state("1721805372122123")
+    assert state["active"] is True
+    assert "40000" in state["lastError"]
+
+    # 冷却期内再刷新：直接跳过画面来源，不再打上游（避免 30 秒一轮反复撞 40000）
+    material_board_service._DAY_CACHE.clear()
+    material_board_service._DATA_CACHE.clear()
+    calls["screen"] = 0
+    second = material_board_service.get_material_rank(
+        None,
+        "1721805372122123",
+        sort="cost",
+        limit=20,
+        scope="session",
+        source_keys={"live_video", "live_screen"},
+    )
+    assert calls["screen"] == 0
+    assert second["screenAvailable"] is False
+    assert "冷却中" in second["screenError"]
+    assert second["screenCooldownUntil"]
+
+
+def test_screen_cooldown_cleared_when_expired(monkeypatch):
+    material_board_service._SCREEN_COOLDOWN["x"] = {
+        "until": 0,
+        "error": "code=40000",
+        "at": 0,
+    }
+    state = material_board_service.screen_cooldown_state("x")
+    assert state["active"] is False
+    assert "x" not in material_board_service._SCREEN_COOLDOWN

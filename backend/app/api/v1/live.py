@@ -46,7 +46,9 @@ def get_live_board(
     advertiser_ids: str | None = Query(None, description="all 或逗号分隔的账户 ID"),
     material_sort: str = Query("cost", description="素材排序：cost / roi / settle"),
     material_limit: int = Query(20, ge=1, le=50, description="素材排行条数"),
-    refresh: bool = Query(False, description="跳过 45 秒整份响应缓存，强制重算"),
+    refresh: bool = Query(
+        False, description="跳过 45 秒整份响应缓存强制重算；10 秒内重复传只回缓存（防叠刷）"
+    ),
     user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
     db: Session = Depends(get_db),
 ):
@@ -61,6 +63,11 @@ def get_live_board(
             "liveCount": 0,
             "rooms": [],
             "skipped": [],
+            # 与正常返回保持同一组刷新字段，前端不用分支处理
+            "refreshedAt": None,
+            "nextRefreshAt": None,
+            "refreshIntervalSeconds": live_board_service.BOARD_REFRESH_INTERVAL_SECONDS,
+            "cooldowns": [],
             "notes": {"reason": "当前账号没有可见的投放账户"},
         }
     return live_board_service.build_board(db, ids, material_sort, material_limit, refresh)

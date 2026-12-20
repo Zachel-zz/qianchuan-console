@@ -25,7 +25,13 @@ from app.models.live import LiveMaterialPoolItem, LivePlanStatusEvent
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
 from app.models.metrics import SyncRun
 from app.services import live_analysis_service as svc
-from app.services import live_analysis_scheduler, live_status_service, today_live_service
+from app.services import (
+    live_analysis_scheduler,
+    live_board_service,
+    live_status_service,
+    material_board_service,
+    today_live_service,
+)
 
 BJ = timedelta(hours=8)
 
@@ -1238,3 +1244,332 @@ def test_sync_metrics_counts_nonzero_cost(db, monkeypatch):
     fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
     assert fact.cost == 88.0
     assert fact.pull_status == "ok"
+
+
+# ---------------------------------------------------------------------------
+# 本轮修复：指标 metricsStatus / 头像 / 平台错误原文 / 大屏刷新与冷却
+# ---------------------------------------------------------------------------
+
+
+def test_metrics_payload_distinguishes_zero_cost_from_real_zero(db):
+    """B 有行但全 0 → zero_cost：指标返回 null，原始 0 值只放 platformRaw。"""
+    _advertiser(db, "1001", "账户一")
+    zero = FactLiveRoomSessionMetrics(
+        advertiser_id="1001",
+        room_id="r-zero",
+        stat_date=date(2026, 12, 19),
+        cost=0,
+        gmv=0,
+        roi=0,
+        pay_order_count=0,
+        pull_status="ok",
+    )
+    db.add(zero)
+    db.commit()
+    payload = svc._metrics_payload(zero)
+    assert payload["metricsStatus"] == "zero_cost"
+    assert payload["available"] is False
+    assert payload["cost"] is None and payload["gmv"] is None and payload["roi"] is None
+    assert payload["platformRaw"]["cost"] == 0
+    assert payload["estimate"] is True
+
+    # 没有事实行 = no_rows；接口报错 = error
+    assert svc.metrics_state(None) == "no_rows"
+    zero.pull_status = "error"
+    assert svc.metrics_state(zero) == "error"
+
+
+def test_list_sessions_zero_cost_returns_null_and_estimate(db, monkeypatch):
+    """历史场次 B 全 0：列表指标必须是 null + estimate，不允许显示 0。"""
+    _advertiser(db, "1001", "账户一")
+    row = _session(
+        db,
+        "1001",
+        "r-zero",
+        datetime(2026, 12, 19, 10, 0),
+        datetime(2026, 12, 19, 11, 0),
+    )
+    # B 有行但三项全 0（用户实测 today_live room_id 的情况）
+    db.add(
+        FactLiveRoomSessionMetrics(
+            advertiser_id="1001",
+            room_id="r-zero",
+            stat_date=row.stat_date,
+            cost=0,
+            gmv=0,
+            roi=0,
+            pay_order_count=0,
+            pull_status="ok",
+        )
+    )
+    db.commit()
+    # 没有 token 时估算不可用，但必须明确给出 estimate 结构而不是 0
+    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "")
+    payload = svc.list_sessions(db, ["1001"], date(2026, 12, 19), date(2026, 12, 19))
+    item = payload["items"][0]
+    assert item["metricsStatus"] == "zero_cost"
+    assert item["hasMetrics"] is False
+    assert item["cost"] is None and item["gmv"] is None and item["roi"] is None
+    assert item["estimate"]["estimated"] is True
+    assert item["estimate"]["cost"] is None
+    assert "全为 0" in item["metricsMessage"]
+
+
+def test_list_sessions_nonzero_has_no_estimate(db):
+    _advertiser(db, "1001", "账户一")
+    _session(
+        db,
+        "1001",
+        "r-ok",
+        datetime(2026, 12, 19, 10, 0),
+        datetime(2026, 12, 19, 11, 0),
+        cost=12.5,
+    )
+    payload = svc.list_sessions(db, ["1001"], date(2026, 12, 19), date(2026, 12, 19))
+    item = payload["items"][0]
+    assert item["metricsStatus"] == "nonzero"
+    assert item["cost"] == 12.5
+    assert "estimate" not in item
+
+
+def test_sync_metrics_keeps_last_nonzero_when_platform_returns_zero(db, monkeypatch):
+    """B 本次返回全 0：不能把上次非 0 消耗擦成 0，只记 zero_cost。"""
+    _advertiser(db, "1001", "账户一")
+    _session(
+        db,
+        "1001",
+        "r-keep",
+        datetime(2026, 12, 19, 10, 0),
+        datetime(2026, 12, 19, 11, 0),
+        cost=50,
+    )
+    monkeypatch.setattr(
+        svc,
+        "fetch_room_metrics",
+        lambda *args, **kwargs: {
+            "status": SourceStatus.OK,
+            "message": "",
+            "rows": [{"stat_datetime": "r-keep"}],
+            "totals": {key: 0.0 for key in svc.ROOM_METRIC_FIELDS},
+            "stat_datetime": "r-keep",
+            "roi_from_platform": False,
+        },
+    )
+    result = svc.sync_metrics(db, "1001", date(2026, 12, 19), date(2026, 12, 19), token="t")
+    assert result["zeroCost"] == 1
+    assert result["nonzeroCost"] == 0
+    fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
+    assert fact.cost == 50
+    assert "zero_cost" in fact.pull_error
+
+
+def test_fetch_room_metrics_sends_data_period_and_surfaces_request_id(monkeypatch):
+    calls = []
+
+    def fake_get(path, params, token, retries=2, ttl=None, max_wait=None):
+        calls.append(dict(params))
+        return None, "code=40000 下游依赖服务相关错误 request_id=req-1"
+
+    monkeypatch.setattr(svc.material_board_service, "_get", fake_get)
+    payload = svc.fetch_room_metrics(
+        "1001", "r-1", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0), "t"
+    )
+    assert payload["status"] == SourceStatus.ERROR
+    assert payload["platformCode"] == 40000
+    assert payload["requestId"] == "req-1"
+    assert "下游依赖服务相关错误" in payload["platformMessage"]
+    # data_period 显式传，与素材报表同口径（OVER_ALL_DATA）
+    assert calls[0]["data_period"] == "OVER_ALL_DATA"
+    assert calls[0]["metrics"]
+
+
+def test_fetch_room_metrics_retries_without_data_period_on_param_error(monkeypatch):
+    """平台不接受 data_period 时去掉该参数重试一次，不能因此整条 B 链路失败。"""
+    calls = []
+
+    def fake_get(path, params, token, retries=2, ttl=None, max_wait=None):
+        calls.append(dict(params))
+        if "data_period" in params:
+            return None, "code=400153 请求参数设置错误"
+        return (
+            {
+                "data": {
+                    "list": [
+                        {
+                            "stat_cost_for_roi2": 12.5,
+                            "total_pay_order_gmv_for_roi2": 25.0,
+                            "total_prepay_and_pay_order_roi2": 2.0,
+                        }
+                    ]
+                }
+            },
+            "",
+        )
+
+    monkeypatch.setattr(svc.material_board_service, "_get", fake_get)
+    payload = svc.fetch_room_metrics(
+        "1001", "r-2", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0), "t"
+    )
+    assert payload["status"] == SourceStatus.OK
+    assert len(calls) == 2
+    assert "data_period" not in calls[1]
+    assert "data_period" not in payload["requestParams"]
+
+
+def test_sync_today_sessions_persists_aweme_avatar(db, monkeypatch):
+    """today_live 的 aweme_avatar / aweme_name / room_title 落库，账户级也更新。"""
+    _advertiser(db, "1001", "账户一")
+    monkeypatch.setattr(today_live_service, "QianchuanSource", _FakeAwemeSource)
+    monkeypatch.setattr(
+        today_live_service,
+        "fetch_today_rooms",
+        lambda *args, **kwargs: {
+            "status": SourceStatus.OK,
+            "rows": [
+                {
+                    "room_id": "room-9",
+                    "room_status": "LIVING",
+                    "start_time": "2026-12-20 10:00:00",
+                    "aweme_avatar": ["https://p3.example.com/a.jpg?sig=1"],
+                    "room_title": "今日直播",
+                }
+            ],
+            "errors": [],
+        },
+    )
+    monkeypatch.setattr(
+        today_live_service,
+        "fetch_room_detail",
+        lambda *args, **kwargs: {
+            "status": SourceStatus.OK,
+            "data": {
+                "start_time": "2026-12-20 10:05:00",
+                "room_status": "LIVING",
+                "room_title": "今日直播",
+                "aweme_avatar": ["https://p3.example.com/a.jpg?sig=2"],
+                "aweme_name": "小店号",
+            },
+            "errors": [],
+        },
+    )
+    result = today_live_service.sync_today_sessions(
+        db, "1001", date(2026, 12, 20), token="t"
+    )
+    assert result["rooms"] == 1
+    row = db.scalars(select(DimLiveRoomSession)).one()
+    assert row.aweme_avatar.endswith("sig=2")
+    assert row.aweme_name == "小店号"
+    assert row.room_title == "今日直播"
+    account = db.scalars(select(Advertiser)).one()
+    assert account.aweme_avatar.endswith("sig=2")
+    assert account.aweme_id == "aw-1"
+
+
+def test_list_sessions_returns_proxy_avatar_path(db, monkeypatch):
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "r-avatar", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0))
+    row = db.scalars(select(DimLiveRoomSession)).one()
+    row.aweme_id = "aw-1"
+    row.aweme_avatar = "https://p3.example.com/a.jpg?sig=1"
+    db.commit()
+    monkeypatch.setattr(svc, "resolve_access_token", lambda _db: "")
+    payload = svc.list_sessions(db, ["1001"], date(2026, 12, 19), date(2026, 12, 19))
+    item = payload["items"][0]
+    assert item["awemeAvatar"].startswith("/api/v1/live-analysis/aweme-avatar")
+    assert "awemeId=aw-1" in item["awemeAvatar"]
+    # 不返回即将过期的签名直链
+    assert "sig=1" not in item["awemeAvatar"]
+
+
+def test_resolve_aweme_avatar_uses_db_and_api_redirects(db, api_app):
+    from app.core.clock import utcnow
+
+    today_live_service._AVATAR_CACHE.clear()
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "r-av", datetime(2026, 12, 19, 10, 0), datetime(2026, 12, 19, 11, 0))
+    row = db.scalars(select(DimLiveRoomSession)).one()
+    row.aweme_id = "aw-1"
+    row.aweme_avatar = "https://p3.example.com/a.jpg?sig=1"
+    row.aweme_avatar_at = utcnow()
+    db.commit()
+
+    payload = today_live_service.resolve_aweme_avatar(db, "1001", "aw-1")
+    assert payload["url"] == "https://p3.example.com/a.jpg?sig=1"
+    assert payload["stale"] is False
+
+    status, _ = _asgi_get(
+        api_app, "/api/v1/live-analysis/aweme-avatar", "advertiserId=1001&awemeId=aw-1"
+    )
+    assert status == 302
+    # 库里没有的账户：404，不触达上游
+    status, _ = _asgi_get(
+        api_app, "/api/v1/live-analysis/aweme-avatar", "advertiserId=9999"
+    )
+    assert status == 404
+
+
+def test_session_data_status_surfaces_platform_error_detail(db):
+    """红条要能显示平台 code / message / request_id，而不是只有通用文案。"""
+    _advertiser(db, "1001", "账户一")
+    db.add(
+        SyncRun(
+            source="qianchuan",
+            granularity="room",
+            stat_date=date(2026, 12, 20),
+            advertiser_id="1001",
+            status="error",
+            row_count=0,
+            message="code=40000 下游依赖服务相关错误 request_id=req-9",
+            finished_at=datetime(2026, 12, 20, 3, 0),
+        )
+    )
+    db.commit()
+    status = svc.session_data_status(db, ["1001"], date(2026, 12, 20), date(2026, 12, 20))
+    assert status["status"] == "error"
+    assert status["platformCode"] == 40000
+    assert status["requestId"] == "req-9"
+    assert "下游依赖服务相关错误" in status["message"]
+    assert "code=40000" in status["platformMessage"]
+    account = status["accounts"][0]
+    assert account["platformCode"] == 40000
+    assert account["requestId"] == "req-9"
+
+
+def test_board_refresh_meta_and_cooldown_rows():
+    import time as _time
+
+    meta = live_board_service._refresh_meta(
+        {"generatedAt": "2026-12-20T10:00:00"}, ["1001"]
+    )
+    assert meta["refreshedAt"] == "2026-12-20T10:00:00"
+    assert meta["refreshIntervalSeconds"] == 30
+    assert meta["manualRefreshMinIntervalSeconds"] == 10
+    assert meta["nextRefreshAt"]
+
+    material_board_service.clear_screen_cooldown()
+    material_board_service._SCREEN_COOLDOWN["1001"] = {
+        "until": _time.time() + 120,
+        "error": "code=40000 下游依赖服务相关错误",
+        "at": _time.time(),
+    }
+    rows = live_board_service._cooldown_rows(["1001", "1002"])
+    material_board_service.clear_screen_cooldown()
+    assert len(rows) == 1
+    assert rows[0]["advertiserId"] == "1001"
+    assert rows[0]["source"] == "live_screen"
+    assert rows[0]["degraded"] is True
+    assert rows[0]["remainingSeconds"] > 0
+
+
+def test_sync_metrics_skips_finished_session_without_platform_end_time(db, monkeypatch):
+    """FINISH 场次缺平台 end_time：不拿 now 当终点查询 B，直接留痕跳过。"""
+    _advertiser(db, "1001", "账户一")
+    _session(db, "1001", "r-no-end", datetime(2026, 12, 19, 10, 0), None, status="FINISH")
+    calls = []
+    monkeypatch.setattr(svc, "fetch_room_metrics", lambda *args, **kwargs: calls.append(args) or {})
+    result = svc.sync_metrics(db, "1001", date(2026, 12, 19), date(2026, 12, 19), token="t")
+    assert calls == []
+    assert result["ok"] == 0
+    assert any("end_time" in item for item in result["errors"])
+    fact = db.scalars(select(FactLiveRoomSessionMetrics)).one()
+    assert fact.pull_status == "error"

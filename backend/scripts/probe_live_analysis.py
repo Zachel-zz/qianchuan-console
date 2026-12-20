@@ -792,6 +792,8 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
             "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
             "end_time": max(end_local, start_local).strftime("%Y-%m-%d %H:%M:%S"),
             "metrics": json.dumps(list(B_METRIC_FIELDS)),
+            # 与业务链路一致：显式传整体数据口径，实测平台是否接受（拒绝则下面去掉重试）
+            "data_period": settings.report_data_period,
             "order_field": "stat_cost_for_roi2",
             "order_type": "DESC",
             "page": 1,
@@ -805,10 +807,28 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
                 else "today_live/room/get 列表 start_time（历史场次，未取 detail）"
             )
         )
+        if str(item.get("status") or "").upper() in ("FINISH", "END", "PAUSE") and not item.get(
+            "end_time"
+        ):
+            print(
+                "注意：已结束场次没有平台 end_time，探针按 now 兜底仅用于看接口是否有值；"
+                "业务链路会跳过不查（避免把后续场次算进本场）"
+            )
         print(f"请求参数：{json.dumps(params, ensure_ascii=False)}")
         body, error = material_board_service._get(
             svc.ROOM_METRICS_PATH, params, token, retries=1, ttl=0
         )
+        if body is None and any(
+            token_text in str(error or "")
+            for token_text in ("400153", "参数", "parameter")
+        ):
+            # data_period 被平台按参数错误拒绝：去掉再试一次，结论里单独写明
+            print(f"data_period={params.get('data_period')} 被平台拒绝：{error}")
+            params.pop("data_period", None)
+            print("已去掉 data_period 重试；结论里会标注该参数不被接受")
+            body, error = material_board_service._get(
+                svc.ROOM_METRICS_PATH, params, token, retries=1, ttl=0
+            )
         detail = {
             "roomId": room_id,
             "day": str(day),
@@ -816,6 +836,8 @@ def _print_b_metrics(db, advertiser_id: str, rooms: list[dict], token: str) -> d
             "end": params["end_time"],
             "status": item.get("status") or "",
             "classification": "",
+            # data_period 是否被平台接受（被拒绝时这里为空，并在控制台打印原文）
+            "dataPeriod": params.get("data_period") or "",
             "rows": 0,
             "cost": None,
             "gmv": None,

@@ -5,6 +5,7 @@
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_permission
@@ -12,11 +13,34 @@ from app.api.v1.dashboard import scoped_ids
 from app.core.permissions import Perm
 from app.db.session import get_db
 from app.models.rbac import User
-from app.services import live_analysis_service
+from app.services import live_analysis_service, today_live_service
 
 router = APIRouter(tags=["live-analysis"])
 
 DEFAULT_RANGE_DAYS = 7
+
+
+@router.get("/live-analysis/aweme-avatar")
+def get_aweme_avatar(
+    advertiserId: str = Query(..., description="账户 ID"),
+    awemeId: str = Query("", description="抖音号 ID；不传时用账户最近同步的那一个"),
+    db: Session = Depends(get_db),
+):
+    """抖音头像代理：302 到最新的签名直链，签名过期由后端回源刷新。
+
+    为什么不需要登录：`<img src>` 无法带 Authorization 头。本接口只做
+    「公开抖音头像直链」的跳转，不返回任何经营数据；且只对库里已存在的
+    advertiserId 回源，避免被当成任意地址的上游代理。
+    """
+    payload = today_live_service.resolve_aweme_avatar(db, advertiserId, awemeId)
+    if not payload.get("url"):
+        raise HTTPException(status_code=404, detail=payload.get("reason") or "暂无抖音头像")
+    return RedirectResponse(
+        payload["url"],
+        status_code=302,
+        # 浏览器只缓存 60 秒：真正的刷新由后端 10 分钟缓存控制
+        headers={"Cache-Control": "public, max-age=60"},
+    )
 
 
 def _date_range(start_date: date | None, end_date: date | None) -> tuple[date, date]:

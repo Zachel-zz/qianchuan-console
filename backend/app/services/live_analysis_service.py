@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import and_, func, or_, select
@@ -43,7 +44,7 @@ from app.models.advertising import Advertiser
 from app.models.live import LiveMaterialPoolItem
 from app.models.live_analysis import DimLiveRoomSession, FactLiveRoomSessionMetrics
 from app.models.metrics import SyncRun
-from app.services import material_board_service
+from app.services import material_board_service, today_live_service
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,12 @@ LIVE_ROOM_FIELDS = [
     "all_live_enter_room_urate_td",
     "all_avg_live_watch_duration_seconds_td",
 ]
-# B 的请求指标：消耗 / GMV / 支付ROI / 订单 / 净成交 / 退款（字段名全部来自官方应答）
+# B 的请求指标：消耗 / GMV / 支付ROI / 订单 / 净成交 / 退款。
+# 字段名来自官方应答字段清单，单位：金额=元、ROI=倍。
+# 待核对（2026-12，运行机实测 B 返回 1 行但前 3 项全 0）：room 维度到底该用哪个
+# 消耗/GMV/ROI 字段，必须以 report/uni_promotion/config/get 的 data_topic 声明
+# （metrics 名称 + unit + query_limit）为准；`backend/scripts/probe_live_analysis.py`
+# 已能打印该声明，拿到原文后在这里补「接口字段名 + 单位 + 声明原文」，再决定是否替换。
 ROOM_METRIC_FIELDS = [
     "stat_cost_for_roi2",
     "total_pay_order_gmv_for_roi2",
@@ -498,19 +504,47 @@ def fetch_room_metrics(
     end_local: datetime,
     token: str,
 ) -> dict:
-    """B：取一场直播的乘方口径指标（dimension 不传 = 区间汇总）。"""
+    """B：取一场直播的乘方口径指标（dimension 不传 = 区间汇总）。
+
+    字段口径核对（待运行机 config 声明回传后补原文）：
+    - metrics 只用官方应答字段名 stat_cost_for_roi2 / total_pay_order_gmv_for_roi2 /
+      total_prepay_and_pay_order_roi2，单位元；
+    - `report/uni_promotion/config/get` 的 data_topic 声明里 room 维度可用的 metrics
+      尚未在运行机回传原文，因此这里**不凭猜改字段名**；若声明里 room 维度另有
+      消耗字段，应以声明原文为准替换 ROOM_METRIC_FIELDS 并在这里补链接/原文；
+    - 实测（用户 2026-12）：B 对今日 room_id 返回 1 行但上述三项全 0，
+      所以调用方不得把 0 当真实值（见 _metrics_state 的 zero_cost 分支）。
+
+    data_period：显式传 settings.report_data_period（默认 OVER_ALL_DATA，整体累计而非
+    分时切片）。素材/商品报表一直用该参数（见 _fetch_report_rows），room 维度是否必需
+    尚未实测；若平台按参数错误拒绝（400153/参数错误），这里去掉该参数重试一次，
+    避免新参数把 B 整条链路打断。
+    """
     params = {
         "advertiser_id": advertiser_id,
         "room_id": room_id,
         "start_time": start_local.strftime("%Y-%m-%d %H:%M:%S"),
         "end_time": end_local.strftime("%Y-%m-%d %H:%M:%S"),
         "metrics": json.dumps(ROOM_METRIC_FIELDS),
+        "data_period": settings.report_data_period,
         "order_field": "stat_cost_for_roi2",
         "order_type": "DESC",
         "page": 1,
         "page_size": 10,
     }
     body, error = material_board_service._get(ROOM_METRICS_PATH, params, token, retries=2, ttl=0)
+    if body is None and _looks_like_param_error(error):
+        retry_params = {key: value for key, value in params.items() if key != "data_period"}
+        body, error = material_board_service._get(
+            ROOM_METRICS_PATH, retry_params, token, retries=1, ttl=0
+        )
+        if body is not None:
+            params = retry_params
+            logger.info(
+                "B 不接受 data_period，已去掉重试成功 room_id=%s；响应=%s",
+                room_id,
+                _params_brief(params),
+            )
     if body is None:
         message = error or "场次指标接口失败"
         denied = is_permission_denied(message)
@@ -518,8 +552,10 @@ def fetch_room_metrics(
             "status": SourceStatus.PERMISSION_DENIED if denied else SourceStatus.ERROR,
             "message": message,
             "rows": [],
-            "platformCode": error_code(message) if denied else None,
-            "platformMessage": message if denied else "",
+            "requestParams": params,
+            "platformCode": error_code(message),
+            "platformMessage": message,
+            "requestId": _request_id(message),
         }
     rows = _metric_rows(body.get("data") or {})
     if not rows:
@@ -527,6 +563,7 @@ def fetch_room_metrics(
             "status": SourceStatus.EMPTY,
             "message": "场次指标返回空（room_id 无乘方数据）",
             "rows": [],
+            "requestParams": params,
         }
     total = {key: 0.0 for key in ROOM_METRIC_FIELDS}
     for item in rows:
@@ -540,11 +577,66 @@ def fetch_room_metrics(
         "message": "",
         "rows": rows,
         "totals": total,
+        "requestParams": params,
         # 官方：dimension 为空时 stat_datetime 返回 room_id，不能当时间解析
         "stat_datetime": stat_datetime,
         "roi_from_platform": len(rows) == 1
         and _num(rows[0].get("total_prepay_and_pay_order_roi2")) is not None,
     }
+
+
+def _looks_like_param_error(message: str) -> bool:
+    """平台把参数校验失败返回成 400153 / 参数错误时，允许去掉新参数重试一次。"""
+    text = str(message or "")
+    return any(token in text for token in ("400153", "参数", "parameter", "param"))
+
+
+def _params_brief(params: dict) -> str:
+    """请求参数留痕（metrics 是长数组，截断；便于对账是哪组字段）。"""
+    brief = dict(params)
+    if "metrics" in brief:
+        brief["metrics"] = str(brief["metrics"])[:120]
+    return json.dumps(brief, ensure_ascii=False)
+
+
+REQUEST_ID_PATTERN = re.compile(r"request_id=([A-Za-z0-9_\-]+)")
+
+
+def _request_id(message: str) -> str:
+    """从平台错误原文里取 request_id（material_board_service 已带上）。"""
+    found = REQUEST_ID_PATTERN.search(str(message or ""))
+    return found.group(1) if found else ""
+
+
+def metrics_state(fact: FactLiveRoomSessionMetrics | None) -> str:
+    """场次指标状态：nonzero / zero_cost / no_rows / error。
+
+    - nonzero：B 返回了非 0 消耗或 GMV，可作为本场指标；
+    - zero_cost：B 有行但三项指标全 0（用户实测），**不是**真实 0 消耗，
+      页面必须展示「—」并提示字段口径待确认；
+    - no_rows：没有事实行（还没同步）或 B 返回 0 行；
+    - error：接口报错 / 无权限 / 异常原文。
+    """
+    if fact is None:
+        return "no_rows"
+    if fact.pull_status in ("permission_denied", "error"):
+        return "error"
+    if fact.pull_status != "ok":
+        return "no_rows"
+    if (fact.cost or 0) > 0 or (fact.gmv or 0) > 0 or (fact.pay_order_count or 0) > 0:
+        return "nonzero"
+    return "zero_cost"
+
+
+METRICS_STATE_MESSAGES = {
+    "nonzero": "",
+    "zero_cost": (
+        "平台返回了场次指标行但消耗/GMV/ROI 全为 0，疑为字段口径不匹配；"
+        "不作为本场真实 0，页面显示「—」"
+    ),
+    "no_rows": "没有可用的场次指标行（尚未同步或接口返回 0 行）",
+    "error": "场次指标接口报错或无权限，详见平台原文",
+}
 
 
 def _fact_values(payload: dict) -> dict:
@@ -570,16 +662,18 @@ def _fact_values(payload: dict) -> dict:
     }
 
 
-def _metric_window(row: DimLiveRoomSession) -> tuple[datetime, datetime]:
+def _metric_window(row: DimLiveRoomSession) -> tuple[datetime, datetime] | None:
     """B 的查询窗口：直接用场次起止（北京时间）。
 
-    推断（无接口字段支撑）：官方只要求 room_id，没写清是否按 start/end 裁剪；
-    按场次窗口取更贴近「一场直播」口径，同一天同直播间开两场时也不会互相污染。
-    若实测发现平台忽略窗口返回整日汇总，需要改为按场次时段二次裁剪。
+    已结束场次（END/FINISH/PAUSE）必须用平台 end_time：用 now 会把开播之后的
+    下一场也圈进来，指标偏大。平台没给 end_time 时返回 None，由调用方跳过并留痕，
+    不用 now 冒充。
     """
     start_local = to_bj(row.room_start_at)
     if row.room_end_at is not None:
         return start_local, to_bj(row.room_end_at)
+    if (row.room_status or "").upper() in ("END", "FINISH", "PAUSE"):
+        return None
     return start_local, bj_now()
 
 
@@ -601,10 +695,26 @@ def _apply_metrics(db, advertiser_id: str, updates: list[dict]) -> None:
                 )
                 db.add(row)
             if item["status"] == SourceStatus.OK:
-                for key, value in item["values"].items():
-                    setattr(row, key, value)
-                row.pull_status = "ok"
-                row.pull_error = ""
+                values = item.get("values") or {}
+                all_zero = not (
+                    (values.get("cost") or 0) > 0
+                    or (values.get("gmv") or 0) > 0
+                    or (values.get("pay_order_count") or 0) > 0
+                )
+                if all_zero and (row.cost or 0) > 0:
+                    # 本次全 0 但历史有非 0：保留上次非 0 值，只记录本次 zero_cost。
+                    # 用户实测 B 对今日 room 会「1 行但三项全 0」，不能让它把已有数据擦成 0。
+                    row.pull_status = "ok"
+                    row.pull_error = "zero_cost：本次平台返回全 0，已保留上次非 0 值"[:255]
+                else:
+                    for key, value in values.items():
+                        setattr(row, key, value)
+                    row.pull_status = "ok"
+                    row.pull_error = (
+                        "zero_cost：平台返回行但消耗/GMV/订单全 0，不作为真实 0"[:255]
+                        if all_zero
+                        else ""
+                    )
             else:
                 # 40002 是「没有该接口权限」，与「当天无数据」必须区分，页面要提示申请权限
                 if item["status"] == SourceStatus.PERMISSION_DENIED:
@@ -667,16 +777,52 @@ def sync_metrics(
     errors: list[str] = []
     ok = 0
     nonzero_cost = 0
+    zero_cost = 0
+    request_ids: list[str] = []
     for row in rooms:
-        start_local, end_local = _metric_window(row)
-        payload = fetch_room_metrics(advertiser_id, row.room_id, start_local, end_local, token)
+        window = _metric_window(row)
+        if window is None:
+            # 已结束场次缺平台 end_time：宁可不查，也不用 now 把后续场次算进来
+            payload = {
+                "status": SourceStatus.ERROR,
+                "message": (
+                    "已结束场次缺少平台下播时间（end_time），未查询 B："
+                    "用 now 当窗口终点会把后续场次消耗算进本场"
+                ),
+                "rows": [],
+                "platformMessage": "",
+                "requestId": "",
+            }
+            logger.warning(
+                "场次指标跳过 advertiser_id=%s room_id=%s：FINISH 但无 end_time",
+                advertiser_id,
+                row.room_id,
+            )
+        else:
+            start_local, end_local = window
+            payload = fetch_room_metrics(
+                advertiser_id, row.room_id, start_local, end_local, token
+            )
+        if payload.get("requestId"):
+            request_ids.append(str(payload["requestId"]))
         if payload["status"] == SourceStatus.OK:
             values = _fact_values(payload)
             ok += 1
             if (values.get("cost") or 0) > 0:
                 nonzero_cost += 1
+            elif not any(
+                (values.get(key) or 0) > 0
+                for key in ("cost", "gmv", "pay_order_count")
+            ):
+                # 有行但全 0：用户实测口径下不能当真实 0，单独计数
+                zero_cost += 1
             raw = json.dumps(
-                {"rows": payload["rows"], "requestWindow": [f"{start_local}", f"{end_local}"]},
+                {
+                    "rows": payload["rows"],
+                    "requestWindow": [f"{start_local}", f"{end_local}"],
+                    # 请求参数留痕：字段名/单位有争议时能直接核对
+                    "requestParams": payload.get("requestParams") or {},
+                },
                 ensure_ascii=False,
                 default=str,
             )
@@ -709,6 +855,9 @@ def sync_metrics(
         "ok": ok,
         # 本场消耗是否真的返回非 0：全域账户若 B 也全 0，需要在日志/报告里明确，不能当有数据
         "nonzeroCost": nonzero_cost,
+        # 有行但全 0（zero_cost）：与「没有数据」分开，页面显示「—」而不是 0
+        "zeroCost": zero_cost,
+        "requestIds": request_ids[:5],
         "errors": errors,
     }
 
@@ -1019,26 +1168,48 @@ def _duration_minutes(row: DimLiveRoomSession) -> float:
     return round(max((end - row.room_start_at).total_seconds() / 60, 0), 1)
 
 
-def _metrics_payload(fact: FactLiveRoomSessionMetrics) -> dict:
-    ok = fact.pull_status == "ok"
+def _metrics_payload(fact: FactLiveRoomSessionMetrics | None) -> dict:
+    """场次指标 DTO：只有 nonzero 才给数值，其余一律 null（前端展示「—」）。
+
+    用户实测 B 对今日 room_id 返回 1 行但消耗/GMV/ROI 全 0，这种 zero_cost
+    不能当成本场真实 0；原始 0 值保留在 platformRaw 里作为证据。
+    """
+    state = metrics_state(fact)
+    ok = state == "nonzero"
     return {
         "available": ok,
-        "cost": fact.cost if ok else None,
-        "gmv": fact.gmv if ok else None,
-        "roi": fact.roi if ok else None,
-        "settleAmount": fact.settle_amount if ok else None,
-        "settleOrderCount": fact.settle_order_count if ok else None,
-        "settleRoi": fact.settle_roi if ok else None,
-        "payOrderCount": fact.pay_order_count if ok else None,
-        "refundAmount": fact.refund_amount if ok else None,
-        "refundOrderCount": fact.refund_order_count if ok else None,
-        "roiSource": fact.roi_source,
-        "adCostRaw": fact.ad_cost_raw,
-        "adCostUnit": fact.ad_cost_unit,
-        "pullStatus": fact.pull_status,
-        "pullError": fact.pull_error,
-        "statDatetimeRaw": fact.stat_datetime_raw,
-        "fetchedAt": utc_iso(fact.fetched_at),
+        "metricsStatus": state,
+        "metricsMessage": (
+            (fact.pull_error if fact is not None and fact.pull_error else "")
+            or METRICS_STATE_MESSAGES.get(state, "")
+        ),
+        "cost": fact.cost if ok and fact is not None else None,
+        "gmv": fact.gmv if ok and fact is not None else None,
+        "roi": fact.roi if ok and fact is not None else None,
+        "settleAmount": fact.settle_amount if ok and fact is not None else None,
+        "settleOrderCount": fact.settle_order_count if ok and fact is not None else None,
+        "settleRoi": fact.settle_roi if ok and fact is not None else None,
+        "payOrderCount": fact.pay_order_count if ok and fact is not None else None,
+        "refundAmount": fact.refund_amount if ok and fact is not None else None,
+        "refundOrderCount": fact.refund_order_count if ok and fact is not None else None,
+        "roiSource": fact.roi_source if fact is not None else "",
+        "adCostRaw": fact.ad_cost_raw if fact is not None else None,
+        "adCostUnit": fact.ad_cost_unit if fact is not None else LIVE_ROOM_COST_UNIT,
+        # 平台原值（含全 0）：只作证据，页面不直接展示为真实指标
+        "platformRaw": {
+            "cost": fact.cost,
+            "gmv": fact.gmv,
+            "roi": fact.roi,
+            "payOrderCount": fact.pay_order_count,
+        }
+        if fact is not None
+        else None,
+        "estimate": state != "nonzero",
+        "estimateSource": "" if state == "nonzero" else "hour_bucket_sum",
+        "pullStatus": fact.pull_status if fact is not None else "missing",
+        "pullError": fact.pull_error if fact is not None else "",
+        "statDatetimeRaw": fact.stat_datetime_raw if fact is not None else "",
+        "fetchedAt": utc_iso(fact.fetched_at) if fact is not None else "",
     }
 
 
@@ -1067,6 +1238,20 @@ SWITCH_HINT = (
     "（权限点「数据报表-电商直播数据」、接入能力「巨量PC」），千川权限点表无此项，已停用。"
     "场次发现已切换 today_live/room/get；历史场次仅保留本地已观测记录（本地观测，无法回补）。"
 )
+
+
+PLATFORM_CODE_PATTERN = re.compile(r"code=(\d{3,6})")
+
+
+def _parse_run_message(message: str) -> tuple[int | None, str]:
+    """从 SyncRun.message 里还原平台 code / request_id，便于前端显示具体原因。
+
+    平台原文由 material_board_service._get 透出（code=xxx message request_id=xxx），
+    调度写 SyncRun 时没有结构化字段，这里解析回来；解析不到就返回原始 message。
+    """
+    text = str(message or "")
+    code_match = PLATFORM_CODE_PATTERN.search(text)
+    return (int(code_match.group(1)) if code_match else None), _request_id(text)
 
 
 def session_data_status(
@@ -1108,6 +1293,8 @@ def session_data_status(
                 message = str(run.message or "")
             checked_at = utc_iso(run.finished_at)
             rows = int(run.row_count or 0)
+        # 平台 code / request_id：不吞掉错误原文，前端红条要能显示具体原因
+        platform_code, request_id = _parse_run_message(message)
         if status == "local_only":
             local_only = True
         accounts.append(
@@ -1115,6 +1302,9 @@ def session_data_status(
                 "advertiserId": advertiser_id,
                 "status": status,
                 "message": message,
+                "platformCode": platform_code,
+                "platformMessage": message if status == SourceStatus.ERROR else "",
+                "requestId": request_id,
                 "checkedAt": checked_at,
                 "rowCount": rows,
             }
@@ -1135,16 +1325,88 @@ def session_data_status(
     notes: list[str] = []
     if local_only:
         notes.append(SWITCH_HINT)
+    # 顶层把平台 code / message / request_id 一并带出：前端红条不再只剩通用文案
+    error_account = next(
+        (
+            item
+            for item in accounts
+            if item["status"] == SourceStatus.ERROR and item.get("message")
+        ),
+        None,
+    )
+    coded_account = next((item for item in accounts if item.get("platformCode")), None)
+    if local_only:
+        top_message = SWITCH_HINT
+    elif error_account is not None:
+        top_message = error_account["message"]
+    else:
+        top_message = ""
     return {
         "status": overall,
         # 场次发现来源：today_live 已接管；local_only 时历史只能看本地
         "discovery": "local_only" if local_only else "today_live",
         "localOnly": local_only,
-        "message": SWITCH_HINT if local_only else "",
+        "message": top_message,
         "hint": SWITCH_HINT if local_only else "",
+        "platformCode": (coded_account or {}).get("platformCode"),
+        "platformMessage": (error_account or {}).get("message", ""),
+        "requestId": (coded_account or error_account or {}).get("requestId", ""),
         "checkedAt": accounts[0]["checkedAt"] if accounts else "",
         "accounts": accounts,
         "notes": notes,
+    }
+
+
+def _estimate_session_cost(db, session: DimLiveRoomSession, token: str) -> dict:
+    """本地小时快照估算本场消耗：B 不可用时给它，不让页面静默显示 0。
+
+    口径与场次详情一致：开播小时 → 下播小时整桶求和（不改归因口径）。
+    """
+    hours = session_hour_keys(session)
+    if not hours:
+        return {
+            "available": False,
+            "cost": None,
+            "source": "hour_bucket_sum",
+            "estimated": True,
+            "reason": "场次时长为 0，无法按小时桶估算",
+        }
+    if not token:
+        return {
+            "available": False,
+            "cost": None,
+            "source": "hour_bucket_sum",
+            "estimated": True,
+            "reason": "缺少 access_token，未做本地小时快照估算",
+        }
+    try:
+        shares = _hour_shares(db, session, hours)
+        collected = _collect_hour_buckets(db, session.advertiser_id, hours, shares, token)
+    except Exception as exc:  # noqa: BLE001 - 估算失败不能影响场次列表
+        logger.warning(
+            "场次消耗估算失败 advertiser_id=%s room_id=%s：%s",
+            session.advertiser_id,
+            session.room_id,
+            exc,
+        )
+        return {
+            "available": False,
+            "cost": None,
+            "source": "hour_bucket_sum",
+            "estimated": True,
+            "reason": f"本地小时快照估算失败：{str(exc)[:120]}",
+        }
+    cost = round(
+        sum(item["cost"] for item in collected["video"].values()) + collected["screenTotal"], 2
+    )
+    return {
+        "available": True,
+        "cost": cost,
+        "source": "hour_bucket_sum",
+        "estimated": True,
+        "hourBuckets": len(hours),
+        "errors": (collected.get("errors") or [])[:3],
+        "note": "本地小时快照估算，不是平台场次原值；平台指标可用后以平台值为准",
     }
 
 
@@ -1187,32 +1449,49 @@ def list_sessions(
         .limit(page_size)
     ).all()
     items = []
+    token = resolve_access_token(db) if rows else ""
     for session, fact, advertiser_name in rows:
-        items.append(
-            {
-                "advertiserId": session.advertiser_id,
-                "advertiserName": advertiser_name or "",
-                "roomId": session.room_id,
-                "roomTitle": session.room_title,
-                "anchorNick": session.anchor_nick,
-                "roomCover": session.room_cover,
-                "startAt": bj_text(session.room_start_at),
-                "endAt": bj_text(session.room_end_at),
-                "startAtUtc": utc_iso(session.room_start_at),
-                "endAtUtc": utc_iso(session.room_end_at),
-                "statDate": session.stat_date.isoformat(),
-                "durationMinutes": _duration_minutes(session),
-                "status": session.room_status,
-                "statusLabel": STATUS_LABELS.get(session.room_status, session.room_status or "未知"),
-                "hasMetrics": bool(fact and fact.pull_status == "ok"),
-                "cost": fact.cost if fact and fact.pull_status == "ok" else None,
-                "gmv": fact.gmv if fact and fact.pull_status == "ok" else None,
-                "roi": fact.roi if fact and fact.pull_status == "ok" else None,
-                "settleAmount": fact.settle_amount if fact and fact.pull_status == "ok" else None,
-                "payOrderCount": fact.pay_order_count if fact and fact.pull_status == "ok" else None,
-                "windowMismatch": bool(session.window_mismatch),
-            }
-        )
+        # 只有 nonzero 才给数值：zero_cost / no_rows / error 一律 null，页面显示「—」
+        state = metrics_state(fact)
+        ok = state == "nonzero"
+        item = {
+            "advertiserId": session.advertiser_id,
+            "advertiserName": advertiser_name or "",
+            "roomId": session.room_id,
+            "roomTitle": session.room_title,
+            "anchorNick": session.anchor_nick,
+            "roomCover": session.room_cover,
+            "awemeId": session.aweme_id,
+            "awemeName": session.aweme_name or "",
+            # 抖音头像：稳定代理地址（直链带签名会过期，由后端 10 分钟短缓存刷新）
+            "awemeAvatar": today_live_service.avatar_proxy_path(
+                session.advertiser_id, session.aweme_id or ""
+            )
+            if (session.aweme_avatar or session.aweme_id)
+            else "",
+            "startAt": bj_text(session.room_start_at),
+            "endAt": bj_text(session.room_end_at),
+            "startAtUtc": utc_iso(session.room_start_at),
+            "endAtUtc": utc_iso(session.room_end_at),
+            "statDate": session.stat_date.isoformat(),
+            "durationMinutes": _duration_minutes(session),
+            "status": session.room_status,
+            "statusLabel": STATUS_LABELS.get(session.room_status, session.room_status or "未知"),
+            "hasMetrics": ok,
+            "metricsStatus": state,
+            "metricsMessage": (fact.pull_error if fact is not None and fact.pull_error else "")
+            or METRICS_STATE_MESSAGES.get(state, ""),
+            "cost": fact.cost if ok and fact is not None else None,
+            "gmv": fact.gmv if ok and fact is not None else None,
+            "roi": fact.roi if ok and fact is not None else None,
+            "settleAmount": fact.settle_amount if ok and fact is not None else None,
+            "payOrderCount": fact.pay_order_count if ok and fact is not None else None,
+            "windowMismatch": bool(session.window_mismatch),
+        }
+        if not ok:
+            # 平台指标不可用：单独给本地小时快照估算，并明确 estimate=true，不静默填 0
+            item["estimate"] = _estimate_session_cost(db, session, token)
+        items.append(item)
     data_status = session_data_status(db, advertiser_ids, start_date, end_date)
     return {
         "total": total,
@@ -1271,6 +1550,11 @@ def _notes(
         notes.append(session.mismatch_reason or "场次时间与本地状态事件不一致，已保留双值。")
     if fact is None:
         notes.append("本场尚未拉取到场次指标（B 未成功或还没到同步时间）。")
+    elif metrics_state(fact) == "zero_cost":
+        notes.append(
+            "平台返回了场次指标行但消耗/GMV/ROI 全为 0（zero_cost）：不作为本场真实 0，"
+            "指标显示「—」；场次消耗按本地小时快照估算并标 estimate=true。"
+        )
     elif fact.pull_status != "ok":
         notes.append(f"本场指标拉取状态 {fact.pull_status}：{fact.pull_error or '无错误信息'}")
     notes.extend(errors)
@@ -1316,28 +1600,11 @@ def session_detail(
         )
     ).first()
     duration = _duration_minutes(session)
-    metrics = _metrics_payload(fact) if fact else {
-        "available": False,
-        "cost": None,
-        "gmv": None,
-        "roi": None,
-        "settleAmount": None,
-        "settleOrderCount": None,
-        "settleRoi": None,
-        "payOrderCount": None,
-        "refundAmount": None,
-        "refundOrderCount": None,
-        "roiSource": "",
-        "adCostRaw": None,
-        "adCostUnit": LIVE_ROOM_COST_UNIT,
-        "pullStatus": "missing",
-        "pullError": "",
-        "statDatetimeRaw": "",
-        "fetchedAt": "",
-    }
+    metrics = _metrics_payload(fact)
+    metrics_ok = metrics["metricsStatus"] == "nonzero"
     platform_cost = (
         float(fact.cost)
-        if fact is not None and fact.pull_status == "ok" and (fact.cost or 0) > 0
+        if fact is not None and metrics_ok and (fact.cost or 0) > 0
         else None
     )
     hours = session_hour_keys(session)
@@ -1414,6 +1681,13 @@ def session_detail(
         "anchorNick": session.anchor_nick,
         "roomCover": session.room_cover,
         "awemeId": session.aweme_id,
+        "awemeName": session.aweme_name or "",
+        # 抖音头像走稳定代理地址（签名直链会过期，前端不要长期缓存原 URL）
+        "awemeAvatar": today_live_service.avatar_proxy_path(
+            advertiser_id, session.aweme_id or ""
+        )
+        if (session.aweme_avatar or session.aweme_id)
+        else "",
         "startAt": bj_text(session.room_start_at),
         "endAt": bj_text(session.room_end_at),
         "startAtUtc": utc_iso(session.room_start_at),
@@ -1440,8 +1714,11 @@ def session_detail(
         "hourBuckets": [hour.strftime("%Y-%m-%d %H:%M") for hour in hours],
         "bucketCount": len(hours),
         "metrics": metrics,
+        "metricsStatus": metrics["metricsStatus"],
         "sessionCost": session_cost,
         "sessionCostSource": session_cost_source,
+        # 平台指标不可用（zero_cost / no_rows / error）时，sessionCost 是本地小时桶估算
+        "sessionCostIsEstimate": session_cost_source != "platform",
         "materials": materials,
         "materialCostSum": attributed,
         "attributedCost": attributed,
