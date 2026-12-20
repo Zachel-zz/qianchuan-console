@@ -39,6 +39,22 @@ const brands = [
     updatedAt: '2026-12-20T10:00:00',
     note: '',
     awemeCount: 2,
+    awemes: [
+      {
+        awemeId: 'demo_aweme_001',
+        avatarUrl: null,
+        advertisers: [
+          { advertiserId: 'demo_advertiser_001', advertiserName: '示例千川主户' },
+        ],
+      },
+      {
+        awemeId: 'demo_aweme_002',
+        avatarUrl: null,
+        advertisers: [
+          { advertiserId: 'demo_advertiser_002', advertiserName: '示例千川二户' },
+        ],
+      },
+    ],
     profile: profile('KEIGAN 开间'),
   },
   {
@@ -56,6 +72,7 @@ const brands = [
     updatedAt: '2026-12-18T09:30:00',
     note: '',
     awemeCount: 0,
+    awemes: [],
     profile: null,
   },
   {
@@ -73,6 +90,13 @@ const brands = [
     updatedAt: '2026-12-19T16:20:00',
     note: '',
     awemeCount: 1,
+    awemes: [
+      {
+        awemeId: 'demo_aweme_031',
+        avatarUrl: null,
+        advertisers: [],
+      },
+    ],
     profile: profile('DuShu 独束'),
   },
   {
@@ -90,6 +114,7 @@ const brands = [
     updatedAt: null,
     note: '',
     awemeCount: 0,
+    awemes: [],
     profile: null,
   },
 ]

@@ -24,13 +24,7 @@
           </el-tag>
         </h1>
         <p class="page__subtitle">
-          <template v-if="brand.sourceUrl">
-            画像来源：<a :href="brand.sourceUrl" target="_blank" rel="noopener noreferrer">飞书文档（需登录）</a>
-          </template>
-          <template v-else>
-            画像来源：<QcUnavailable kind="empty" reason="来源链接未记录" />
-          </template>
-          · 千川账户按 aweme_id 自动关联，只读展示。
+          千川账户按 aweme_id 自动关联，只读展示。
         </p>
       </div>
       <div class="page__actions">
@@ -118,7 +112,7 @@
 
       <section class="panel panel--gap">
         <div class="panel__head">
-          <h2 class="panel__title">品牌画像（四段）</h2>
+          <h2 class="panel__title">品牌信息</h2>
           <span class="tag-soft">原文按换行与「- 」要点原样展示</span>
         </div>
         <div class="panel__body profile-grid">
@@ -231,10 +225,12 @@ const canViewHosts = computed(() => auth.can(PERMISSIONS.LIVE_VIEW))
 const isDemo = computed(() => route.query.mock === '1')
 const brandId = computed(() => route.params.brandId)
 
+// 展示顺序：品牌定位 → 品牌调性 → 基础人群画像 → 目标客户
+// 桌面两列按行填充：定位/调性第一行，人群/目标第二行；窄屏单列保持同序
 const PROFILE_SECTIONS = [
-  { key: 'audience', label: '基础人群画像' },
   { key: 'positioning', label: '品牌定位' },
   { key: 'tone', label: '品牌调性' },
+  { key: 'audience', label: '基础人群画像' },
   { key: 'target_customer', label: '目标客户' },
 ]
 
