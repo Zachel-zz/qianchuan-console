@@ -141,6 +141,11 @@ class LiveHost(Base):
     # 逗号分隔 advertiser_id；空 = 不限制
     advertiser_ids: Mapped[str] = mapped_column(String(400), default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # 主播信息库可选字段：头像/简介/标签/状态（active|inactive），不参与录屏匹配
+    avatar_url: Mapped[str] = mapped_column(String(512), default="")
+    bio: Mapped[str] = mapped_column(String(400), default="")
+    tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(16), default="active")
     note: Mapped[str] = mapped_column(String(400), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

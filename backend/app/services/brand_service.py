@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import func, or_, select
@@ -24,16 +24,12 @@ from app.core.permissions import DataScope
 from app.models.advertising import Advertiser
 from app.models.brand import (
     BRAND_STATUSES,
-    HOST_BINDING_STATUSES,
     PROFILE_KEYS,
     PROFILE_STATUSES,
     BridgeAdvertiserAweme,
-    BridgeAwemeHost,
     DimAwemeAccount,
     DimBrand,
 )
-from app.models.live_recording import LiveHost
-from app.services import live_recording_service
 from app.services.audit_service import write_audit
 from app.services.scope_service import get_visible_advertiser_ids
 
@@ -97,10 +93,6 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat(timespec="seconds") if value else None
 
 
-def _iso_date(value: date | None) -> str | None:
-    return value.isoformat() if value else None
-
-
 def _text(value, limit: int) -> str:
     return str(value or "").strip()[:limit]
 
@@ -121,16 +113,6 @@ def _parse_dt(value) -> datetime | None:
     return parsed.replace(microsecond=0)
 
 
-def _parse_date(value, field: str) -> date | None:
-    raw = str(value or "").strip()
-    if not raw:
-        return None
-    try:
-        return date.fromisoformat(raw)
-    except ValueError as exc:
-        raise _bad(field, "日期格式应为 YYYY-MM-DD") from exc
-
-
 def _int_or(value, field: str, default: int = 0) -> int:
     if value is None or value == "":
         return default
@@ -138,14 +120,6 @@ def _int_or(value, field: str, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError) as exc:
         raise _bad(field, "必须是整数") from exc
-
-
-def _bool(value, default: bool = False) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    return str(value).strip().lower() in ("1", "true", "yes", "on")
 
 
 def _load_profile(brand: DimBrand) -> dict:
@@ -245,27 +219,6 @@ def _advertiser_map(db: Session, advertiser_ids: set[str]) -> dict[str, Advertis
     return {row.advertiser_id: row for row in rows}
 
 
-def _host_dto(binding: BridgeAwemeHost, host: LiveHost | None) -> dict:
-    return {
-        "hostId": binding.host_id,
-        "name": (host.name if host else "") or "",
-        "aliases": [item for item in ((host.aliases if host else "") or "").split(",") if item],
-        "enabled": bool(host.enabled) if host else False,
-        "isPrimary": bool(binding.is_primary),
-        "effectiveFrom": _iso_date(binding.effective_from),
-        "effectiveTo": _iso_date(binding.effective_to),
-        "status": binding.status,
-        "note": binding.note,
-    }
-
-
-def _host_map(db: Session, host_ids: set[str]) -> dict[str, LiveHost]:
-    if not host_ids:
-        return {}
-    rows = db.scalars(select(LiveHost).where(LiveHost.host_id.in_(host_ids))).all()
-    return {row.host_id: row for row in rows}
-
-
 def _brand_awemes(db: Session, brand_id: int) -> list[DimAwemeAccount]:
     return list(
         db.scalars(
@@ -284,7 +237,7 @@ def _brand_awemes(db: Session, brand_id: int) -> list[DimAwemeAccount]:
 def _brand_metrics(db: Session, brand_ids: list[int]) -> dict[int, dict]:
     """品牌维度计数：抖音号数、主播去重数、千川账号去重数。"""
     result = {
-        brand_id: {"awemeIds": set(), "hostIds": set(), "advertiserIds": set()}
+        brand_id: {"awemeIds": set(), "advertiserIds": set()}
         for brand_id in brand_ids
     }
     if not brand_ids:
@@ -308,16 +261,6 @@ def _brand_metrics(db: Session, brand_ids: list[int]) -> dict[int, dict]:
     for brand_id, advertiser_id in adv_rows:
         if brand_id in result:
             result[brand_id]["advertiserIds"].add(advertiser_id)
-
-    host_rows = db.execute(
-        select(DimAwemeAccount.brand_id, BridgeAwemeHost.host_id)
-        .join(BridgeAwemeHost, BridgeAwemeHost.aweme_id == DimAwemeAccount.aweme_id)
-        .where(DimAwemeAccount.brand_id.in_(brand_ids))
-        .distinct()
-    ).all()
-    for brand_id, host_id in host_rows:
-        if brand_id in result:
-            result[brand_id]["hostIds"].add(host_id)
     return result
 
 
@@ -329,7 +272,6 @@ def list_brands(
     status: str = "active",
     category: str = "",
     profile_status: str = "",
-    has_host: bool | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
@@ -378,15 +320,9 @@ def list_brands(
 
     items = []
     for brand in brands:
-        counts = metrics.get(brand.id, {"awemeIds": set(), "hostIds": set(), "advertiserIds": set()})
-        host_count = len(counts["hostIds"])
-        if has_host is True and host_count == 0:
-            continue
-        if has_host is False and host_count > 0:
-            continue
+        counts = metrics.get(brand.id, {"awemeIds": set(), "advertiserIds": set()})
         row = brand_dto(brand)
         row["awemeCount"] = len(counts["awemeIds"])
-        row["hostCount"] = host_count
         row["advertiserCount"] = len(counts["advertiserIds"])
         items.append(row)
 
@@ -424,17 +360,7 @@ def get_brand_detail(db: Session, user, brand_id: int) -> dict:
         if aweme_ids
         else []
     )
-    bindings = (
-        db.scalars(
-            select(BridgeAwemeHost)
-            .where(BridgeAwemeHost.aweme_id.in_(aweme_ids))
-            .order_by(BridgeAwemeHost.id)
-        ).all()
-        if aweme_ids
-        else []
-    )
     advertisers = _advertiser_map(db, {item.advertiser_id for item in bridges})
-    hosts = _host_map(db, {item.host_id for item in bindings})
     visible_adv = _visible_adv_ids(db, user)
     all_scope = _all_scope(user)
 
@@ -449,11 +375,6 @@ def get_brand_detail(db: Session, user, brand_id: int) -> dict:
             for item in bridges
             if item.aweme_id == aweme.aweme_id
         ]
-        host_payloads = [
-            _host_dto(item, hosts.get(item.host_id))
-            for item in bindings
-            if item.aweme_id == aweme.aweme_id
-        ]
         aweme_payloads.append(
             {
                 "id": aweme.id,
@@ -462,9 +383,7 @@ def get_brand_detail(db: Session, user, brand_id: int) -> dict:
                 "avatar": aweme.avatar,
                 "brandId": aweme.brand_id,
                 "lastSeenAt": _iso(aweme.last_seen_at),
-                "hostCount": len(host_payloads),
                 "advertisers": adv_payloads,
-                "hosts": host_payloads,
             }
         )
 
@@ -472,7 +391,6 @@ def get_brand_detail(db: Session, user, brand_id: int) -> dict:
         "brand": brand_dto(brand, with_profile=True),
         "summary": {
             "awemeCount": len(awemes),
-            "hostCount": len({item.host_id for item in bindings}),
             "advertiserCount": len({item.advertiser_id for item in bridges}),
         },
         "awemeAccounts": aweme_payloads,
@@ -770,137 +688,6 @@ def unbind_aweme(db: Session, user, brand_id: int, aweme_id: str) -> dict:
         detail={"awemeId": aweme_id},
     )
     return {"awemeId": aweme_id, "removed": True}
-
-
-# ---------------------------------------------------------------------------
-# 抖音号 ↔ 主播
-# ---------------------------------------------------------------------------
-
-
-def _get_binding(db: Session, aweme: DimAwemeAccount, host_id: str) -> BridgeAwemeHost:
-    binding = db.scalars(
-        select(BridgeAwemeHost).where(
-            BridgeAwemeHost.aweme_id == aweme.aweme_id,
-            BridgeAwemeHost.host_id == host_id,
-        )
-    ).first()
-    if binding is None:
-        raise BrandError("主播绑定关系不存在", status_code=404)
-    return binding
-
-
-def _clear_primary(db: Session, aweme: DimAwemeAccount, keep_id: int | None = None) -> None:
-    rows = db.scalars(
-        select(BridgeAwemeHost).where(
-            BridgeAwemeHost.aweme_id == aweme.aweme_id,
-            BridgeAwemeHost.is_primary.is_(True),
-        )
-    ).all()
-    for row in rows:
-        if keep_id is not None and row.id == keep_id:
-            continue
-        row.is_primary = False
-
-
-def bind_aweme_host(db: Session, user, brand_id: int, aweme_id: str, payload: dict) -> dict:
-    brand = _get_brand(db, brand_id)
-    _ensure_brand_visible(db, user, brand)
-    aweme = _get_brand_aweme(db, brand, aweme_id)
-
-    host_payload = payload.get("host")
-    if isinstance(host_payload, dict):
-        host_id = _text(host_payload.get("hostId"), 64) or _text(host_payload.get("host_id"), 64)
-        if not host_id:
-            raise _bad("host.hostId", "新建主播时必须提供 hostId")
-        if db.get(LiveHost, host_id) is None:
-            # 复用主播台账写入（live_host 是唯一主数据），不复制主播
-            try:
-                live_recording_service.upsert_host(
-                    db,
-                    {
-                        "hostId": host_id,
-                        "name": host_payload.get("name") or "",
-                        "aliases": host_payload.get("aliases") or [],
-                        "advertiserIds": host_payload.get("advertiserIds") or [],
-                        "note": host_payload.get("note") or "",
-                    },
-                )
-            except live_recording_service.ManifestError as exc:
-                raise BrandError(exc.message, field=exc.field, status_code=400) from exc
-    else:
-        host_id = _text(payload.get("hostId"), 64)
-        if not host_id:
-            raise _bad("hostId", "必填")
-        if db.get(LiveHost, host_id) is None:
-            raise BrandError("主播台账不存在，请先在主播台账中新建", status_code=404)
-
-    host = db.get(LiveHost, host_id)
-    is_primary = _bool(payload.get("isPrimary"), False)
-    status = _text(payload.get("status"), 16) or "active"
-    if status not in HOST_BINDING_STATUSES:
-        raise _bad("status", "只支持 active / ended")
-    effective_from = _parse_date(payload.get("effectiveFrom"), "effectiveFrom")
-    effective_to = _parse_date(payload.get("effectiveTo"), "effectiveTo")
-    if effective_from and effective_to and effective_to < effective_from:
-        raise _bad("effectiveTo", "结束日期不能早于开始日期")
-
-    binding = db.scalars(
-        select(BridgeAwemeHost).where(
-            BridgeAwemeHost.aweme_id == aweme.aweme_id,
-            BridgeAwemeHost.host_id == host_id,
-        )
-    ).first()
-    already_bound = binding is not None
-    if binding is None:
-        binding = BridgeAwemeHost(aweme_id=aweme.aweme_id, host_id=host_id)
-        db.add(binding)
-        db.flush()
-
-    if is_primary:
-        _clear_primary(db, aweme, keep_id=binding.id)
-    binding.is_primary = is_primary or binding.is_primary
-    binding.status = status
-    binding.note = _text(payload.get("note"), 400)
-    if "effectiveFrom" in payload:
-        binding.effective_from = effective_from
-    if "effectiveTo" in payload:
-        binding.effective_to = effective_to
-    binding.updated_at = utcnow()
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise _conflict("HOST_BOUND", "该主播已绑定此抖音号") from exc
-    db.refresh(binding)
-    write_audit(
-        db,
-        user,
-        action="brand:aweme_host_bind",
-        resource_type="brand",
-        resource_id=str(brand.id),
-        detail={"awemeId": aweme.aweme_id, "hostId": host_id, "isPrimary": bool(binding.is_primary)},
-    )
-    dto = _host_dto(binding, host)
-    dto["alreadyBound"] = already_bound
-    return dto
-
-
-def unbind_aweme_host(db: Session, user, brand_id: int, aweme_id: str, host_id: str) -> dict:
-    brand = _get_brand(db, brand_id)
-    _ensure_brand_visible(db, user, brand)
-    aweme = _get_brand_aweme(db, brand, aweme_id)
-    binding = _get_binding(db, aweme, host_id)
-    db.delete(binding)
-    db.commit()
-    write_audit(
-        db,
-        user,
-        action="brand:aweme_host_unbind",
-        resource_type="brand",
-        resource_id=str(brand.id),
-        detail={"awemeId": aweme.aweme_id, "hostId": host_id},
-    )
-    return {"awemeId": aweme.aweme_id, "hostId": host_id, "removed": True}
 
 
 # ---------------------------------------------------------------------------

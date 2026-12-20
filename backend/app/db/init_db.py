@@ -13,7 +13,6 @@ from app.models import (  # noqa: F401  确保模型注册到 metadata
     AdPlan,
     Advertiser,
     BridgeAdvertiserAweme,
-    BridgeAwemeHost,
     Credential,
     Creative,
     DimAwemeAccount,
@@ -131,6 +130,13 @@ _EXTRA_COLUMNS = {
         "params_json": "TEXT",
         "result_id": "VARCHAR(32) DEFAULT ''",
         "duration_ms": "INTEGER",
+    },
+    # 主播信息库可选字段（老库补列，不改 host_id 语义）
+    "live_host": {
+        "avatar_url": "VARCHAR(512) DEFAULT ''",
+        "bio": "VARCHAR(400) DEFAULT ''",
+        "tags_json": "TEXT DEFAULT '[]'",
+        "status": "VARCHAR(16) DEFAULT 'active'",
     },
     # 判定流水记录本轮命中的优先级/条件（P0、P1-条件一、P1-条件二）
     "live_auto_boost_events": {

@@ -72,7 +72,6 @@ def list_brands(
     status: str = Query("active", description="active / archived / all"),
     category: str = Query(""),
     profile_status: str = Query("", alias="profileStatus"),
-    has_host: bool | None = Query(None, alias="hasHost"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100, alias="pageSize"),
     user: User = Depends(read_user),
@@ -86,7 +85,6 @@ def list_brands(
             status=status,
             category=category,
             profile_status=profile_status,
-            has_host=has_host,
             page=page,
             page_size=page_size,
         )
@@ -183,38 +181,5 @@ def unbind_aweme(
 ):
     try:
         return svc.unbind_aweme(db, user, brand_id, aweme_id)
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-# ---------------------------------------------------------------------------
-# 抖音号 ↔ 主播
-# ---------------------------------------------------------------------------
-
-
-@router.post("/{brand_id}/awemes/{aweme_id}/hosts")
-def bind_aweme_host(
-    brand_id: int,
-    aweme_id: str,
-    payload: dict,
-    user: User = Depends(manage_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.bind_aweme_host(db, user, brand_id, aweme_id, payload)
-    except svc.BrandError as exc:
-        raise _http(exc) from exc
-
-
-@router.delete("/{brand_id}/awemes/{aweme_id}/hosts/{host_id}")
-def unbind_aweme_host(
-    brand_id: int,
-    aweme_id: str,
-    host_id: str,
-    user: User = Depends(manage_user),
-    db: Session = Depends(get_db),
-):
-    try:
-        return svc.unbind_aweme_host(db, user, brand_id, aweme_id, host_id)
     except svc.BrandError as exc:
         raise _http(exc) from exc

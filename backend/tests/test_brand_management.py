@@ -24,11 +24,9 @@ from app.db.session import get_db
 from app.models.advertising import Advertiser
 from app.models.brand import (
     BridgeAdvertiserAweme,
-    BridgeAwemeHost,
     DimAwemeAccount,
     DimBrand,
 )
-from app.models.live_recording import LiveHost
 from app.models.rbac import UserAccountScope
 from app.services import brand_service as svc
 from app.services.brand_service import BrandError
@@ -148,7 +146,7 @@ def test_seed_idempotent_and_never_overwrites_profile(db):
     assert third["skipped"] == 4
     db.refresh(keigan)
     assert keigan.profile_status == "confirmed"
-    assert "用户改过" in keigan.profile_json
+    assert json.loads(keigan.profile_json)["audience"]["content"] == "用户改过"
 
     # 只有 profile_status=empty 且画像为空时才补写
     keigan.profile_status = "empty"
@@ -180,7 +178,6 @@ def test_list_and_detail_shape(db):
     row = result["items"][0]
     assert row["code"] == "keigan"
     assert row["awemeCount"] == 0
-    assert row["hostCount"] == 0
     assert row["advertiserCount"] == 0
     assert row["logoUrl"] is None
     assert "profile" not in row
@@ -193,7 +190,7 @@ def test_list_and_detail_shape(db):
         "tone",
         "target_customer",
     }
-    assert detail["summary"] == {"awemeCount": 0, "hostCount": 0, "advertiserCount": 0}
+    assert detail["summary"] == {"awemeCount": 0, "advertiserCount": 0}
     assert detail["awemeAccounts"] == []
 
 
@@ -222,14 +219,15 @@ def test_aweme_sync_authorized_and_fallback(db, monkeypatch):
     monkeypatch.setattr(
         "app.datasource.auth.resolve_access_token", lambda _db: "token"
     )
-    monkeypatch.setattr(
-        svc,
-        "_fetch_authorized_awemes",
-        lambda _db, _adv, _token: (
-            [{"awemeId": "aw-api", "name": "授权抖音号", "avatar": "https://cdn/x.jpg"}],
-            "",
-        ),
-    )
+    def _fake_awemes(_db, advertiser_id, _token):
+        if advertiser_id == "A1":
+            return (
+                [{"awemeId": "aw-api", "name": "授权抖音号", "avatar": "https://cdn/x.jpg"}],
+                "",
+            )
+        return [], ""
+
+    monkeypatch.setattr(svc, "_fetch_authorized_awemes", _fake_awemes)
 
     result = svc.sync_aweme_accounts(db, _user())
     assert result["advertiserCount"] == 2
@@ -322,7 +320,7 @@ def test_detail_shows_readonly_advertisers(db):
     _link(db, "A2", "aw1")
 
     detail = svc.get_brand_detail(db, user, brand["id"])
-    assert detail["summary"] == {"awemeCount": 1, "hostCount": 0, "advertiserCount": 2}
+    assert detail["summary"] == {"awemeCount": 1, "advertiserCount": 2}
     aweme = detail["awemeAccounts"][0]
     assert aweme["awemeId"] == "aw1"
     assert {item["advertiserId"] for item in aweme["advertisers"]} == {"A1", "A2"}
@@ -331,76 +329,46 @@ def test_detail_shows_readonly_advertisers(db):
 
 
 # ---------------------------------------------------------------------------
-# 抖音号 ↔ 主播
+# 主播信息库（独立，不绑品牌/抖音号）
 # ---------------------------------------------------------------------------
 
 
-def test_host_binding_many_to_many_and_primary(db):
-    user = _user()
-    brand = _brand(db, user)
-    _aweme(db, "aw1", "直播号一", brand_id=brand["id"])
-    _aweme(db, "aw2", "直播号二", brand_id=brand["id"])
+def test_live_host_info_library(db):
+    from app.services import live_recording_service as host_svc
 
-    host1 = svc.bind_aweme_host(
+    created = host_svc.upsert_host(
         db,
-        user,
-        brand["id"],
-        "aw1",
-        {"host": {"hostId": "h1", "name": "主播一", "aliases": ["小一"]}, "isPrimary": True},
+        {
+            "hostId": "h1",
+            "name": "小林",
+            "aliases": ["林林", "小琳"],
+            "avatarUrl": "https://cdn.example/host.jpg",
+            "bio": "三年女装主播",
+            "tags": ["女装", "高转化"],
+            "status": "active",
+        },
     )
-    assert host1["isPrimary"] is True
-    assert db.get(LiveHost, "h1").name == "主播一"
+    assert created["avatarUrl"] == "https://cdn.example/host.jpg"
+    assert created["bio"] == "三年女装主播"
+    assert created["tags"] == ["女装", "高转化"]
+    assert created["status"] == "active"
 
-    host2 = svc.bind_aweme_host(
-        db, user, brand["id"], "aw1", {"hostId": "h1", "isPrimary": False}
+    updated = host_svc.update_host(
+        db, "h1", {"bio": "改过的简介", "tags": ["新标签"], "status": "inactive"}
     )
-    assert host2["alreadyBound"] is True
-    assert host2["isPrimary"] is True
+    assert updated["bio"] == "改过的简介"
+    assert updated["tags"] == ["新标签"]
+    assert updated["status"] == "inactive"
 
-    svc.bind_aweme_host(
-        db,
-        user,
-        brand["id"],
-        "aw1",
-        {"host": {"hostId": "h2", "name": "主播二"}, "isPrimary": True},
-    )
-    # 再设 h1 为主：同抖音号其他人自动取消
-    svc.bind_aweme_host(db, user, brand["id"], "aw1", {"hostId": "h1", "isPrimary": True})
-    bindings = db.scalars(
-        select(BridgeAwemeHost).where(BridgeAwemeHost.aweme_id == "aw1")
-    ).all()
-    assert [item.host_id for item in bindings if item.is_primary] == ["h1"]
+    disabled = host_svc.disable_host(db, "h1")
+    assert disabled["status"] == "inactive"
+    assert disabled["enabled"] is False
 
-    # 同一主播绑两个抖音号：品牌页按 host_id 去重
-    svc.bind_aweme_host(db, user, brand["id"], "aw2", {"hostId": "h1"})
-    detail = svc.get_brand_detail(db, user, brand["id"])
-    assert detail["summary"]["hostCount"] == 2
-    assert detail["awemeAccounts"][1]["hosts"][0]["hostId"] == "h1"
-
-    # 解绑只删桥表，live_host 保留
-    svc.unbind_aweme_host(db, user, brand["id"], "aw2", "h1")
-    assert db.get(LiveHost, "h1") is not None
-    detail = svc.get_brand_detail(db, user, brand["id"])
-    assert detail["awemeAccounts"][1]["hosts"] == []
-    assert detail["awemeAccounts"][0]["hosts"][0]["hostId"] == "h1"
-
-
-def test_host_binding_requires_aweme_in_brand(db):
-    user = _user()
-    brand1 = _brand(db, user, "b1", "品牌一")
-    brand2 = _brand(db, user, "b2", "品牌二")
-    _aweme(db, "aw1", brand_id=brand1["id"])
-    live = LiveHost(host_id="h1", name="主播一")
-    db.add(live)
-    db.commit()
-
-    with pytest.raises(BrandError) as exc:
-        svc.bind_aweme_host(db, user, brand2["id"], "aw1", {"hostId": "h1"})
-    assert exc.value.status_code == 404
-
-    with pytest.raises(BrandError) as exc:
-        svc.bind_aweme_host(db, user, brand1["id"], "aw1", {"hostId": "nope"})
-    assert exc.value.status_code == 404
+    assert host_svc.get_host(db, "h1")["hostId"] == "h1"
+    with pytest.raises(LookupError):
+        host_svc.get_host(db, "nope")
+    # 主播库独立：品牌/抖音号不因主播存在而产生任何绑定
+    assert db.scalar(select(func.count(DimBrand.id))) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -665,3 +633,54 @@ def test_api_aweme_flow_and_conflict_detail(db, api_app, monkeypatch):
         api_app, "DELETE", f"/api/v1/brands/{brand_id}/awemes/aw1"
     )
     assert status == 200 and removed["removed"] is True
+
+
+@pytest.fixture
+def host_api_app(db):
+    from app.api.v1 import live_recordings
+
+    app = FastAPI()
+    app.include_router(live_recordings.hosts_router, prefix="/api/v1")
+    app.dependency_overrides[get_db] = lambda: db
+    return app
+
+
+def test_host_library_api_uses_brand_permissions(db, host_api_app):
+    viewer = _user(perms=("brand:view",))
+    host_api_app.dependency_overrides[get_current_user] = lambda: viewer
+    status, _ = _asgi(
+        host_api_app, "POST", "/api/v1/live-hosts", payload={"hostId": "h1", "name": "小林"}
+    )
+    assert status == 403
+
+    editor = _user(perms=("brand:view", "brand:profile_edit"))
+    host_api_app.dependency_overrides[get_current_user] = lambda: editor
+    status, created = _asgi(
+        host_api_app,
+        "POST",
+        "/api/v1/live-hosts",
+        payload={
+            "hostId": "h1",
+            "name": "小林",
+            "avatarUrl": "https://cdn.example/host.jpg",
+            "bio": "三年女装主播",
+            "tags": ["女装"],
+        },
+    )
+    assert status == 200
+    assert created["tags"] == ["女装"]
+    assert created["status"] == "active"
+
+    status, detail = _asgi(host_api_app, "GET", "/api/v1/live-hosts/h1")
+    assert status == 200 and detail["bio"] == "三年女装主播"
+
+    status, updated = _asgi(
+        host_api_app, "PATCH", "/api/v1/live-hosts/h1", payload={"bio": "改过的简介"}
+    )
+    assert status == 200 and updated["bio"] == "改过的简介"
+
+    status, disabled = _asgi(host_api_app, "POST", "/api/v1/live-hosts/h1/disable")
+    assert status == 200 and disabled["status"] == "inactive"
+
+    status, _ = _asgi(host_api_app, "GET", "/api/v1/live-hosts/nope")
+    assert status == 404

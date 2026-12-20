@@ -1,17 +1,15 @@
-"""品牌管理：品牌、抖音号、千川账号↔抖音号、抖音号↔主播。
+"""品牌管理：品牌、抖音号、千川账号↔抖音号。
 
-结构（v2 简化口径）：
-- 品牌只挂「抖音号」（aweme_id + aweme_name + avatar），抖音号是账号层，也是主播挂载点；
+结构（v3 简化口径）：
+- 品牌只挂「抖音号」（aweme_id + aweme_name + avatar），抖音号是账号层；
 - 千川账号不再手工建档，由 `aweme/authorized/get` 同步出的「千川账号 ↔ 抖音号」关系派生，
   品牌详情只读展示每个抖音号下关联的千川账号；
-- 主播主数据仍在 live_host，本模块只加绑定桥表，不改 host_id 语义与 live_host 字段；
-- 只新增 4 张表，不改任何现有表结构。
+- 主播不绑品牌/抖音号，独立在 `live_host` 主播信息库，只做可选派生展示；
+- 只新增 3 张表，不改任何现有表结构。
 """
-from datetime import date, datetime
+from datetime import datetime
 
 from sqlalchemy import (
-    Boolean,
-    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -28,7 +26,6 @@ from app.db.base import Base
 BRAND_STATUSES = ("active", "archived")
 PROFILE_STATUSES = ("empty", "draft", "confirmed")
 PROFILE_KEYS = ("audience", "positioning", "tone", "target_customer")
-HOST_BINDING_STATUSES = ("active", "ended")
 
 
 class DimBrand(Base):
@@ -110,32 +107,5 @@ class BridgeAdvertiserAweme(Base):
     # aweme_authorized_get（授权抖音号接口）/ advertiser_fallback（advertisers.aweme_id 兜底）
     source: Mapped[str] = mapped_column(String(32), default="")
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
-
-
-class BridgeAwemeHost(Base):
-    """抖音号 ↔ 主播（多对多）：主播主数据仍是 live_host，一行即一条在岗关系。"""
-
-    __tablename__ = "bridge_aweme_host"
-    __table_args__ = (
-        UniqueConstraint("aweme_id", "host_id", name="uq_aweme_host"),
-        Index("ix_bridge_aweme_host_host", "host_id"),
-    )
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    aweme_id: Mapped[str] = mapped_column(
-        ForeignKey("dim_aweme_account.aweme_id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    host_id: Mapped[str] = mapped_column(
-        ForeignKey("live_host.host_id", ondelete="RESTRICT"), nullable=False
-    )
-    # 主主播：同一抖音号仅一人为真（服务层保证）
-    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
-    effective_from: Mapped[date | None] = mapped_column(Date, nullable=True)
-    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
-    # active / ended（离岗保留历史，重新上岗改回 active，不新增行）
-    status: Mapped[str] = mapped_column(String(16), default="active")
-    note: Mapped[str] = mapped_column(String(400), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

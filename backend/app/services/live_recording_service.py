@@ -1399,6 +1399,22 @@ def recording_summary(db, advertiser_id: str, room_id: str) -> dict:
     }
 
 
+def _tags(value) -> list[str]:
+    """主播标签：接受数组或 JSON 字符串，去空、限长、最多 20 个。"""
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return []
+        try:
+            value = json.loads(raw)
+        except ValueError:
+            value = [raw]
+    if not isinstance(value, (list, tuple)):
+        return []
+    items = [str(item).strip()[:64] for item in value if str(item).strip()]
+    return items[:20]
+
+
 def upsert_host(db, payload: dict) -> dict:
     host_id = str(payload.get("hostId") or payload.get("host_id") or "").strip()
     if not host_id:
@@ -1410,6 +1426,10 @@ def upsert_host(db, payload: dict) -> dict:
     if row is None:
         row = LiveHost(host_id=host_id)
 
+    status = str(payload.get("status") or "").strip()
+    if status and status not in ("active", "inactive"):
+        raise ManifestError("status", "只支持 active / inactive")
+
     def apply() -> None:
         if created:
             db.add(row)
@@ -1417,6 +1437,19 @@ def upsert_host(db, payload: dict) -> dict:
         row.aliases = ",".join(_str_list(payload.get("aliases")))[:400]
         row.advertiser_ids = ",".join(_str_list(payload.get("advertiserIds")))[:400]
         row.enabled = bool(payload.get("enabled", True))
+        if "avatarUrl" in payload or "avatar_url" in payload:
+            row.avatar_url = str(
+                payload.get("avatarUrl") or payload.get("avatar_url") or ""
+            )[:512]
+        if "bio" in payload:
+            row.bio = str(payload.get("bio") or "")[:400]
+        if "tags" in payload or "tagsJson" in payload:
+            row.tags_json = json.dumps(
+                _tags(payload.get("tags") if "tags" in payload else payload.get("tagsJson")),
+                ensure_ascii=False,
+            )
+        if status:
+            row.status = status
         row.note = str(payload.get("note") or "")[:400]
         row.updated_at = utcnow()
 
@@ -1432,9 +1465,78 @@ def host_dto(row: LiveHost) -> dict:
         "aliases": [item for item in (row.aliases or "").split(",") if item],
         "advertiserIds": [item for item in (row.advertiser_ids or "").split(",") if item],
         "enabled": bool(row.enabled),
+        "avatarUrl": row.avatar_url or "",
+        "bio": row.bio or "",
+        "tags": _tags(row.tags_json),
+        "status": row.status or "active",
         "note": row.note,
+        "createdAt": _iso(row.created_at),
         "updatedAt": _iso(row.updated_at),
     }
+
+
+def get_host(db, host_id: str) -> dict:
+    row = db.get(LiveHost, host_id)
+    if row is None:
+        raise LookupError("主播不存在")
+    return host_dto(row)
+
+
+def update_host(db, host_id: str, payload: dict) -> dict:
+    """主播信息库部分更新：只改传入字段，不动 host_id。"""
+    row = db.get(LiveHost, host_id)
+    if row is None:
+        raise LookupError("主播不存在")
+    if "status" in payload:
+        status = str(payload.get("status") or "").strip()
+        if status not in ("active", "inactive"):
+            raise ManifestError("status", "只支持 active / inactive")
+
+    def apply() -> None:
+        if "name" in payload:
+            row.name = str(payload.get("name") or "")[:128]
+        if "aliases" in payload:
+            row.aliases = ",".join(_str_list(payload.get("aliases")))[:400]
+        if "advertiserIds" in payload:
+            row.advertiser_ids = ",".join(_str_list(payload.get("advertiserIds")))[:400]
+        if "enabled" in payload:
+            row.enabled = bool(payload.get("enabled"))
+        if "avatarUrl" in payload or "avatar_url" in payload:
+            row.avatar_url = str(
+                payload.get("avatarUrl") or payload.get("avatar_url") or ""
+            )[:512]
+        if "bio" in payload:
+            row.bio = str(payload.get("bio") or "")[:400]
+        if "tags" in payload or "tagsJson" in payload:
+            row.tags_json = json.dumps(
+                _tags(payload.get("tags") if "tags" in payload else payload.get("tagsJson")),
+                ensure_ascii=False,
+            )
+        if "status" in payload:
+            row.status = str(payload.get("status") or "").strip()
+        if "note" in payload:
+            row.note = str(payload.get("note") or "")[:400]
+        row.updated_at = utcnow()
+
+    if not run_write(db, apply, label="主播台账更新"):
+        raise RuntimeError("主播写库失败")
+    return host_dto(row)
+
+
+def disable_host(db, host_id: str) -> dict:
+    """停用主播：status=inactive，同时关闭 enabled，避免继续参与录屏匹配。"""
+    row = db.get(LiveHost, host_id)
+    if row is None:
+        raise LookupError("主播不存在")
+
+    def apply() -> None:
+        row.status = "inactive"
+        row.enabled = False
+        row.updated_at = utcnow()
+
+    if not run_write(db, apply, label="主播停用"):
+        raise RuntimeError("主播写库失败")
+    return host_dto(row)
 
 
 def list_hosts(db, *, enabled_only: bool = False) -> list[dict]:

@@ -1,7 +1,6 @@
 from app.models.advertising import AdPlan, Advertiser, Creative, Credential, LiveRoom, ShopAdvertiserMap
 from app.models.brand import (
     BridgeAdvertiserAweme,
-    BridgeAwemeHost,
     DimAwemeAccount,
     DimBrand,
 )
@@ -72,7 +71,6 @@ __all__ = [
     "DimBrand",
     "DimAwemeAccount",
     "BridgeAdvertiserAweme",
-    "BridgeAwemeHost",
     "ShopAdvertiserMap",
     "LiveRoom",
     "Credential",

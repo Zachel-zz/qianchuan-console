@@ -37,6 +37,14 @@ personas_router = APIRouter(prefix="/personas", tags=["personas"])
 
 READ_PERMS = (Perm.DASHBOARD_VIEW, Perm.LIVE_VIEW)
 WRITE_PERMS = (Perm.LIVE_TASK_EDIT, Perm.LIVE_VIEW)
+# 主播信息库独立于品牌/录屏：品牌页入口也能读写（复用同一张 live_host，不另起表）
+HOST_READ_PERMS = (Perm.DASHBOARD_VIEW, Perm.LIVE_VIEW, Perm.BRAND_VIEW)
+HOST_WRITE_PERMS = (
+    Perm.LIVE_TASK_EDIT,
+    Perm.LIVE_VIEW,
+    Perm.BRAND_PROFILE_EDIT,
+    Perm.BRAND_MANAGE,
+)
 
 
 def _require_any(codes: tuple[str, ...], action: str):
@@ -53,6 +61,8 @@ def _require_any(codes: tuple[str, ...], action: str):
 
 read_user = _require_any(READ_PERMS, "查看录屏/画像")
 write_user = _require_any(WRITE_PERMS, "导入录屏/写入拆解与画像")
+host_read_user = _require_any(HOST_READ_PERMS, "查看主播信息库")
+host_write_user = _require_any(HOST_WRITE_PERMS, "维护主播信息库")
 
 
 def import_root() -> Path:
@@ -305,22 +315,61 @@ def import_live_recording_path(
 @hosts_router.get("")
 def list_live_hosts(
     enabled_only: bool = Query(False),
-    user: User = Depends(read_user),
+    user: User = Depends(host_read_user),
     db: Session = Depends(get_db),
 ):
     return {"items": svc.list_hosts(db, enabled_only=enabled_only)}
 
 
+@hosts_router.get("/{host_id}")
+def get_live_host(
+    host_id: str,
+    user: User = Depends(host_read_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return svc.get_host(db, host_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @hosts_router.post("")
 def create_live_host(
     payload: dict,
-    user: User = Depends(write_user),
+    user: User = Depends(host_write_user),
     db: Session = Depends(get_db),
 ):
     try:
         return svc.upsert_host(db, payload)
     except ManifestError as exc:
         raise _manifest_error(exc) from exc
+
+
+@hosts_router.patch("/{host_id}")
+def update_live_host(
+    host_id: str,
+    payload: dict,
+    user: User = Depends(host_write_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return svc.update_host(db, host_id, payload)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ManifestError as exc:
+        raise _manifest_error(exc) from exc
+
+
+@hosts_router.post("/{host_id}/disable")
+def disable_live_host(
+    host_id: str,
+    user: User = Depends(host_write_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        return svc.disable_host(db, host_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 class ScheduleRequest(BaseModel):
