@@ -15,6 +15,10 @@ class Perm:
     AUDIT_VIEW = "audit:view"
     USER_MANAGE = "user:manage"
     SYNC_RUN = "sync:run"
+    # 品牌管理：读 / 画像写 / 品牌与账号维护
+    BRAND_VIEW = "brand:view"
+    BRAND_PROFILE_EDIT = "brand:profile_edit"
+    BRAND_MANAGE = "brand:manage"
     # 二期占位：直播运营端，本期不实现，仅保留权限位
     LIVE_VIEW = "live:view"
     LIVE_REVIEW = "live:review"
@@ -32,6 +36,9 @@ PERMISSION_CATALOG = [
     {"code": Perm.AUDIT_VIEW, "name": "查看操作审计", "module": "审计", "phase": 1},
     {"code": Perm.USER_MANAGE, "name": "员工与角色管理", "module": "系统", "phase": 1},
     {"code": Perm.SYNC_RUN, "name": "手动触发数据同步", "module": "系统", "phase": 1},
+    {"code": Perm.BRAND_VIEW, "name": "查看品牌管理", "module": "品牌", "phase": 1},
+    {"code": Perm.BRAND_PROFILE_EDIT, "name": "编辑品牌画像", "module": "品牌", "phase": 1},
+    {"code": Perm.BRAND_MANAGE, "name": "品牌与账号维护", "module": "品牌", "phase": 1},
     {"code": Perm.LIVE_VIEW, "name": "直播运营面板（二期占位）", "module": "直播运营", "phase": 2},
     {"code": Perm.LIVE_REVIEW, "name": "场后复盘（二期占位）", "module": "直播运营", "phase": 2},
     {"code": Perm.LIVE_TASK_EDIT, "name": "直播盯盘-调控任务编辑", "module": "直播运营", "phase": 1},
@@ -61,6 +68,9 @@ ROLE_DEFINITIONS = [
             Perm.BATCH_EXECUTE,
             Perm.AUDIT_VIEW,
             Perm.LIVE_TASK_EDIT,
+            Perm.BRAND_VIEW,
+            Perm.BRAND_PROFILE_EDIT,
+            Perm.BRAND_MANAGE,
         ],
     },
     {
@@ -74,6 +84,8 @@ ROLE_DEFINITIONS = [
             Perm.PLAN_VIEW,
             Perm.CREATIVE_VIEW,
             Perm.LIVE_VIEW,
+            Perm.BRAND_VIEW,
+            Perm.BRAND_PROFILE_EDIT,
         ],
     },
     {
@@ -81,7 +93,7 @@ ROLE_DEFINITIONS = [
         "name": "剪辑",
         "description": "素材维度只读（二期接入素材协作）",
         "default_data_scope": "bound",
-        "permissions": [Perm.CREATIVE_VIEW],
+        "permissions": [Perm.CREATIVE_VIEW, Perm.BRAND_VIEW],
     },
 ]
 

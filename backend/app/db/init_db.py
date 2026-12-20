@@ -12,8 +12,12 @@ from app.db.session import SessionLocal, engine
 from app.models import (  # noqa: F401  确保模型注册到 metadata
     AdPlan,
     Advertiser,
+    BridgeBrandMatrixAccount,
+    BridgeBrandMatrixHost,
     Credential,
     Creative,
+    DimBrand,
+    DimBrandAccount,
     LiveRoom,
     Permission,
     Role,
@@ -595,12 +599,26 @@ def _seed_operator_bindings(db: Session) -> None:
     db.commit()
 
 
+def _seed_brands(db: Session) -> None:
+    """品牌 seed：按 code 幂等；已导入画像的品牌不覆盖（详见 brand_service.seed_brands）。"""
+    from app.services.brand_service import seed_brands
+
+    result = seed_brands(db)
+    if result.get("missing") or result.get("error"):
+        print(f"品牌 seed 未执行：{result}")
+    elif result.get("created") or result.get("filled"):
+        print(
+            "品牌 seed 完成：新建 {created}，补写画像 {filled}，跳过 {skipped}".format(**result)
+        )
+
+
 def seed_all(db: Session, with_metrics: bool = True) -> None:
     _seed_rbac(db)
     _seed_users(db)
     _seed_accounts(db)
     _seed_plans_and_creatives(db)
     _seed_operator_bindings(db)
+    _seed_brands(db)
     if with_metrics:
         from app.models.metrics import MetricPoint
 
