@@ -179,6 +179,8 @@ def test_list_and_detail_shape(db):
     assert row["code"] == "keigan"
     assert row["awemeCount"] == 0
     assert row["advertiserCount"] == 0
+    assert row["qianchuanCount"] == 0
+    assert row["awemes"] == []
     assert row["logoUrl"] is None
     assert "profile" not in row
 
@@ -192,6 +194,33 @@ def test_list_and_detail_shape(db):
     }
     assert detail["summary"] == {"awemeCount": 0, "advertiserCount": 0}
     assert detail["awemeAccounts"] == []
+
+
+def test_list_brand_awemes_and_qianchuan_count(db):
+    user = _user()
+    brand1 = _brand(db, user, "b1", "品牌一")
+    brand2 = _brand(db, user, "b2", "品牌二")
+    _advertiser(db, "A1", "账户一")
+    _advertiser(db, "A2", "账户二")
+    _aweme(db, "aw2", "二号抖音", brand_id=brand1["id"])
+    _aweme(db, "aw1", "一号抖音", brand_id=brand1["id"])
+    row = db.scalars(select(DimAwemeAccount).where(DimAwemeAccount.aweme_id == "aw1")).first()
+    row.avatar = "https://cdn.example/aw1.jpg"
+    db.commit()
+    _link(db, "A1", "aw1")
+    _link(db, "A2", "aw1")
+
+    result = svc.list_brands(db, user)
+    by_code = {item["code"]: item for item in result["items"]}
+    first = by_code["b1"]
+    assert [item["awemeId"] for item in first["awemes"]] == ["aw1", "aw2"]
+    assert first["awemes"][0]["nickname"] == "一号抖音"
+    assert first["awemes"][0]["avatarUrl"] == "https://cdn.example/aw1.jpg"
+    assert first["awemes"][0]["avatarProxyUrl"].endswith("/brands/awemes/aw1/avatar")
+    assert first["qianchuanCount"] == 2
+    assert first["qianchuanCount"] == first["advertiserCount"]
+    assert by_code["b2"]["awemes"] == []
+    assert by_code["b2"]["qianchuanCount"] == 0
 
 
 def test_duplicate_brand_conflict(db):
@@ -261,10 +290,18 @@ def test_sync_iterates_all_advertisers_and_isolates_failures(db, monkeypatch):
     assert by_id["A2"]["source"] == "fallback"
     assert by_id["A2"]["error"]["code"] == 40002
     assert by_id["A2"]["error"]["requestId"] == "rid-A2"
+    # 前端同步明细直接读扁平字段
+    assert by_id["A2"]["code"] == 40002
+    assert by_id["A2"]["requestId"] == "rid-A2"
+    assert by_id["A2"]["message"] == "no permission"
     assert any("A2" in item and "rid-A2" in item for item in result["errors"])
     # 接口成功但 0 条：不是错误，但计入 missing
     assert by_id["A3"]["ok"] is False and by_id["A3"]["error"] is None
     assert result["missing"] == ["A3"]
+    # results 为 advertisers 别名；failedAccounts 只含失败项
+    assert result["results"] == result["advertisers"]
+    assert [item["advertiserId"] for item in result["failedAccounts"]] == ["A3"]
+    assert result["failedAccounts"][0]["message"].startswith("未识别到授权抖音号")
     assert by_id["A4"]["ok"] is True and by_id["A5"]["ok"] is True
 
 
@@ -425,11 +462,13 @@ def test_bind_aweme_unique_and_cross_brand(db):
         svc.bind_aweme(db, user, brand1["id"], {"awemeId": "aw1"})
     assert exc.value.status_code == 409
     assert exc.value.code == "AWEME_ALREADY_BOUND"
+    assert "已绑定本品牌" in exc.value.message
 
     with pytest.raises(BrandError) as exc:
         svc.bind_aweme(db, user, brand2["id"], {"awemeId": "aw1"})
     assert exc.value.code == "AWEME_IN_OTHER_BRAND"
     assert exc.value.extra["brandId"] == brand1["id"]
+    assert "品牌一" in exc.value.message
 
     with pytest.raises(BrandError) as exc:
         svc.bind_aweme(db, user, brand1["id"], {"awemeId": "missing"})
@@ -786,6 +825,7 @@ def test_api_aweme_flow_and_conflict_detail(db, api_app, monkeypatch):
         api_app, "POST", f"/api/v1/brands/{brand_id}/awemes", payload={"awemeId": "aw1"}
     )
     assert status == 409 and body["detail"]["code"] == "AWEME_ALREADY_BOUND"
+    assert "已绑定本品牌" in body["detail"]["message"]
 
     status, by_adv = _asgi(api_app, "GET", "/api/v1/brands/by-advertiser/A1")
     assert status == 200 and by_adv["brand"]["id"] == brand_id

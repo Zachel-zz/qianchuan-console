@@ -268,6 +268,33 @@ def _brand_metrics(db: Session, brand_ids: list[int]) -> dict[int, dict]:
     return result
 
 
+def _brand_aweme_map(db: Session, brand_ids: list[int]) -> dict[int, list[dict]]:
+    """列表卡片用：每个品牌已绑定抖音号（按 aweme_id 稳定排序，第一个取头像）。"""
+    result: dict[int, list[dict]] = {brand_id: [] for brand_id in brand_ids}
+    if not brand_ids:
+        return result
+    rows = db.scalars(
+        select(DimAwemeAccount)
+        .where(DimAwemeAccount.brand_id.in_(brand_ids))
+        .order_by(DimAwemeAccount.aweme_id)
+    ).all()
+    for row in rows:
+        if row.brand_id not in result:
+            continue
+        result[row.brand_id].append(
+            {
+                "id": row.id,
+                "awemeId": row.aweme_id,
+                "awemeName": row.aweme_name,
+                "nickname": row.aweme_name,
+                "avatar": row.avatar,
+                "avatarUrl": row.avatar,
+                "avatarProxyUrl": _avatar_proxy_url(row.aweme_id),
+            }
+        )
+    return result
+
+
 def list_brands(
     db: Session,
     user,
@@ -320,7 +347,9 @@ def list_brands(
         query = query.where(DimBrand.id.in_(allowed))
 
     brands = db.scalars(query.order_by(DimBrand.sort_order, DimBrand.id)).all()
-    metrics = _brand_metrics(db, [item.id for item in brands])
+    brand_ids = [item.id for item in brands]
+    metrics = _brand_metrics(db, brand_ids)
+    aweme_map = _brand_aweme_map(db, brand_ids)
 
     items = []
     for brand in brands:
@@ -328,6 +357,9 @@ def list_brands(
         row = brand_dto(brand)
         row["awemeCount"] = len(counts["awemeIds"])
         row["advertiserCount"] = len(counts["advertiserIds"])
+        # 前端品牌卡片：awemes[] 取第一个已绑定抖音号头像；qianchuanCount 与 advertiserCount 同口径
+        row["awemes"] = aweme_map.get(brand.id, [])
+        row["qianchuanCount"] = row["advertiserCount"]
         items.append(row)
 
     total = len(items)
@@ -876,6 +908,11 @@ def sync_aweme_accounts(db: Session, user) -> dict:
             source = "fallback"
         else:
             source = ""
+        # 前端同步明细表直接读扁平的 code/message/requestId；error 保留结构化版本
+        code = error.get("code") if error else 0
+        message = str(error.get("message") or "") if error else ""
+        if not count and not error:
+            message = "未识别到授权抖音号：接口无数据且 advertisers.aweme_id 为空"
         per_account.append(
             {
                 "advertiserId": advertiser.advertiser_id,
@@ -884,6 +921,9 @@ def sync_aweme_accounts(db: Session, user) -> dict:
                 "count": count,
                 "source": source,
                 "error": error,
+                "code": code,
+                "message": message,
+                "requestId": str(error.get("requestId") or "") if error else "",
             }
         )
 
@@ -895,13 +935,17 @@ def sync_aweme_accounts(db: Session, user) -> dict:
         raise BrandError("抖音号同步写库失败，请稍后重试", status_code=409) from exc
 
     missing = [item["advertiserId"] for item in per_account if not item["count"]]
+    failed_accounts = [item for item in per_account if not item["ok"]]
     result = {
         "advertiserCount": len(advertisers),
         "awemeCount": len(aweme_ids),
         "linked": linked,
         "fallback": fallback,
         "errors": errors,
+        # advertisers/results 同内容：前端历史上两个键都读过
         "advertisers": per_account,
+        "results": per_account,
+        "failedAccounts": failed_accounts,
         "missing": missing,
     }
     write_audit(
