@@ -670,21 +670,19 @@ def test_unknown_join_materials_reason_codes_and_pagination(db):
     db.commit()
 
     first = live_board_service.unknown_join_materials(db, ["adv"], page=1, page_size=2)
-    assert first["total"] == 4
+    # 已删除（DELETED/DELETE*）不进未知明细：平台报表里必然没有创建时间
+    assert first["total"] == 3
     assert first["pageSize"] == 2
     assert len(first["items"]) == 2
-    # 按最后可见倒序：先 gone，再 deleted
-    assert [item["materialId"] for item in first["items"]] == ["gone", "deleted"]
+    # 按最后可见倒序：先 gone，再 no_time（deleted 已被过滤）
+    assert [item["materialId"] for item in first["items"]] == ["gone", "no_time"]
     assert first["items"][0]["reasonCode"] == "MATERIAL_GONE"
     assert first["items"][0]["advertiserName"] == "测试店铺"
-    assert first["items"][1]["reasonCode"] == "MATERIAL_INVALID"
+    assert first["items"][1]["reasonCode"] == "REPORT_NO_CREATE_TIME"
 
     second = live_board_service.unknown_join_materials(db, ["adv"], page=2, page_size=2)
-    assert [item["materialId"] for item in second["items"]] == ["no_time", "no_status"]
-    assert [item["reasonCode"] for item in second["items"]] == [
-        "REPORT_NO_CREATE_TIME",
-        "UNKNOWN",
-    ]
+    assert [item["materialId"] for item in second["items"]] == ["no_status"]
+    assert [item["reasonCode"] for item in second["items"]] == ["UNKNOWN"]
     # 字段完整
     item = second["items"][0]
     for key in (
