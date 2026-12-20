@@ -796,7 +796,7 @@ const props = defineProps({
   // active=调控中任务（默认）；recoverable=近 7 天手动暂停的可恢复任务
   mode: { type: String, default: 'active' },
 })
-const emit = defineEmits(['loaded', 'restored'])
+const emit = defineEmits(['loaded', 'restored', 'changed'])
 
 const isRecoverable = computed(() => props.mode === 'recoverable')
 const advertiserName = ref('')
@@ -1983,6 +1983,13 @@ const runStatus = async (row, action) => {
       applyLocalStatus(row)
       // 恢复成功：通知父级刷新「调控中任务」，本池随后自动少一条
       if (isRecoverable.value) emit('restored', { taskId: String(row.taskId), action })
+      // 状态变更成功：父级（大屏卡片）据此立即扣减在调任务/素材数并 refresh=true 重拉该卡
+      emit('changed', {
+        advertiserId: props.advertiserId,
+        action,
+        taskIds: [String(row.taskId)],
+        materialCount: (row.materials || []).length,
+      })
       refreshAfterMutation()
     }
   } catch (err) {

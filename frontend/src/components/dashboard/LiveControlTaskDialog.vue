@@ -22,6 +22,7 @@
     <ControlTaskInlineTable
       v-if="listVisible && advertiserId"
       :advertiser-id="advertiserId"
+      @changed="emit('changed', $event)"
     />
   </el-dialog>
 </template>
@@ -38,7 +39,7 @@ const props = defineProps({
   // 直播大屏里提供「批量调控」跳转；批量页自己就是批量页，不再重复展示
   showBatchLink: { type: Boolean, default: false },
 })
-const emit = defineEmits(['update:modelValue', 'batch-link'])
+const emit = defineEmits(['update:modelValue', 'batch-link', 'changed'])
 
 const listVisible = computed({
   get: () => props.modelValue,
