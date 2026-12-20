@@ -44,6 +44,7 @@ from urllib.parse import urlencode
 from sqlalchemy import case, select
 
 from app.core.clock import utcnow
+from app.core import singleflight
 from app.core.config import settings
 from app.datasource.auth import resolve_access_token
 from app.datasource.base import SourceStatus, error_code, is_permission_denied
@@ -1052,6 +1053,247 @@ def sync_today_metrics(
     return payload
 
 
+# ---------------------------------------------------------------------------
+# 在播账户轻量列表（大屏改为按账户独立刷新后的「谁在播」入口）
+# ---------------------------------------------------------------------------
+
+ACCOUNTS_CACHE_TTL_SECONDS = 30
+# 手动刷新（refresh=true）最短间隔：与整屏一致，避免前端连点把上游打满
+BOARD_ACCOUNTS_MANUAL_MIN_SECONDS = 10
+
+# 只有「今天谁在播、几点开播」这类轻量信息，不建卡片、不拉素材
+_ACCOUNTS_CACHE: dict[str, dict] = {}
+# 每个账户最近一次成功结果：平台失败时用它兜底，不清空列表
+_ACCOUNTS_LAST_OK: dict[str, dict] = {}
+_ACCOUNTS_LOCK = threading.Lock()
+
+
+def _account_errors(advertiser_id: str, stage: str, message: str) -> dict:
+    """平台错误原文：前端红条要能显示 code / message / request_id。"""
+    text = str(message or "")
+    match = PLATFORM_CODE_PATTERN.search(text)
+    return {
+        "advertiserId": advertiser_id,
+        "stage": stage,
+        "code": int(match.group(1)) if match else None,
+        "message": text,
+        "requestId": _request_id(text),
+        "degraded": False,
+    }
+
+
+def _account_aweme_ids(account: Advertiser, db, token: str) -> tuple[list[str], dict | None]:
+    """优先用账户上已落库的抖音号；没有才回源授权列表（轻量接口少打一次上游）。"""
+    if account.aweme_id:
+        return [str(account.aweme_id)], None
+    return _aweme_ids(db, account.advertiser_id, token)
+
+
+def _collect_account_live(account: Advertiser, day: date, token: str, db) -> tuple[dict | None, list[dict]]:
+    """单账户：today_live/room/get 找 LIVING 场次，detail/get 取实际开播。
+
+    返回 (在播账户项 or None, 错误列表)；同一账户多个 LIVING 场次取开播最早的那场。
+    """
+    advertiser_id = account.advertiser_id
+    aweme_ids, aweme_error = _account_aweme_ids(account, db, token)
+    if aweme_error:
+        return None, [
+            _account_errors(
+                advertiser_id,
+                "aweme",
+                aweme_error.get("platformMessage") or "授权抖音号拉取失败",
+            )
+        ]
+    errors: list[dict] = []
+    best: dict | None = None
+    best_local: datetime | None = None
+    for aweme_id in aweme_ids:
+        fetched = fetch_today_rooms(advertiser_id, aweme_id, day, token)
+        if fetched.get("status") in (SourceStatus.ERROR, SourceStatus.PERMISSION_DENIED):
+            errors.append(
+                _account_errors(
+                    advertiser_id,
+                    "room_list",
+                    fetched.get("platformMessage")
+                    or "；".join(fetched.get("errors") or [])
+                    or "today_live/room/get 调用失败",
+                )
+            )
+            continue
+        for row in fetched.get("rows") or []:
+            if str(row.get("room_status") or "").upper() != "LIVING":
+                continue
+            room_id = str(row.get("room_id") or "").strip()
+            if not room_id:
+                continue
+            detail = fetch_room_detail(advertiser_id, room_id, token)
+            detail_data = detail.get("data") or {}
+            if detail.get("status") == SourceStatus.ERROR:
+                # 详情失败不丢场次：退回列表 start_time（是创建时间，非实际开播），并标明
+                errors.append(
+                    _account_errors(
+                        advertiser_id,
+                        "room_detail",
+                        detail.get("platformMessage") or "today_live/room/detail/get 调用失败",
+                    )
+                )
+            detail_start = str(detail_data.get("start_time") or "").strip()
+            list_start = str(row.get("start_time") or "").strip()
+            start_local = _parse_bj_time(detail_start) or _parse_bj_time(list_start)
+            basis = "platform_detail" if _parse_bj_time(detail_start) else "today_live_list"
+            candidate = {
+                "advertiserId": advertiser_id,
+                "advertiserName": account.name or "",
+                "awemeId": aweme_id,
+                "awemeName": account.aweme_name or "",
+                "awemeAvatar": avatar_proxy_path(advertiser_id, aweme_id)
+                if (account.aweme_avatar or aweme_id)
+                else "",
+                "roomId": room_id,
+                "startAt": start_local.strftime("%Y-%m-%d %H:%M:%S") if start_local else None,
+                "startAtBasis": basis,
+                "status": "LIVING",
+                "degraded": False,
+            }
+            if best is None or (
+                start_local is not None and (best_local is None or start_local < best_local)
+            ):
+                best, best_local = candidate, start_local
+    return best, errors
+
+
+def _accounts_response(
+    value: dict, *, cache_hit: bool, age: float, throttle_reason: str = ""
+) -> dict:
+    now = utcnow()
+    wait_seconds = (
+        max(BOARD_ACCOUNTS_MANUAL_MIN_SECONDS - age, 0)
+        if throttle_reason
+        else max(ACCOUNTS_CACHE_TTL_SECONDS - age, 0)
+    )
+    payload = {
+        "accounts": value.get("accounts") or [],
+        "errors": value.get("errors") or [],
+        "refreshedAt": value.get("refreshedAt")
+        or now.isoformat(timespec="seconds"),
+        "serverTime": now.isoformat(timespec="seconds"),
+        "nextRefreshAt": (now + timedelta(seconds=wait_seconds)).isoformat(timespec="seconds"),
+        "stale": bool(value.get("stale")),
+        "cacheHit": cache_hit,
+        "cacheAgeSeconds": int(age),
+        "cacheTtlSeconds": ACCOUNTS_CACHE_TTL_SECONDS,
+        "manualRefreshMinIntervalSeconds": BOARD_ACCOUNTS_MANUAL_MIN_SECONDS,
+    }
+    if throttle_reason:
+        payload["refreshThrottled"] = True
+        payload["refreshThrottledReason"] = throttle_reason
+    return payload
+
+
+def live_board_accounts(db, advertiser_ids: list[str], refresh: bool = False) -> dict:
+    """大屏「在播账户」轻量列表：只查 today_live/room/get + room/detail/get。
+
+    - 30 秒缓存（按账户范围），refresh=true 10 秒内重复只回缓存；
+    - 平台失败时保留该账户上次成功结果并标 stale=true，不清空列表；
+    - 不建卡片、不拉素材，前端拿到列表后按 startAt 顺序逐个请求单账户卡片。
+    """
+    ids = [str(item) for item in (advertiser_ids or []) if str(item)]
+    if not ids:
+        return _accounts_response(
+            {
+                "accounts": [],
+                "errors": [],
+                "refreshedAt": utcnow().isoformat(timespec="seconds"),
+                "stale": False,
+            },
+            cache_hit=False,
+            age=0,
+        )
+    key = ",".join(sorted(ids))
+    now = time.time()
+    with _ACCOUNTS_LOCK:
+        cached = _ACCOUNTS_CACHE.get(key)
+    if cached is not None:
+        age = now - float(cached["at"])
+        if refresh and age < BOARD_ACCOUNTS_MANUAL_MIN_SECONDS:
+            return _accounts_response(
+                cached["value"],
+                cache_hit=True,
+                age=age,
+                throttle_reason=(
+                    f"手动刷新最短间隔 {BOARD_ACCOUNTS_MANUAL_MIN_SECONDS} 秒，"
+                    f"本轮缓存 {int(age)} 秒前刚生成"
+                ),
+            )
+        if not refresh and age < ACCOUNTS_CACHE_TTL_SECONDS:
+            return _accounts_response(cached["value"], cache_hit=True, age=age)
+
+    # 同一账户范围并发只跑一次：等锁的请求拿到锁后直接复用刚写好的缓存
+    with singleflight.lock_for(f"live-board-accounts|{key}"):
+        with _ACCOUNTS_LOCK:
+            cached = _ACCOUNTS_CACHE.get(key)
+        if cached is not None:
+            age = time.time() - float(cached["at"])
+            if age < (
+                BOARD_ACCOUNTS_MANUAL_MIN_SECONDS if refresh else ACCOUNTS_CACHE_TTL_SECONDS
+            ):
+                return _accounts_response(cached["value"], cache_hit=True, age=age)
+
+        items, errors = _collect_live_accounts(db, ids)
+        live_ids = {item["advertiserId"] for item in items}
+        errored = {row["advertiserId"] for row in errors}
+        merged = list(items)
+        for advertiser_id in ids:
+            if advertiser_id in live_ids or advertiser_id not in errored:
+                continue
+            last = _ACCOUNTS_LAST_OK.get(advertiser_id)
+            if last:
+                # 平台失败：保留上次成功结果，标 degraded，绝不清空列表
+                merged.append({**last, "degraded": True})
+        merged.sort(key=lambda item: (item.get("startAt") or "9999", item["advertiserId"]))
+        for item in items:
+            _ACCOUNTS_LAST_OK[item["advertiserId"]] = item
+        value = {
+            "accounts": merged,
+            "errors": errors,
+            "refreshedAt": utcnow().isoformat(timespec="seconds"),
+            "stale": bool(errors),
+        }
+        with _ACCOUNTS_LOCK:
+            _ACCOUNTS_CACHE[key] = {"at": time.time(), "value": value}
+        return _accounts_response(value, cache_hit=False, age=0)
+
+
+def _collect_live_accounts(db, ids: list[str]) -> tuple[list[dict], list[dict]]:
+    day = bj_today()
+    try:
+        token = resolve_access_token(db)
+    except Exception as exc:  # noqa: BLE001 - 没凭证也要把原因返回给前端
+        logger.warning("在播账户列表取 token 失败：%s", exc)
+        token = ""
+    if not token:
+        return [], [
+            _account_errors(item, "auth", "缺少千川 access_token，无法查询在播账户")
+            for item in ids
+        ]
+    items: list[dict] = []
+    errors: list[dict] = []
+    for advertiser_id in ids:
+        account = db.scalars(
+            select(Advertiser).where(Advertiser.advertiser_id == advertiser_id)
+        ).first()
+        if account is None:
+            errors.append(
+                _account_errors(advertiser_id, "account", "本地没有该账户记录（尚未同步账户）")
+            )
+            continue
+        item, account_errors = _collect_account_live(account, day, token, db)
+        errors.extend(account_errors)
+        if item is not None:
+            items.append(item)
+    return items, errors
+
+
 __all__ = [
     "LIST_PATH",
     "DETAIL_PATH",
@@ -1069,6 +1311,9 @@ __all__ = [
     "platform_session_row",
     "metric_status",
     "record_metric_result",
+    "live_board_accounts",
+    "ACCOUNTS_CACHE_TTL_SECONDS",
+    "BOARD_ACCOUNTS_MANUAL_MIN_SECONDS",
     "avatar_proxy_path",
     "resolve_aweme_avatar",
     "first_avatar_url",

@@ -73,6 +73,52 @@ def get_live_board(
     return live_board_service.build_board(db, ids, material_sort, material_limit, refresh)
 
 
+@router.get("/dashboard/live-board/accounts")
+def get_live_board_accounts(
+    advertiser_ids: str | None = Query(None, description="all 或逗号分隔的账户 ID"),
+    refresh: bool = Query(
+        False, description="跳过 30 秒缓存；10 秒内重复传只回缓存（防叠刷）"
+    ),
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """在播账户轻量列表：只查 today_live/room/get + room/detail/get，不建大屏卡片。
+
+    大屏改为「按账户独立刷新」后的入口：先拿账户列表，再按 startAt 顺序逐个请求
+    /dashboard/live-board/room，谁先抓完谁先显示。平台失败时保留上次成功列表并标
+    stale=true，errors 里带平台 code / message / request_id。
+    """
+    ids = scoped_ids(db, user, advertiser_ids)
+    return today_live_service.live_board_accounts(db, ids, refresh)
+
+
+@router.get("/dashboard/live-board/room")
+def get_live_board_room(
+    advertiser_id: str = Query(..., description="账户 ID"),
+    refresh: bool = Query(
+        False, description="跳过 45 秒缓存强制重算；10 秒内重复传只回缓存（防叠刷）"
+    ),
+    material_sort: str = Query("cost", description="素材排序：cost / roi / settle"),
+    material_limit: int = Query(20, ge=1, le=50, description="素材排行条数"),
+    user: User = Depends(require_permission(Perm.DASHBOARD_VIEW)),
+    db: Session = Depends(get_db),
+):
+    """单账户大屏卡片：与 /live-board 的 rooms[] 同结构，只等待这一个账户。
+
+    每账户 45 秒缓存、10 秒手动刷新节流、画面冷却按账户独立；同一账户并发请求合并为
+    一次构建（single-flight），不同账户互不阻塞。
+    """
+    allowed = scoped_ids(db, user, advertiser_id)
+    if advertiser_id not in allowed:
+        raise HTTPException(status_code=403, detail="无权访问该账户")
+    try:
+        return live_board_service.build_room_card(
+            db, advertiser_id, material_sort, material_limit, refresh
+        )
+    except live_board_service.BoardBusyError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
 @router.get("/dashboard/live-materials")
 def get_live_material_ranking(
     advertiser_ids: str | None = Query(None, description="all 或逗号分隔的账户 ID"),
