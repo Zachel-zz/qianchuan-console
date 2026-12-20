@@ -249,11 +249,14 @@
         <el-table-column label="直播间" min-width="230">
           <template #default="{ row }">
             <div class="la__room">
-              <RoomAvatar
-                size="md"
-                :src="row.awemeAvatar || row.roomCover"
-                :name="roomNameOf(row)"
-              />
+              <!-- 在播场次的头像加一圈缓慢呼吸的绿色描边，结束的场次不加 -->
+              <span class="la__avatar" :class="{ 'is-live': isLiveRow(row) }">
+                <RoomAvatar
+                  size="md"
+                  :src="row.awemeAvatar || row.roomCover"
+                  :name="roomNameOf(row)"
+                />
+              </span>
               <div class="la__room-text">
                 <span class="la__room-title" :title="roomNameOf(row)">
                   {{ roomNameOf(row) }}
@@ -267,13 +270,14 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="开播 - 结束" min-width="172">
+        <el-table-column label="直播时间" min-width="200">
           <template #default="{ row }">
             <div class="la__time">
-              <span class="num">{{ shortDateTime(row.startAt) }}</span>
-              <span v-if="isLiveRow(row)" class="la__sub num la__live-now">直播中</span>
-              <span v-else class="la__sub num">
-                {{ row.endAt ? shortDateTime(row.endAt) : '未结束' }}
+              <span class="la__time-text num">
+                <span>{{ shortDateTime(row.startAt) }}</span>
+                <span class="la__time-sep">—</span>
+                <span v-if="isLiveRow(row)" class="la__live-now">直播中</span>
+                <span v-else>{{ row.endAt ? shortDateTime(row.endAt) : '未结束' }}</span>
               </span>
               <span
                 v-if="row.windowMismatch"
@@ -322,15 +326,6 @@
         <el-table-column label="订单数" min-width="86" align="right">
           <template #default="{ row }">
             <LiveSessionMetricCell :row="row" field="payOrderCount" format="number" />
-          </template>
-        </el-table-column>
-
-        <el-table-column label="状态" min-width="84">
-          <template #default="{ row }">
-            <span class="la__status">
-              <i class="led" :class="statusDotClass(row.status)" />
-              {{ statusTextOf(row) }}
-            </span>
           </template>
         </el-table-column>
 
@@ -600,11 +595,6 @@ const durationOf = (row) => {
   return Math.max((nowMs.value - start) / 60000, 0)
 }
 
-const statusTextOf = (row) => {
-  if (isLiveRow(row)) return '直播中'
-  return row?.statusLabel || row?.status || '未知'
-}
-
 const liveCount = computed(() => rows.value.filter((row) => isLiveRow(row)).length)
 
 const load = async (manual = false) => {
@@ -723,14 +713,6 @@ const formatDuration = (minutes) => {
   }
   return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`
 }
-
-const STATUS_DOT = {
-  LIVING: '',
-  END: 'led--off',
-  PAUSE: 'led--warning',
-  PREPARING: 'led--warning',
-}
-const statusDotClass = (status) => STATUS_DOT[status] || 'led--off'
 
 // ---------------- 含今天时的 60 秒自动刷新 ----------------
 
@@ -891,6 +873,63 @@ onUnmounted(() => {
   min-width: 0;
 }
 
+/* 在播头像的呼吸描边：用主题绿色，低强度、2 秒一轮，不抢数字的注意力 */
+.la__avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  border-radius: 8px;
+}
+
+.la__avatar.is-live::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 11px;
+  /* 老浏览器不支持 color-mix 时退回主题绿实色，靠透明度实现低强度呼吸 */
+  border: 1.5px solid var(--qc-success);
+  border-color: color-mix(in srgb, var(--qc-success) 55%, transparent);
+  pointer-events: none;
+  animation: la-avatar-breathe 2s ease-in-out infinite;
+}
+
+@keyframes la-avatar-breathe {
+  0%,
+  100% {
+    opacity: 0.9;
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--qc-success) 24%, transparent);
+  }
+
+  50% {
+    opacity: 0.45;
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--qc-success) 0%, transparent);
+  }
+}
+
+/* 关闭动画时保留静态描边，仍然一眼能认出在播场次 */
+@media (prefers-reduced-motion: reduce) {
+  .la__avatar.is-live::after {
+    animation: none;
+    opacity: 0.75;
+  }
+}
+
+.la__time-text {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--qc-ink);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.la__time-sep {
+  color: var(--qc-ink-3);
+}
+
 .la__room-text {
   display: flex;
   flex-direction: column;
@@ -935,13 +974,6 @@ onUnmounted(() => {
   color: var(--qc-warning);
 }
 
-.la__status {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
 .la__empty-hint {
   max-width: 520px;
   margin: 0 0 10px;
@@ -975,7 +1007,6 @@ onUnmounted(() => {
 
 .la__live-now {
   color: var(--qc-success);
-  font-weight: 600;
 }
 
 .la__alert-text {
