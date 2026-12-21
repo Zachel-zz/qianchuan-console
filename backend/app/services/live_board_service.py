@@ -3112,6 +3112,55 @@ def build_control_tasks(db, advertiser_id: str, force: bool = False) -> dict:
     }
 
 
+def _ended_room_reason(room: dict | None, now: datetime | None = None) -> str:
+    """回退 / 兜底时判断这条直播间是否已经下播：只用卡片里已有的事实字段，不额外打接口。
+
+    - `platformDetailStatus=FINISH`：今日平台场次已结束（today_live/room/detail 口径）；
+    - `liveEndAt`（状态事件下播时间，UTC）已过。
+
+    返回空串表示「没有证据说明它已下播」，仍可回退展示；绝不用 isLive 反推，
+    因为 isLive 只看计划状态事件，计划还在投放、直播间已经下播时它仍是 True。
+    """
+    if not room:
+        return ""
+    status = str(room.get("platformDetailStatus") or "").upper()
+    if status == "FINISH":
+        return "平台场次状态 FINISH"
+    end_text = str(room.get("liveEndAt") or "").strip()
+    if end_text:
+        try:
+            end_at = datetime.fromisoformat(end_text)
+        except ValueError:
+            end_at = None
+        if end_at is not None and end_at <= (now or utcnow()):
+            return f"状态事件下播时间 {end_text}（UTC）已过"
+    return ""
+
+
+def _live_gate_snapshot(db, advertiser_ids: list[str] | None = None) -> dict[str, bool]:
+    """回退 / 兜底用的在播闸门：只看库里 60 秒探测写入的状态，不打上游接口。
+
+    口径与导航「正在直播 N 个」一致：状态事件在播，或投放状态仍是直播侧状态
+    （DELIVERY_OK / 日预算已耗尽）。查不到账户时返回空字典，调用方按「未知不拦」处理。
+    """
+    try:
+        if db is None:
+            return {}
+        query = select(Advertiser)
+        if advertiser_ids:
+            query = query.where(Advertiser.advertiser_id.in_([str(item) for item in advertiser_ids]))
+        accounts = {account.advertiser_id: account for account in db.scalars(query).all()}
+        live_ids = live_status_service.live_account_ids(db, list(accounts))
+    except Exception as exc:  # noqa: BLE001 - 闸门只是兜底，取不到就按未知处理
+        logger.warning("回退在播闸门读取失败：%s", exc)
+        return {}
+    return {
+        advertiser_id: (advertiser_id in live_ids)
+        or (account.delivery_status in BOARD_STATUSES)
+        for advertiser_id, account in accounts.items()
+    }
+
+
 def _stale_board(
     advertiser_ids: list[str] | None,
     reason: str,
@@ -3119,13 +3168,54 @@ def _stale_board(
     elapsed: float = 0.0,
     material_sort: str = "cost",
     material_limit: int = DEFAULT_MATERIAL_LIMIT,
+    live_gate: dict[str, bool] | None = None,
 ) -> dict:
-    """回退上一次成功快照；没有快照时明确 hasSnapshot=false，绝不返回全 0 冒充。"""
+    """回退上一次成功快照；没有快照时明确 hasSnapshot=false，绝不返回全 0 冒充。
+
+    回退只回退「此刻仍在播」的直播间：已下播（平台场次 FINISH / 下播时间已过）或
+    库里状态已不在直播侧的卡片改为写进 skipped，不再随快照一起复活。
+    """
     snap = live_board_snapshot_service.load(advertiser_ids)
     reason_text = "超时" if reason == "timeout" else "失败"
     if snap:
         board = dict(snap["board"])
         notes = dict(board.get("notes") or {})
+        snapshot_rooms = list(board.get("rooms") or [])
+        kept_rooms: list[dict] = []
+        skipped = list(board.get("skipped") or [])
+        now = utcnow()
+        for room in snapshot_rooms:
+            advertiser_id = str(room.get("advertiserId") or "")
+            ended = _ended_room_reason(room, now)
+            # 闸门里「未知」不拦（没查到账户不等于已下播），明确 False 才拦
+            offline = live_gate is not None and live_gate.get(advertiser_id) is False
+            if ended or offline:
+                reason_text_room = (
+                    f"该直播间已不在播：{ended}" if ended else "库里投放状态已不在直播侧"
+                )
+                skipped.append(
+                    {
+                        "advertiserId": advertiser_id,
+                        "advertiserName": room.get("advertiserName") or "",
+                        "reason": f"回退快照时{reason_text_room}",
+                        "reasonKind": "ended",
+                    }
+                )
+                continue
+            kept_rooms.append(room)
+        dropped = len(snapshot_rooms) - len(kept_rooms)
+        board.update(
+            {
+                "rooms": kept_rooms,
+                "skipped": skipped,
+                "liveCount": sum(1 for room in kept_rooms if room.get("isLive")),
+                "crossDayCount": sum(1 for room in kept_rooms if room.get("sessionCrossDay")),
+            }
+        )
+        if dropped:
+            notes["staleLiveFilter"] = (
+                f"回退时剔除 {dropped} 个已下播的直播间，只回退仍在播的 {len(kept_rooms)} 个"
+            )
         notes["stale"] = (
             f"本次刷新{reason_text}（耗时 {elapsed:.1f}s），展示 {snap['snapshotAt']}（UTC）"
             "的上一次成功快照"
@@ -3341,6 +3431,7 @@ def build_board(
                 elapsed,
                 material_sort,
                 max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
+                live_gate=_live_gate_snapshot(db, advertiser_ids),
             ),
             advertiser_ids,
         )
@@ -3355,6 +3446,7 @@ def build_board(
                 elapsed,
                 material_sort,
                 max(1, min(int(material_limit or DEFAULT_MATERIAL_LIMIT), MAX_MATERIAL_LIMIT)),
+                live_gate=_live_gate_snapshot(db, advertiser_ids),
             ),
             advertiser_ids,
         )
@@ -3542,6 +3634,33 @@ def _room_live_gate(db, advertiser_id: str) -> dict:
     return {"live": True, "degraded": False, "reason": "", "entry": entry}
 
 
+def _fallback_cached_room(cached: dict | None) -> tuple[dict | None, str]:
+    """回退上一次成功卡片：已经下播的不回退，返回 (可回退的 room, 已下播原因)。"""
+    room = (cached or {}).get("room")
+    if not room:
+        return None, ""
+    ended = _ended_room_reason(room)
+    if ended:
+        return None, ended
+    return room, ""
+
+
+def _ended_room_payload(advertiser_id: str, cached: dict | None, ended: str) -> dict:
+    """回退时该账户的直播间已经下播：不回退旧卡片，room 明确为 null + 原因。"""
+    reason = f"该直播间已下播（{ended}），回退时不返回已下播的卡片"
+    logger.info("单账户卡片回退跳过 advertiser_id=%s reason=%s", advertiser_id, reason)
+    return _room_card_payload(
+        None,
+        advertiser_id,
+        built_at=(cached or {}).get("builtAt") or "",
+        cache_at=(cached or {}).get("at"),
+        cache_hit=cached is not None,
+        stale=True,
+        errors=[_room_card_error(advertiser_id, "not_live", reason)],
+        reason=reason,
+    )
+
+
 def build_room_card(
     db,
     advertiser_id: str,
@@ -3599,8 +3718,11 @@ def build_room_card(
         room = future.result(timeout=timeout)
     except FuturesTimeoutError:
         logger.warning("单账户卡片构建超时 %.0fs advertiser_id=%s", timeout, advertiser_id)
+        fallback_room, ended = _fallback_cached_room(cached)
+        if ended:
+            return _ended_room_payload(advertiser_id, cached, ended)
         return _room_card_payload(
-            (cached or {}).get("room"),
+            fallback_room,
             advertiser_id,
             built_at=(cached or {}).get("builtAt") or "",
             cache_at=(cached or {}).get("at"),
@@ -3614,8 +3736,11 @@ def build_room_card(
         )
     except Exception as exc:  # noqa: BLE001 - 单账户失败只降级这一张卡
         logger.exception("单账户卡片构建失败 advertiser_id=%s", advertiser_id)
+        fallback_room, ended = _fallback_cached_room(cached)
+        if ended:
+            return _ended_room_payload(advertiser_id, cached, ended)
         return _room_card_payload(
-            (cached or {}).get("room"),
+            fallback_room,
             advertiser_id,
             built_at=(cached or {}).get("builtAt") or "",
             cache_at=(cached or {}).get("at"),
@@ -3722,6 +3847,24 @@ def _build_board_uncached(
                     "reasonKind": "limit",
                 }
             )
+
+    # 只在播：平台场次已 FINISH（或状态事件下播时间已过）的账户不当直播间返回，
+    # 否则回退整屏刷新时会把没在播的直播间一起画出来。判定只用已有字段，不额外打接口。
+    live_rooms: list[dict] = []
+    for room in rooms:
+        ended = _ended_room_reason(room)
+        if ended:
+            skipped.append(
+                {
+                    "advertiserId": room.get("advertiserId"),
+                    "advertiserName": room.get("advertiserName") or "",
+                    "reason": f"该直播间已下播：{ended}",
+                    "reasonKind": "ended",
+                }
+            )
+            continue
+        live_rooms.append(room)
+    rooms = live_rooms
 
     board = {
         "generatedAt": utcnow().isoformat(timespec="seconds"),

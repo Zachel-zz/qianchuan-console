@@ -16,13 +16,17 @@
           :to="{ name: item.name }"
           class="nav__item"
           :class="{
-            'nav__item--active': route.name === item.name,
+            'nav__item--active': isCurrent(item.name),
+            'nav__item--pending': pendingName === item.name && route.name !== item.name,
             'nav__item--live': item.name === 'live' && liveCount > 0,
             'nav__item--balance-warn':
               item.name === 'live' && Boolean(balanceWarning),
           }"
+          @pointerenter="preload(item.name)"
+          @focus="preload(item.name)"
+          @pointerdown="markPending(item.name)"
         >
-          <el-icon><component :is="item.icon" /></el-icon>
+          <el-icon class="nav__icon"><component :is="item.icon" /></el-icon>
           <span class="nav__text">
             <span class="nav__title">{{ item.title }}</span>
             <span v-if="item.name === 'live' && liveCount > 0" class="nav__live">
@@ -147,12 +151,13 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import { changePassword } from '@/api/modules/auth'
 import { fetchLiveBoardStatus, fetchSystemMeta } from '@/api/modules/ops'
+import { preloadRoute } from '@/router'
 import { useAccountStore } from '@/stores/account'
 import { useAuthStore } from '@/stores/auth'
 import { PERMISSIONS } from '@/constants'
@@ -198,6 +203,36 @@ const allMenus = [
   { name: 'users', title: '员工管理', icon: 'User', permission: PERMISSIONS.USER_MANAGE },
 ]
 const menus = allMenus.filter((item) => auth.can(item.permission))
+
+// 导航是懒加载路由：模块下载+编译完成前，路由不会提交，选中态也就不会变化，
+// 点下去到页面出来之间没有任何视觉反馈，体感就是「点了没反应」。
+// 这里在 pointerdown 就点亮目标项，路由提交后由 route.name 接管。
+const pendingName = ref('')
+let pendingTimer = null
+const markPending = (name) => {
+  if (name === route.name) return
+  pendingName.value = name
+  if (pendingTimer) clearTimeout(pendingTimer)
+  // 兜底：导航被取消（权限/重复点击/加载失败）时不要让按钮一直亮着
+  pendingTimer = setTimeout(() => {
+    pendingName.value = ''
+    pendingTimer = null
+  }, 5000)
+}
+const isCurrent = (name) => route.name === name || pendingName.value === name
+// hover / 键盘 focus 时预热目标页模块，点击时不需要再等首次加载
+const preload = (name) => preloadRoute(name)
+
+watch(
+  () => route.name,
+  () => {
+    pendingName.value = ''
+    if (pendingTimer) {
+      clearTimeout(pendingTimer)
+      pendingTimer = null
+    }
+  },
+)
 
 // 导航上的「正在直播 N 个」：只读 /status（库里的状态，不触发上游请求），不参与 60s 探测 / 5 分钟快照
 const liveCount = ref(0)
@@ -272,6 +307,10 @@ onUnmounted(() => {
     clearInterval(balanceTimer)
     balanceTimer = null
   }
+  if (pendingTimer) {
+    clearTimeout(pendingTimer)
+    pendingTimer = null
+  }
 })
 </script>
 
@@ -294,13 +333,15 @@ onUnmounted(() => {
   position: sticky;
   top: 0;
   height: 100vh;
+  /* 按钮改成固定 46px 行高后整列变高：窗口太矮时让侧栏自己滚动，不要把「口径说明」挤出去 */
+  overflow-y: auto;
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 18px 20px;
+  padding: 0 12px 20px;
 }
 
 .brand__mark {
@@ -333,53 +374,92 @@ onUnmounted(() => {
 .nav {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  padding: 0 10px;
+  gap: 8px;
+  padding: 0 12px;
 }
 
+/* 统一按钮化：等宽（撑满 rail）+ 等行高 46px，两行内容的「直播间盯盘」也不比别人高，
+   白底 + 1px 边框 + 轻阴影，靠边框深浅与阴影强弱区分 hover / 选中 */
 .nav__item {
   display: flex;
   align-items: center;
-  gap: 9px;
-  padding: 7px 9px;
-  border: 1px solid transparent;
-  border-radius: var(--qc-radius);
+  gap: 10px;
+  width: 100%;
+  height: 46px;
+  padding: 0 12px;
+  border: 1px solid var(--qc-line-strong);
+  border-radius: 4px;
+  background: var(--qc-card);
+  box-shadow: 0 1px 2px rgba(17, 22, 26, 0.07);
   color: var(--qc-ink-2);
   text-decoration: none;
-  font-size: 12.5px;
-  transition: background 0.14s ease, color 0.14s ease;
+  font-size: 14px;
+  font-weight: 600;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease,
+    box-shadow 0.12s ease;
 }
 
-.nav__item:hover {
-  background: #e6eaec;
+.nav__icon {
+  flex: none;
+  font-size: 15px;
+}
+
+/* hover 只在未选中时生效：否则悬停在当前页上会把选中态的深边框盖成浅灰 */
+.nav__item:hover:not(.nav__item--active):not(.nav__item--pending) {
+  border-color: var(--qc-ink-3);
   color: var(--qc-ink);
+  box-shadow: 0 3px 9px rgba(17, 22, 26, 0.12);
+}
+
+.nav__item:active {
+  box-shadow: inset 0 1px 3px rgba(17, 22, 26, 0.16);
+}
+
+.nav__item:focus-visible {
+  outline: 2px solid var(--qc-primary);
+  outline-offset: 1px;
 }
 
 .nav__item--active {
-  background: var(--qc-card);
-  border-color: var(--qc-line);
+  border-color: var(--qc-ink);
   color: var(--qc-ink);
   font-weight: 700;
-  box-shadow: inset 2px 0 0 var(--qc-ink);
+  box-shadow: 0 3px 9px rgba(17, 22, 26, 0.16), inset 3px 0 0 var(--qc-ink);
+}
+
+/* 点击后、路由切换完成前：立刻高亮并加一圈按下态，先给反馈再换页 */
+.nav__item--pending {
+  border-color: var(--qc-ink);
+  color: var(--qc-ink);
+  font-weight: 700;
+  box-shadow: 0 3px 9px rgba(17, 22, 26, 0.16), 0 0 0 2px rgba(23, 65, 94, 0.2);
 }
 
 .nav__text {
   display: flex;
   flex-direction: column;
-  line-height: 1.25;
+  justify-content: center;
+  line-height: 1.2;
   min-width: 0;
+  flex: 1;
 }
 
 .nav__title {
-  font-size: 12.5px;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nav__live {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--qc-success);
   font-weight: 600;
-  margin-top: 1px;
+  margin-top: 2px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .nav__item--active .nav__live {
@@ -391,7 +471,7 @@ onUnmounted(() => {
   background: var(--qc-danger-soft);
   border-color: rgba(179, 38, 30, 0.35);
   color: var(--qc-danger);
-  box-shadow: inset 2px 0 0 var(--qc-danger);
+  box-shadow: 0 3px 9px rgba(179, 38, 30, 0.16), inset 3px 0 0 var(--qc-danger);
   animation: nav-balance-blink 1.6s ease-in-out infinite;
 }
 
@@ -446,7 +526,7 @@ onUnmounted(() => {
 .side-note {
   margin-top: auto;
   border-top: 1px solid var(--qc-line);
-  padding: 12px 18px 0;
+  padding: 12px 12px 0;
 }
 
 .side-note__title {

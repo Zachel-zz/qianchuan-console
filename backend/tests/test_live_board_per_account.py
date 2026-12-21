@@ -356,6 +356,57 @@ def test_room_card_failure_falls_back_to_last_success(monkeypatch, room_env):
     assert degraded["errors"][0]["message"] == "code=500 服务异常"
 
 
+def test_room_card_fallback_skips_ended_room(monkeypatch, room_env):
+    """构建失败回退上一次卡片时，直播间已下播就不回退（room=null + notLive）。"""
+    monkeypatch.setattr(
+        live_board_service,
+        "_build_room",
+        lambda db, account, *a, **k: _canned_room(
+            account.advertiser_id, platformDetailStatus="FINISH"
+        ),
+    )
+    db = room_env["db"]
+    first = live_board_service.build_room_card(db, "A")
+    assert first["room"]["platformDetailStatus"] == "FINISH"
+
+    live_board_service._ROOM_CARD_CACHE["A|cost|20"]["at"] -= (
+        live_board_service.ROOM_CARD_CACHE_TTL_SECONDS + 1
+    )
+    monkeypatch.setattr(
+        live_board_service,
+        "_build_room",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("code=500 服务异常")),
+    )
+    payload = live_board_service.build_room_card(db, "A")
+
+    assert payload["room"] is None
+    assert payload["notLive"] is True
+    assert payload["stale"] is True
+    assert "已下播" in payload["reason"]
+
+
+def test_full_board_only_returns_still_live_rooms(monkeypatch, room_env):
+    """整屏（回退目标）只返回仍在播的直播间，已 FINISH 的进 skipped。"""
+    db = room_env["db"]
+    for account in db.query(Advertiser).all():
+        account.delivery_status = "DELIVERY_OK"
+    db.commit()
+
+    def fake_build(db, account, material_sort="cost", material_limit=20, stagger_seconds=0.0):
+        if account.advertiser_id == "A":
+            return _canned_room("A", platformDetailStatus="FINISH")
+        return _canned_room(account.advertiser_id)
+
+    monkeypatch.setattr(live_board_service, "_build_room", fake_build)
+
+    board = live_board_service._build_board_uncached(db, None)
+
+    assert [room["advertiserId"] for room in board["rooms"]] == ["B"]
+    ended = [item for item in board["skipped"] if item["reasonKind"] == "ended"]
+    assert [item["advertiserId"] for item in ended] == ["A"]
+    assert "已下播" in ended[0]["reason"]
+
+
 def test_room_card_single_flight_merges_concurrent_requests(room_env, monkeypatch):
     """同一账户并发刷新只允许一次构建（single-flight），慢账户不重复打平台。"""
     calls = []

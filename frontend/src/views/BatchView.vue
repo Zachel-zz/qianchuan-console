@@ -184,8 +184,9 @@
           </section>
         </el-tab-pane>
 
-        <!-- 商品：与商品库同一份数据；视图/切片骨架 + 商品视图 + 计划视图调控 -->
-        <el-tab-pane label="商品追投" name="product">
+        <!-- 商品：与商品库同一份数据；视图/切片骨架 + 商品视图 + 计划视图调控
+             lazy：该面板要挂商品库表格且挂载即拉数据，进页时先不挂，切到本页签再挂 -->
+        <el-tab-pane label="商品追投" name="product" lazy>
           <ProductBoostPanel
             ref="productPanelRef"
             @edit-plan="handleProductPlanEdit"
@@ -281,8 +282,9 @@
           </ProductBoostPanel>
         </el-tab-pane>
 
-        <!-- 自动规则放在商品追投之后 -->
-        <el-tab-pane label="自动规则" name="auto">
+        <!-- 自动规则放在商品追投之后。
+             lazy：内部规则板块挂载即请求规则配置，不该抢直播素材页签的首屏请求 -->
+        <el-tab-pane label="自动规则" name="auto" lazy>
           <AutoAutomation
             class="batch__auto"
             :sandbox="!systemMeta.boostRealExecute"
@@ -1066,8 +1068,12 @@ watch(
   },
 )
 
-onMounted(async () => {
-  systemMeta.value = await fetchSystemMeta()
+onMounted(() => {
+  // 系统开关只影响文案与沙箱标记，不等它返回再发页面数据请求，
+  // 否则第一次进页要排队等一个请求才开跑，整页空白时间被拉长
+  fetchSystemMeta()
+    .then((data) => (systemMeta.value = data))
+    .catch(() => {})
   loadHistory()
   loadLivePlan()
   loadAccountOverview()

@@ -87,6 +87,66 @@ def test_build_board_timeout_falls_back_to_snapshot(monkeypatch):
     time.sleep(0.6)
 
 
+def test_stale_board_only_rolls_back_still_live_rooms(monkeypatch):
+    """回退快照只回退此刻仍在播的直播间：已下播的卡片不能随快照一起复活。"""
+    snapshot = _board()
+    snapshot["liveCount"] = 2
+    snapshot["rooms"] = [
+        {"advertiserId": "A", "advertiserName": "在播店铺", "isLive": True},
+        {
+            "advertiserId": "B",
+            "advertiserName": "已下播店铺",
+            "isLive": True,
+            "platformDetailStatus": "FINISH",
+        },
+        {
+            "advertiserId": "C",
+            "advertiserName": "状态事件已下播",
+            "isLive": True,
+            "liveEndAt": "2026-12-18T01:00:00",
+        },
+    ]
+    live_board_snapshot_service.save(None, snapshot)
+
+    def _slow(*args, **kwargs):
+        time.sleep(0.5)
+        return _board("2026-12-18T09:00:00")
+
+    monkeypatch.setattr(live_board_service, "_build_board_uncached", _slow)
+    monkeypatch.setattr(settings, "live_board_build_timeout_seconds", 0.05)
+
+    result = live_board_service.build_board(None, refresh=True)
+
+    assert result["stale"] is True
+    # 只剩真正在播的那一个，liveCount 同步重算
+    assert [room["advertiserId"] for room in result["rooms"]] == ["A"]
+    assert result["liveCount"] == 1
+    ended = {item["advertiserId"] for item in result["skipped"] if item["reasonKind"] == "ended"}
+    assert ended == {"B", "C"}
+    assert "2 个已下播" in result["notes"]["staleLiveFilter"]
+    time.sleep(0.6)
+
+
+def test_stale_board_gate_drops_accounts_not_live_in_db():
+    """回退闸门与导航「在播账号 N 个」同源：库里已不在播的账户不回退。"""
+    snapshot = _board()
+    snapshot["liveCount"] = 2
+    snapshot["rooms"] = [
+        {"advertiserId": "A", "advertiserName": "在播店铺", "isLive": True},
+        {"advertiserId": "B", "advertiserName": "库里已下播", "isLive": True},
+    ]
+    live_board_snapshot_service.save(None, snapshot)
+
+    board = live_board_service._stale_board(
+        None, "timeout", "", 0.0, "cost", 20, live_gate={"A": True, "B": False}
+    )
+
+    assert [room["advertiserId"] for room in board["rooms"]] == ["A"]
+    assert board["liveCount"] == 1
+    assert board["skipped"][0]["advertiserId"] == "B"
+    assert board["skipped"][0]["reasonKind"] == "ended"
+
+
 def test_build_board_failure_without_snapshot_marks_has_snapshot_false(monkeypatch):
     def _boom(*args, **kwargs):
         raise RuntimeError("上游接口 40100")
